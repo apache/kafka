@@ -17,6 +17,7 @@
 package org.apache.kafka.common.record.internal;
 
 import org.apache.kafka.common.utils.internals.AbstractIterator;
+import org.apache.kafka.common.utils.internals.CloseableIterator;
 
 import java.util.Iterator;
 import java.util.Optional;
@@ -54,6 +55,13 @@ public interface Records extends TransferableRecords {
     int MAGIC_LENGTH = 1;
     int HEADER_SIZE_UP_TO_MAGIC = MAGIC_OFFSET + MAGIC_LENGTH;
 
+    // The largest byte array the JVM reliably allocates, mirroring the JDK's internal
+    // ArraysSupport.SOFT_MAX_ARRAY_LENGTH: some VMs reserve header words inside the array object,
+    // so allocations at Integer.MAX_VALUE may fail with OutOfMemoryError regardless of available
+    // heap. Used as the ceiling (and default) for the declared size of a record body read from a
+    // decompressed stream, where the size must be checked before it is allocated.
+    int SOFT_MAX_ARRAY_LENGTH = Integer.MAX_VALUE - 8;
+
     /**
      * Get the record batches. Note that the signature allows subclasses
      * to return a more specific batch type. This enables optimizations such as in-place offset
@@ -86,10 +94,11 @@ public interface Records extends TransferableRecords {
 
     /**
      * Get an iterator over the records in this log. Note that this generally requires decompression,
-     * and should therefore be used with care.
+     * and should therefore be used with care. Callers must close the iterator, including when
+     * iteration stops before all records have been read.
      * @return The record iterator
      */
-    Iterable<Record> records();
+    CloseableIterator<Record> records();
 
     /**
      * Return a slice of records from this instance, which is a view into this set starting from the given position

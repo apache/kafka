@@ -31,7 +31,7 @@ public interface ChangelogReader extends ChangelogRegister {
      *
      * @return the total number of records restored in this call
      */
-    long restore(final Map<TaskId, Task> tasks);
+    long restore(final Map<TaskId, Task> tasks, final long now);
 
     /**
      * Transit to restore active changelogs mode
@@ -55,6 +55,10 @@ public interface ChangelogReader extends ChangelogRegister {
     Set<TopicPartition> completedChangelogs();
 
     /**
+     * The last known <em>logical</em> end offset of each registered changelog partition:
+     * the end offset of the partition for a regular changelog, and the committed offset of the source topic for a
+     * source-topic changelog; {@code null} if unknown.
+     *
      * @return the logical changelog partitions end-offsets
      */
     Map<TopicPartition, Long> logicalChangelogEndOffsets();

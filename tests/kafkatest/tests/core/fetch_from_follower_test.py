@@ -65,7 +65,7 @@ class FetchFromFollowerTest(ProduceConsumeValidateTest):
     def setUp(self):
         self.kafka.start()
 
-    @cluster(num_nodes=9)
+    @cluster(num_nodes=6)
     @matrix(
         metadata_quorum=[quorum.isolated_kraft],
         group_protocol=consumer_group.all_group_protocols

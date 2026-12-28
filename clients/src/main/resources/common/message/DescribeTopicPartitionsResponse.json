@@ -17,8 +17,12 @@
   "apiKey": 75,
   "type": "response",
   "name": "DescribeTopicPartitionsResponse",
-  "validVersions": "0",
+  // Version 1 is the same as version 0 (KIP-1313).
+  "validVersions": "0-1",
   "flexibleVersions": "0+",
+  "headerVersions": {
+    "0+": "1"
+  },
   "fields": [
     { "name": "ThrottleTimeMs", "type": "int32", "versions": "0+", "ignorable": true,
       "about": "The duration in milliseconds for which the request was throttled due to a quota violation, or zero if the request did not violate any quota." },
@@ -28,7 +32,7 @@
         "about": "The topic error, or 0 if there was no error." },
       { "name": "Name", "type": "string", "versions": "0+", "mapKey": true, "entityType": "topicName", "nullableVersions": "0+",
         "about": "The topic name." },
-      { "name": "TopicId", "type": "uuid", "versions": "0+", "ignorable": true, "about": "The topic id." },
+      { "name": "TopicId", "type": "uuid", "versions": "0+", "ignorable": true, "mapKey": true, "about": "The topic id." },
       { "name": "IsInternal", "type": "bool", "versions": "0+", "default": "false", "ignorable": true,
         "about": "True if the topic is internal." },
       { "name": "Partitions", "type": "[]DescribeTopicPartitionsResponsePartition", "versions": "0+",

@@ -17,16 +17,23 @@
 
 package org.apache.kafka.streams.state.internals;
 
+import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.common.utils.MockTime;
+import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.state.ReadOnlyWindowStore;
 import org.apache.kafka.streams.state.StoreBuilder;
 import org.apache.kafka.streams.state.Stores;
 import org.apache.kafka.streams.state.TimestampedWindowStore;
+import org.apache.kafka.streams.state.ValueAndTimestamp;
 import org.apache.kafka.streams.state.WindowBytesStoreSupplier;
 import org.apache.kafka.streams.state.WindowStore;
+import org.apache.kafka.test.InternalMockProcessorContext;
+import org.apache.kafka.test.StreamsTestUtils;
+import org.apache.kafka.test.TestUtils;
 
-import org.hamcrest.CoreMatchers;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -37,12 +44,12 @@ import org.mockito.quality.Strictness;
 
 import java.time.Duration;
 import java.util.Collections;
+import java.util.Properties;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.core.Is.is;
-import static org.hamcrest.core.IsInstanceOf.instanceOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.when;
 
@@ -89,7 +96,7 @@ public class TimestampedWindowStoreBuilderTest {
     public void shouldHaveMeteredStoreAsOuterStore(final String storeName) {
         setUp(storeName);
         final TimestampedWindowStore<String, String> store = builder.build();
-        assertThat(store, instanceOf(MeteredTimestampedWindowStore.class));
+        assertInstanceOf(MeteredTimestampedWindowStore.class, store);
     }
 
     @ValueSource(strings = {TIMESTAMP_STORE_NAME, TIMEORDERED_STORE_NAME})
@@ -98,7 +105,7 @@ public class TimestampedWindowStoreBuilderTest {
         setUp(storeName);
         final TimestampedWindowStore<String, String> store = builder.build();
         final StateStore next = ((WrappedStateStore) store).wrapped();
-        assertThat(next, instanceOf(ChangeLoggingTimestampedWindowBytesStore.class));
+        assertInstanceOf(ChangeLoggingTimestampedWindowBytesStore.class, next);
     }
 
     @ValueSource(strings = {TIMESTAMP_STORE_NAME, TIMEORDERED_STORE_NAME})
@@ -107,7 +114,7 @@ public class TimestampedWindowStoreBuilderTest {
         setUp(storeName);
         final TimestampedWindowStore<String, String> store = builder.withLoggingDisabled().build();
         final StateStore next = ((WrappedStateStore) store).wrapped();
-        assertThat(next, CoreMatchers.equalTo(inner));
+        assertEquals(inner, next);
     }
 
     @ValueSource(strings = {TIMESTAMP_STORE_NAME, TIMEORDERED_STORE_NAME})
@@ -116,11 +123,11 @@ public class TimestampedWindowStoreBuilderTest {
         setUp(storeName);
         final TimestampedWindowStore<String, String> store = builder.withCachingEnabled().build();
         final StateStore wrapped = ((WrappedStateStore) store).wrapped();
-        assertThat(store, instanceOf(MeteredTimestampedWindowStore.class));
+        assertInstanceOf(MeteredTimestampedWindowStore.class, store);
         if (isTimeOrderedStore) {
-            assertThat(wrapped, instanceOf(TimeOrderedCachingWindowStore.class));
+            assertInstanceOf(TimeOrderedCachingWindowStore.class, wrapped);
         } else {
-            assertThat(wrapped, instanceOf(CachingWindowStore.class));
+            assertInstanceOf(CachingWindowStore.class, wrapped);
         }
     }
 
@@ -132,9 +139,9 @@ public class TimestampedWindowStoreBuilderTest {
                 .withLoggingEnabled(Collections.emptyMap())
                 .build();
         final StateStore wrapped = ((WrappedStateStore) store).wrapped();
-        assertThat(store, instanceOf(MeteredTimestampedWindowStore.class));
-        assertThat(wrapped, instanceOf(ChangeLoggingTimestampedWindowBytesStore.class));
-        assertThat(((WrappedStateStore) wrapped).wrapped(), CoreMatchers.equalTo(inner));
+        assertInstanceOf(MeteredTimestampedWindowStore.class, store);
+        assertInstanceOf(ChangeLoggingTimestampedWindowBytesStore.class, wrapped);
+        assertEquals(inner, ((WrappedStateStore) wrapped).wrapped());
     }
 
     @ValueSource(strings = {TIMESTAMP_STORE_NAME, TIMEORDERED_STORE_NAME})
@@ -147,14 +154,14 @@ public class TimestampedWindowStoreBuilderTest {
                 .build();
         final WrappedStateStore caching = (WrappedStateStore) ((WrappedStateStore) store).wrapped();
         final WrappedStateStore changeLogging = (WrappedStateStore) caching.wrapped();
-        assertThat(store, instanceOf(MeteredTimestampedWindowStore.class));
+        assertInstanceOf(MeteredTimestampedWindowStore.class, store);
         if (isTimeOrderedStore) {
-            assertThat(caching, instanceOf(TimeOrderedCachingWindowStore.class));
+            assertInstanceOf(TimeOrderedCachingWindowStore.class, caching);
         } else {
-            assertThat(caching, instanceOf(CachingWindowStore.class));
+            assertInstanceOf(CachingWindowStore.class, caching);
         }
-        assertThat(changeLogging, instanceOf(ChangeLoggingTimestampedWindowBytesStore.class));
-        assertThat(changeLogging.wrapped(), CoreMatchers.equalTo(inner));
+        assertInstanceOf(ChangeLoggingTimestampedWindowBytesStore.class, changeLogging);
+        assertEquals(inner, changeLogging.wrapped());
     }
 
     @ValueSource(strings = {TIMESTAMP_STORE_NAME, TIMEORDERED_STORE_NAME})
@@ -175,7 +182,7 @@ public class TimestampedWindowStoreBuilderTest {
             .withLoggingDisabled()
             .withCachingDisabled()
             .build();
-        assertThat(((WrappedStateStore) store).wrapped(), instanceOf(RocksDBTimestampedWindowStore.class));
+        assertInstanceOf(RocksDBTimestampedWindowStore.class, ((WrappedStateStore) store).wrapped());
     }
 
     @ValueSource(strings = {TIMESTAMP_STORE_NAME, TIMEORDERED_STORE_NAME})
@@ -196,7 +203,7 @@ public class TimestampedWindowStoreBuilderTest {
             .withLoggingDisabled()
             .withCachingDisabled()
             .build();
-        assertThat(((WrappedStateStore) store).wrapped(), instanceOf(WindowToTimestampedWindowByteStoreAdapter.class));
+        assertInstanceOf(WindowToTimestampedWindowByteStoreAdapter.class, ((WrappedStateStore) store).wrapped());
     }
 
     @ValueSource(strings = {TIMESTAMP_STORE_NAME, TIMEORDERED_STORE_NAME})
@@ -221,8 +228,8 @@ public class TimestampedWindowStoreBuilderTest {
 
         // typed as StateStore so this compiles, and fails, when the adapter does not expose it
         final StateStore adapter = ((WrappedStateStore) store).wrapped();
-        assertThat(adapter, instanceOf(WithRetentionPeriod.class));
-        assertThat(((WithRetentionPeriod) adapter).retentionPeriod(), is(retentionMs));
+        assertInstanceOf(WithRetentionPeriod.class, adapter);
+        assertEquals(retentionMs, ((WithRetentionPeriod) adapter).retentionPeriod());
     }
 
     @ValueSource(strings = {TIMESTAMP_STORE_NAME, TIMEORDERED_STORE_NAME})
@@ -267,4 +274,38 @@ public class TimestampedWindowStoreBuilderTest {
         assertEquals("storeSupplier's metricsScope can't be null", e.getMessage());
     }
 
+    @Test
+    public void inMemoryMarkerShouldPropagateReadOnlyToWrappedStore() {
+        setUpWithoutInner(STORE_NAME);
+        when(supplier.get()).thenReturn(new InMemoryWindowStore(
+            STORE_NAME, 60_000L, 10_000L, false, METRICS_SCOPE));
+        final Properties props = StreamsTestUtils.getStreamsConfig();
+        props.setProperty(StreamsConfig.PROCESSING_GUARANTEE_CONFIG, StreamsConfig.EXACTLY_ONCE_V2);
+        props.setProperty(StreamsConfig.TRANSACTIONAL_STATE_STORES_CONFIG, "true");
+        final InternalMockProcessorContext<String, String> context = new InternalMockProcessorContext<>(
+            TestUtils.tempDirectory(), Serdes.String(), Serdes.String(),
+            new StreamsConfig(props));
+        final TimestampedWindowStore<String, String> store =
+            builder.withLoggingDisabled().withCachingDisabled().build();
+        store.init(context, store);
+        try {
+            store.put("k", ValueAndTimestamp.make("v", 10L), 1000L);
+
+            final ReadOnlyWindowStore<String, ValueAndTimestamp<String>> committedView =
+                store.readOnly(IsolationLevel.READ_COMMITTED);
+            final ReadOnlyWindowStore<String, ValueAndTimestamp<String>> uncommittedView =
+                store.readOnly(IsolationLevel.READ_UNCOMMITTED);
+
+            assertNull(committedView.fetch("k", 1000L),
+                "READ_COMMITTED view must not see the staged write through the in-memory marker");
+            assertEquals("v", uncommittedView.fetch("k", 1000L).value(),
+                "READ_UNCOMMITTED view must see the staged write through the in-memory marker");
+
+            store.commit(Collections.emptyMap());
+            assertEquals("v", committedView.fetch("k", 1000L).value(),
+                "READ_COMMITTED view must see the write after commit");
+        } finally {
+            store.close();
+        }
+    }
 }

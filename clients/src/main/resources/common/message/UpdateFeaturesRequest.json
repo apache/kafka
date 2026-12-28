@@ -21,8 +21,15 @@
   // Version 1 adds validate only field.
   //
   // Version 2 changes the response to not return feature level results.
-  "validVersions": "0-2",
+  //
+  // Version 3 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-3",
   "flexibleVersions": "0+",
+  "headerVersions": {
+    "0-2": "2",
+    "3+": "3"
+  },
   "fields": [
     { "name": "timeoutMs", "type": "int32", "versions": "0+", "default": "60000",
       "about": "How long to wait in milliseconds before timing out the request." },

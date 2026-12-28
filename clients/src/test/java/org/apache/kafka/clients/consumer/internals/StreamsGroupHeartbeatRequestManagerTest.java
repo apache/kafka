@@ -19,8 +19,12 @@ package org.apache.kafka.clients.consumer.internals;
 import org.apache.kafka.clients.ClientResponse;
 import org.apache.kafka.clients.consumer.CloseOptions;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.internals.events.BackgroundEvent;
 import org.apache.kafka.clients.consumer.internals.events.BackgroundEventHandler;
 import org.apache.kafka.clients.consumer.internals.events.ErrorEvent;
+import org.apache.kafka.clients.consumer.internals.events.StreamsOnTasksRevokedCallbackNeededEvent;
+import org.apache.kafka.clients.consumer.internals.events.StreamsTasksAssignedEvent;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.DisconnectException;
@@ -42,8 +46,11 @@ import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Timer;
 import org.apache.kafka.common.utils.internals.LogContext;
+import org.apache.kafka.test.TestUtils;
 
 import org.apache.logging.log4j.Level;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -64,9 +71,9 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -79,13 +86,17 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -174,8 +185,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
         Optional.of(RACK_ID),
         SUBTOPOLOGIES,
         CLIENT_TAGS,
-        Map::of,
-        Map::of
+        () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
     );
 
     private final Time time = new MockTime();
@@ -271,6 +281,39 @@ class StreamsGroupHeartbeatRequestManagerTest {
     }
 
     @Test
+    public void testInitialHeartbeatIntervalUsesRequestTimeout() {
+        int requestTimeoutMs = 1000;
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
+        when(membershipManager.state()).thenReturn(MemberState.JOINING);
+        when(membershipManager.shouldNotWaitForHeartbeatInterval()).thenReturn(true);
+        when(membershipManager.shouldHeartbeatNow()).thenCallRealMethod();
+
+        ConsumerConfig testConfig =
+            new ConsumerConfig(config.originals(Map.of(ConsumerConfig.REQUEST_TIMEOUT_MS_CONFIG, requestTimeoutMs)));
+        StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager(testConfig, membershipManager);
+
+        assertEquals(0, heartbeatRequestManager.maximumTimeToWait(time.milliseconds()));
+        NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
+        assertEquals(1, result.unsentRequests.size());
+        assertEquals(requestTimeoutMs, result.timeUntilNextPollMs);
+
+        // Keep the first heartbeat in flight; neither polling path should busy-spin or generate another request.
+        result = heartbeatRequestManager.poll(time.milliseconds());
+        assertTrue(result.unsentRequests.isEmpty());
+        assertEquals(requestTimeoutMs, result.timeUntilNextPollMs);
+        assertTrue(heartbeatRequestManager.maximumTimeToWait(time.milliseconds()) > 0,
+            "Should wait while the first heartbeat is in flight");
+
+        long elapsedMs = requestTimeoutMs / 2;
+        time.sleep(elapsedMs);
+        result = heartbeatRequestManager.poll(time.milliseconds());
+        assertTrue(result.unsentRequests.isEmpty());
+        assertEquals(requestTimeoutMs - elapsedMs, result.timeUntilNextPollMs);
+        assertTrue(heartbeatRequestManager.maximumTimeToWait(time.milliseconds()) > 0,
+            "Should wait while the first heartbeat is in flight");
+    }
+
+    @Test
     public void testNoHeartbeatIfCoordinatorUnknown() {
         try (final MockedConstruction<Timer> pollTimerMockedConstruction = mockConstruction(Timer.class)) {
             final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
@@ -343,6 +386,100 @@ class StreamsGroupHeartbeatRequestManagerTest {
         }
     }
 
+    @Nested
+    class RemainInGroupClose {
+        private StreamsMembershipManager membershipManager;
+        private StreamsGroupHeartbeatRequestManager heartbeatManager;
+        private ConsumerSubscriptionState subscriptions;
+
+        @BeforeEach
+        void setup() {
+            subscriptions = mock(ConsumerSubscriptionState.class);
+            final ConsumerMetadata metadata = mock(ConsumerMetadata.class);
+            when(metadata.fetch()).thenReturn(TestUtils.clusterWith(1, Map.of(SOURCE_TOPIC_3, 1)));
+            membershipManager = new StreamsMembershipManager(
+                GROUP_ID, Optional.empty(), streamsRebalanceData, subscriptions,
+                backgroundEventHandler, LOG_CONTEXT, time, metrics, metadata);
+            membershipManager.onSubscriptionUpdated();
+            membershipManager.onConsumerPoll();
+            membershipManager.onHeartbeatSuccess(new StreamsGroupHeartbeatResponse(
+                new StreamsGroupHeartbeatResponseData()
+                    .setMemberId(membershipManager.memberId())
+                    .setMemberEpoch(MEMBER_EPOCH)
+                    .setActiveTasks(List.of(new StreamsGroupHeartbeatResponseData.TaskIds()
+                        .setSubtopologyId(SUBTOPOLOGY_NAME_2).setPartitions(List.of(0))))
+                    .setStandbyTasks(List.of())
+                    .setWarmupTasks(List.of())));
+            membershipManager.poll(time.milliseconds());
+            final ArgumentCaptor<StreamsTasksAssignedEvent> assignedEventCaptor =
+                ArgumentCaptor.forClass(StreamsTasksAssignedEvent.class);
+            verify(backgroundEventHandler).add(assignedEventCaptor.capture());
+            final StreamsTasksAssignedEvent assignedEvent = assignedEventCaptor.getValue();
+            membershipManager.applyAssignment(assignedEvent.assignedPartitions(), assignedEvent.addedPartitions());
+            streamsRebalanceData.setReconciledAssignment(assignedEvent.assignment());
+            assignedEvent.future().complete(null);
+            membershipManager.onHeartbeatRequestGenerated();
+            assertEquals(MemberState.STABLE, membershipManager.state());
+
+            heartbeatManager = createStreamsGroupHeartbeatRequestManager(config, membershipManager);
+            when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void testDynamicMemberRemainInGroupCompletesWithoutHeartbeat(final boolean pollTimerExpired) {
+            if (pollTimerExpired) {
+                time.sleep(DEFAULT_MAX_POLL_INTERVAL_MS + 1);
+            }
+
+            final CompletableFuture<Void> leaveFuture =
+                membershipManager.leaveGroupOnClose(CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP);
+            assertEquals(MemberState.LEAVING, membershipManager.state());
+            assertFalse(leaveFuture.isDone());
+
+            // Close-time cleanup must also respect the option now that isLeavingGroup() returns true.
+            assertTrue(heartbeatManager.pollOnClose(time.milliseconds()).unsentRequests.isEmpty());
+            assertFalse(leaveFuture.isDone());
+
+            assertTrue(heartbeatManager.poll(time.milliseconds()).unsentRequests.isEmpty());
+            assertTrue(leaveFuture.isDone());
+            assertFalse(leaveFuture.isCompletedExceptionally());
+            assertEquals(MemberState.UNSUBSCRIBED, membershipManager.state());
+            verify(subscriptions).unsubscribe();
+        }
+
+        @Test
+        void testRemainInGroupWhilePreparingToLeaveDespitePollTimeout() {
+            // Closing can reuse a leave operation that is still waiting for the revocation callback.
+            // For PREPARE_LEAVING.
+            final CompletableFuture<Void> leaveFuture = membershipManager.leaveGroup();
+            final ArgumentCaptor<StreamsOnTasksRevokedCallbackNeededEvent> revokedEventCaptor =
+                ArgumentCaptor.forClass(StreamsOnTasksRevokedCallbackNeededEvent.class);
+            verify(backgroundEventHandler).add(revokedEventCaptor.capture());
+            assertSame(leaveFuture, membershipManager.leaveGroupOnClose(CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP));
+            assertEquals(MemberState.PREPARE_LEAVING, membershipManager.state());
+
+            // Make a regular heartbeat due after the poll timeout while revocation is pending.
+            final int initialHeartbeatIntervalMs = config.getInt(ConsumerConfig.REQUEST_TIMEOUT_MS_CONFIG);
+            time.sleep(Math.max(DEFAULT_MAX_POLL_INTERVAL_MS, initialHeartbeatIntervalMs) + 1L);
+
+            final NetworkClientDelegate.PollResult result = heartbeatManager.poll(time.milliseconds());
+            assertEquals(1, result.unsentRequests.size());
+            final StreamsGroupHeartbeatRequest heartbeat =
+                (StreamsGroupHeartbeatRequest) result.unsentRequests.get(0).requestBuilder().build();
+            assertEquals(MEMBER_EPOCH, heartbeat.data().memberEpoch());
+            assertEquals(MemberState.PREPARE_LEAVING, membershipManager.state());
+            assertFalse(leaveFuture.isDone());
+
+            revokedEventCaptor.getValue().future().complete(null);
+            assertEquals(MemberState.LEAVING, membershipManager.state());
+            assertTrue(heartbeatManager.poll(time.milliseconds()).unsentRequests.isEmpty());
+            assertTrue(leaveFuture.isDone());
+            assertFalse(leaveFuture.isCompletedExceptionally());
+            assertEquals(MemberState.UNSUBSCRIBED, membershipManager.state());
+        }
+    }
+
     @Test
     public void testSkipLeaveHeartbeatForRemainInGroupWithDynamicMember() {
         final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
@@ -350,6 +487,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
         when(membershipManager.state()).thenReturn(MemberState.LEAVING);
         when(membershipManager.leaveGroupOperation()).thenReturn(CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP);
         when(membershipManager.groupInstanceId()).thenReturn(Optional.empty());
+        when(membershipManager.shouldSkipLeaveHeartbeat()).thenCallRealMethod();
 
         final NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
 
@@ -377,6 +515,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             when(membershipManager.state()).thenReturn(MemberState.LEAVING);
             when(membershipManager.leaveGroupOperation()).thenReturn(operation);
             when(membershipManager.groupInstanceId()).thenReturn(Optional.of(INSTANCE_ID));
+            when(membershipManager.shouldSkipLeaveHeartbeat()).thenCallRealMethod();
             when(membershipManager.memberEpoch()).thenReturn(LEAVE_GROUP_STATIC_MEMBER_EPOCH);
             when(membershipManager.groupId()).thenReturn(GROUP_ID);
             when(membershipManager.memberId()).thenReturn(MEMBER_ID);
@@ -409,6 +548,8 @@ class StreamsGroupHeartbeatRequestManagerTest {
             final Timer pollTimer = pollTimerMockedConstruction.constructed().get(0);
             when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
             when(membershipManager.state()).thenReturn(memberState);
+            when(membershipManager.shouldHeartbeatNow()).thenCallRealMethod();
+            when(membershipManager.shouldNotWaitForHeartbeatInterval()).thenCallRealMethod();
 
             final NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
 
@@ -952,13 +1093,17 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Optional.of(RACK_ID),
             SUBTOPOLOGIES,
             CLIENT_TAGS,
-            () -> warmupOffsets,
-            Map::of
+            () -> new StreamsRebalanceData.TaskOffsetSums(warmupOffsets, Map.of())
         );
         rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
             Set.of(),
             Set.of(),
             Set.of(warmupTaskId), // this is technically incorrect, but ensures that `acceptable.recovery.lag == -1` is tested correctly
+            Set.of(),
+            Set.of(),
+            Set.of(new TopicPartition(SOURCE_TOPIC_1, warmupTaskId.partitionId())),
+            1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1001,13 +1146,17 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Optional.of(RACK_ID),
             SUBTOPOLOGIES,
             CLIENT_TAGS,
-            offsets::get,
-            () -> Map.of(warmupTaskId, 1000L)
+            () -> new StreamsRebalanceData.TaskOffsetSums(offsets.get(), Map.of(warmupTaskId, 1000L))
         );
         rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
             Set.of(),
             Set.of(),
             Set.of(warmupTaskId),
+            Set.of(),
+            Set.of(),
+            Set.of(new TopicPartition(SOURCE_TOPIC_1, warmupTaskId.partitionId())),
+            1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1092,13 +1241,17 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Optional.of(RACK_ID),
             SUBTOPOLOGIES,
             CLIENT_TAGS,
-            offsets::get,
-            () -> endOffsets
+            () -> new StreamsRebalanceData.TaskOffsetSums(offsets.get(), endOffsets)
         );
         rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
             Set.of(),
             Set.of(),
             Set.of(hotWarmup, coldWarmup),
+            Set.of(),
+            Set.of(),
+            Set.of(new TopicPartition(SOURCE_TOPIC_1, hotWarmup.partitionId()), new TopicPartition(SOURCE_TOPIC_3, coldWarmup.partitionId())),
+            1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1161,13 +1314,17 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Optional.of(RACK_ID),
             SUBTOPOLOGIES,
             CLIENT_TAGS,
-            () -> offsets,
-            () -> endOffsets
+            () -> new StreamsRebalanceData.TaskOffsetSums(offsets, endOffsets)
         );
         rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
             Set.of(),
             Set.of(standbyTask),
             Set.of(warmupTask),
+            Set.of(),
+            Set.of(new TopicPartition(SOURCE_TOPIC_1, standbyTask.partitionId())),
+            Set.of(new TopicPartition(SOURCE_TOPIC_3, warmupTask.partitionId())),
+            1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1202,6 +1359,62 @@ class StreamsGroupHeartbeatRequestManagerTest {
         assertEquals(1000L, reportedEndOffsets.get(warmupTask));
     }
 
+    @ParameterizedTest
+    @EnumSource(value = MemberState.class, names = {"JOINING", "STABLE"})
+    public void testTaskOffsetsAndTaskEndOffsetsAreReportedFromOneSnapshot(final MemberState memberState) {
+        final StreamsRebalanceData.TaskId warmupTask = new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 0);
+        // The member publishes a snapshot while restoring the warm-up task and a newer one right after it.
+        final StreamsRebalanceData.TaskOffsetSums snapshot =
+            new StreamsRebalanceData.TaskOffsetSums(Map.of(warmupTask, 500L), Map.of(warmupTask, 1000L));
+        final StreamsRebalanceData.TaskOffsetSums newerSnapshot =
+            new StreamsRebalanceData.TaskOffsetSums(Map.of(warmupTask, 600L), Map.of(warmupTask, 2000L));
+        final AtomicReference<StreamsRebalanceData.TaskOffsetSums> published = new AtomicReference<>(snapshot);
+        final StreamsRebalanceData rebalanceData = new StreamsRebalanceData(
+            PROCESS_ID,
+            Optional.of(ENDPOINT),
+            Optional.of(RACK_ID),
+            SUBTOPOLOGIES,
+            CLIENT_TAGS,
+            () -> published.getAndSet(newerSnapshot)
+        );
+        rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
+            Set.of(),
+            Set.of(),
+            Set.of(warmupTask),
+            Set.of(),
+            Set.of(),
+            Set.of(new TopicPartition(SOURCE_TOPIC_1, warmupTask.partitionId())),
+            1L,
+            true,
+            true
+        ));
+        rebalanceData.setTaskOffsetIntervalMs(1000);
+        rebalanceData.setAcceptableRecoveryLag(100L);
+
+        final StreamsGroupHeartbeatRequestManager.HeartbeatState heartbeatState =
+            new StreamsGroupHeartbeatRequestManager.HeartbeatState(
+                rebalanceData,
+                membershipManager,
+                1234,
+                time
+            );
+        when(membershipManager.state()).thenReturn(memberState);
+
+        final StreamsGroupHeartbeatRequestData request = heartbeatState.buildRequestData();
+
+        final StreamsRebalanceData.TaskOffsetSums reported = new StreamsRebalanceData.TaskOffsetSums(
+            request.taskOffsets().stream().collect(Collectors.toMap(
+                t -> new StreamsRebalanceData.TaskId(t.subtopologyId(), t.partition()),
+                StreamsGroupHeartbeatRequestData.TaskOffset::offset
+            )),
+            request.taskEndOffsets().stream().collect(Collectors.toMap(
+                t -> new StreamsRebalanceData.TaskId(t.subtopologyId(), t.partition()),
+                StreamsGroupHeartbeatRequestData.TaskOffset::offset
+            ))
+        );
+        assertEquals(snapshot, reported, "the heartbeat must report the task offsets and the task end-offsets of one snapshot");
+    }
+
     @Test
     public void testHotWarmupTaskDisabledWhenEndOffsetMissing() {
         // Without an end-offset entry for the warmup task, lag cannot be computed.
@@ -1217,13 +1430,20 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Optional.of(RACK_ID),
             SUBTOPOLOGIES,
             CLIENT_TAGS,
-            () -> offsets,
-            Map::of // no end-offsets
+            () -> new StreamsRebalanceData.TaskOffsetSums(
+                offsets,
+                Map.of() // no end-offsets
+            )
         );
         rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
             Set.of(),
             Set.of(),
             Set.of(warmupTaskId),
+            Set.of(),
+            Set.of(),
+            Set.of(new TopicPartition(SOURCE_TOPIC_1, warmupTaskId.partitionId())),
+            1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1260,13 +1480,20 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Optional.of(RACK_ID),
             SUBTOPOLOGIES,
             CLIENT_TAGS,
-            Map::of, // no offsets
-            () -> endOffsets
+            () -> new StreamsRebalanceData.TaskOffsetSums(
+                Map.of(), // no offsets
+                endOffsets
+            )
         );
         rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
             Set.of(),
             Set.of(),
             Set.of(warmupTaskId),
+            Set.of(),
+            Set.of(),
+            Set.of(new TopicPartition(SOURCE_TOPIC_1, warmupTaskId.partitionId())),
+            1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1309,6 +1536,186 @@ class StreamsGroupHeartbeatRequestManagerTest {
         rebalanceData = newRebalanceDataWithWarmup(warmupTaskId, 900L, Long.MAX_VALUE, 100L);
         heartbeatState = new StreamsGroupHeartbeatRequestManager.HeartbeatState(rebalanceData, membershipManager, 1234, time);
         assertNotNull(heartbeatState.buildRequestData().taskOffsets());
+        assertNull(heartbeatState.buildRequestData().taskOffsets());
+    }
+
+    @Test
+    public void testActiveTaskFinishedRestoringTriggersSend() {
+        // A client reports the offsets of an active task only while restoring it. Once the restore finishes, the task
+        // drops out of the offsets, and the next heartbeat reports that before the task-offset interval elapses, so the
+        // broker stops taking the owner to be restoring the task.
+        final StreamsRebalanceData.TaskId activeTaskId = new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 0);
+        final AtomicReference<Map<StreamsRebalanceData.TaskId, Long>> offsets =
+            new AtomicReference<>(Map.of(activeTaskId, 500L));
+        final AtomicReference<Map<StreamsRebalanceData.TaskId, Long>> endOffsets =
+            new AtomicReference<>(Map.of(activeTaskId, 1000L));
+        final StreamsRebalanceData rebalanceData = new StreamsRebalanceData(
+            PROCESS_ID,
+            Optional.of(ENDPOINT),
+            Optional.of(RACK_ID),
+            SUBTOPOLOGIES,
+            CLIENT_TAGS,
+            () -> new StreamsRebalanceData.TaskOffsetSums(offsets.get(), endOffsets.get())
+        );
+        rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
+            Set.of(activeTaskId),
+            Set.of(),
+            Set.of(),
+            Set.of(
+                new TopicPartition(SOURCE_TOPIC_1, activeTaskId.partitionId()),
+                new TopicPartition(SOURCE_TOPIC_2, activeTaskId.partitionId()),
+                new TopicPartition(REPARTITION_SOURCE_TOPIC_1, activeTaskId.partitionId()),
+                new TopicPartition(REPARTITION_SOURCE_TOPIC_2, activeTaskId.partitionId())
+            ),
+            Set.of(),
+            Set.of(),
+            1L,
+            true,
+            true
+        ));
+        rebalanceData.setTaskOffsetIntervalMs(1000);
+
+        final StreamsGroupHeartbeatRequestManager.HeartbeatState heartbeatState =
+            new StreamsGroupHeartbeatRequestManager.HeartbeatState(rebalanceData, membershipManager, 1234, time);
+        when(membershipManager.state()).thenReturn(MemberState.STABLE);
+
+        final StreamsGroupHeartbeatRequestData first = heartbeatState.buildRequestData();
+        assertEquals(500L, first.taskOffsets().get(0).offset());
+
+        // Still restoring, and the interval did not pass: nothing is sent.
+        offsets.set(Map.of(activeTaskId, 600L));
+        assertNull(heartbeatState.buildRequestData().taskOffsets());
+
+        // The restore finished, so the task is no longer in the offsets, and that is sent without advancing time.
+        offsets.set(Map.of());
+        endOffsets.set(Map.of());
+        final StreamsGroupHeartbeatRequestData third = heartbeatState.buildRequestData();
+        assertEquals(List.of(), third.taskOffsets());
+        assertEquals(List.of(), third.taskEndOffsets());
+
+        // Reported once: the task is no longer in the last sent offsets either.
+        assertNull(heartbeatState.buildRequestData().taskOffsets());
+    }
+
+    @Test
+    public void testActiveTaskStartedRestoringTriggersSend() {
+        // An active task can restore again under the same assignment, as after a TaskCorruptedException. Its offsets
+        // reappear, and the next heartbeat reports that before the task-offset interval elapses, so the broker stops
+        // taking the owner to be processing the task.
+        final StreamsRebalanceData.TaskId activeTaskId = new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 0);
+        final AtomicReference<Map<StreamsRebalanceData.TaskId, Long>> offsets = new AtomicReference<>(Map.of());
+        final AtomicReference<Map<StreamsRebalanceData.TaskId, Long>> endOffsets = new AtomicReference<>(Map.of());
+        final StreamsRebalanceData rebalanceData = new StreamsRebalanceData(
+            PROCESS_ID,
+            Optional.of(ENDPOINT),
+            Optional.of(RACK_ID),
+            SUBTOPOLOGIES,
+            CLIENT_TAGS,
+            () -> new StreamsRebalanceData.TaskOffsetSums(offsets.get(), endOffsets.get())
+        );
+        rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
+            Set.of(activeTaskId),
+            Set.of(),
+            Set.of(),
+            Set.of(
+                new TopicPartition(SOURCE_TOPIC_1, activeTaskId.partitionId()),
+                new TopicPartition(SOURCE_TOPIC_2, activeTaskId.partitionId()),
+                new TopicPartition(REPARTITION_SOURCE_TOPIC_1, activeTaskId.partitionId()),
+                new TopicPartition(REPARTITION_SOURCE_TOPIC_2, activeTaskId.partitionId())
+            ),
+            Set.of(),
+            Set.of(),
+            1L,
+            true,
+            true
+        ));
+        rebalanceData.setTaskOffsetIntervalMs(1000);
+        rebalanceData.setAcceptableRecoveryLag(100L);
+
+        final StreamsGroupHeartbeatRequestManager.HeartbeatState heartbeatState =
+            new StreamsGroupHeartbeatRequestManager.HeartbeatState(rebalanceData, membershipManager, 1234, time);
+        when(membershipManager.state()).thenReturn(MemberState.STABLE);
+
+        assertEquals(List.of(), heartbeatState.buildRequestData().taskOffsets());
+
+        // The task restores again, and that is sent without advancing time. The lag is above the threshold, so the
+        // send is not triggered by the task being hot.
+        offsets.set(Map.of(activeTaskId, 500L));
+        endOffsets.set(Map.of(activeTaskId, 1000L));
+        final StreamsGroupHeartbeatRequestData second = heartbeatState.buildRequestData();
+        assertEquals(500L, second.taskOffsets().get(0).offset());
+        assertEquals(1000L, second.taskEndOffsets().get(0).offset());
+
+        // Reported once: the task is in the last sent offsets too, so progress waits for the interval.
+        offsets.set(Map.of(activeTaskId, 600L));
+        assertNull(heartbeatState.buildRequestData().taskOffsets());
+    }
+
+    @Test
+    public void testHotRestoringActiveTaskTriggersSend() {
+        // An active task restoring with a lag at or below the threshold has its progress reported before the
+        // task-offset interval elapses, so the broker learns early that the owner is close to running the task.
+        final StreamsRebalanceData.TaskId activeTaskId = new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 0);
+        final AtomicReference<Map<StreamsRebalanceData.TaskId, Long>> offsets =
+            new AtomicReference<>(Map.of(activeTaskId, 800L)); // lag = 1000 - 800 = 200 → not hot
+        final StreamsGroupHeartbeatRequestManager.HeartbeatState heartbeatState =
+            newHeartbeatStateWithActiveTask(activeTaskId, offsets, Map.of(activeTaskId, 1000L), 100L);
+
+        assertEquals(800L, heartbeatState.buildRequestData().taskOffsets().get(0).offset());
+
+        // Progress above the threshold is not reported before the interval elapses.
+        offsets.set(Map.of(activeTaskId, 850L)); // lag = 150 → not hot
+        assertNull(heartbeatState.buildRequestData().taskOffsets());
+
+        // Once within the threshold, it is.
+        offsets.set(Map.of(activeTaskId, 950L)); // lag = 50 → hot
+        assertEquals(950L, heartbeatState.buildRequestData().taskOffsets().get(0).offset());
+
+        // While hot, unchanged offsets are still not resent.
+        assertNull(heartbeatState.buildRequestData().taskOffsets());
+    }
+
+    @Test
+    public void testActiveTaskNotInLastSentOffsetsDoesNotTriggerSend() {
+        // An active task that was never reported as restoring (it was processing all along) gives the broker nothing
+        // stale to correct, so it must not trigger a send when another task's offsets change.
+        final StreamsRebalanceData.TaskId activeTaskId = new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 0);
+        final StreamsRebalanceData.TaskId standbyTaskId = new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 1);
+        final AtomicReference<Map<StreamsRebalanceData.TaskId, Long>> offsets =
+            new AtomicReference<>(Map.of(standbyTaskId, 500L));
+        final StreamsRebalanceData rebalanceData = new StreamsRebalanceData(
+            PROCESS_ID,
+            Optional.of(ENDPOINT),
+            Optional.of(RACK_ID),
+            SUBTOPOLOGIES,
+            CLIENT_TAGS,
+            () -> new StreamsRebalanceData.TaskOffsetSums(offsets.get(), Map.of(standbyTaskId, 1000L))
+        );
+        rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
+            Set.of(activeTaskId),
+            Set.of(standbyTaskId),
+            Set.of(),
+            Set.of(
+                new TopicPartition(SOURCE_TOPIC_1, activeTaskId.partitionId()),
+                new TopicPartition(SOURCE_TOPIC_2, activeTaskId.partitionId()),
+                new TopicPartition(REPARTITION_SOURCE_TOPIC_1, activeTaskId.partitionId()),
+                new TopicPartition(REPARTITION_SOURCE_TOPIC_2, activeTaskId.partitionId())
+            ),
+            Set.of(new TopicPartition(SOURCE_TOPIC_1, standbyTaskId.partitionId())),
+            Set.of(),
+            1L,
+            true,
+            true
+        ));
+        rebalanceData.setTaskOffsetIntervalMs(1000);
+
+        final StreamsGroupHeartbeatRequestManager.HeartbeatState heartbeatState =
+            new StreamsGroupHeartbeatRequestManager.HeartbeatState(rebalanceData, membershipManager, 1234, time);
+        when(membershipManager.state()).thenReturn(MemberState.STABLE);
+
+        assertNotNull(heartbeatState.buildRequestData().taskOffsets());
+
+        offsets.set(Map.of(standbyTaskId, 600L));
         assertNull(heartbeatState.buildRequestData().taskOffsets());
     }
 
@@ -1393,6 +1800,16 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(task), // moved from standby to active so the assignment differs -> assignmentChanged
             Set.of(),
             Set.of(),     // no warmups, so hasAtLeastOneHotWarmupTask cannot be a trigger later
+            Set.of(
+                new TopicPartition(SOURCE_TOPIC_1, 0),
+                new TopicPartition(SOURCE_TOPIC_2, 0),
+                new TopicPartition(REPARTITION_SOURCE_TOPIC_1, 0),
+                new TopicPartition(REPARTITION_SOURCE_TOPIC_2, 0)
+            ),
+            Set.of(),
+            Set.of(),
+            1L,
+            true,
             true
         ));
         final StreamsGroupHeartbeatRequestData second = heartbeatState.buildRequestData();
@@ -1522,13 +1939,17 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Optional.of(RACK_ID),
             SUBTOPOLOGIES,
             CLIENT_TAGS,
-            offsets::get,
-            () -> endOffsets
+            () -> new StreamsRebalanceData.TaskOffsetSums(offsets.get(), endOffsets)
         );
         rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
             Set.of(),
             Set.of(),
             Set.of(warmup),
+            Set.of(),
+            Set.of(),
+            Set.of(new TopicPartition(SOURCE_TOPIC_1, warmup.partitionId())),
+            1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1575,13 +1996,17 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Optional.of(RACK_ID),
             SUBTOPOLOGIES,
             CLIENT_TAGS,
-            taskOffsetSum::get,
-            taskEndOffsetSum::get
+            () -> new StreamsRebalanceData.TaskOffsetSums(taskOffsetSum.get(), taskEndOffsetSum.get())
         );
         rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
             Set.of(),
             Set.of(standbyTaskId),
             Set.of(),
+            Set.of(),
+            Set.of(new TopicPartition(SOURCE_TOPIC_1, standbyTaskId.partitionId())),
+            Set.of(),
+            1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1605,18 +2030,58 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Optional.of(RACK_ID),
             SUBTOPOLOGIES,
             CLIENT_TAGS,
-            () -> offsets,
-            () -> endOffsets
+            () -> new StreamsRebalanceData.TaskOffsetSums(offsets, endOffsets)
         );
         rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
             Set.of(),
             Set.of(),
             Set.of(warmupTaskId),
+            Set.of(),
+            Set.of(),
+            Set.of(new TopicPartition(SOURCE_TOPIC_1, warmupTaskId.partitionId())),
+            1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
         rebalanceData.setAcceptableRecoveryLag(acceptableRecoveryLag);
         return rebalanceData;
+    }
+
+    private StreamsGroupHeartbeatRequestManager.HeartbeatState newHeartbeatStateWithActiveTask(
+        final StreamsRebalanceData.TaskId activeTaskId,
+        final AtomicReference<Map<StreamsRebalanceData.TaskId, Long>> offsets,
+        final Map<StreamsRebalanceData.TaskId, Long> endOffsets,
+        final long acceptableRecoveryLag
+    ) {
+        final StreamsRebalanceData rebalanceData = new StreamsRebalanceData(
+            PROCESS_ID,
+            Optional.of(ENDPOINT),
+            Optional.of(RACK_ID),
+            SUBTOPOLOGIES,
+            CLIENT_TAGS,
+            () -> new StreamsRebalanceData.TaskOffsetSums(offsets.get(), endOffsets)
+        );
+        rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
+            Set.of(activeTaskId),
+            Set.of(),
+            Set.of(),
+            Set.of(
+                new TopicPartition(SOURCE_TOPIC_1, activeTaskId.partitionId()),
+                new TopicPartition(SOURCE_TOPIC_2, activeTaskId.partitionId()),
+                new TopicPartition(REPARTITION_SOURCE_TOPIC_1, activeTaskId.partitionId()),
+                new TopicPartition(REPARTITION_SOURCE_TOPIC_2, activeTaskId.partitionId())
+            ),
+            Set.of(),
+            Set.of(),
+            1L,
+            true,
+            true
+        ));
+        rebalanceData.setTaskOffsetIntervalMs(1000);
+        rebalanceData.setAcceptableRecoveryLag(acceptableRecoveryLag);
+        when(membershipManager.state()).thenReturn(MemberState.STABLE);
+        return new StreamsGroupHeartbeatRequestManager.HeartbeatState(rebalanceData, membershipManager, 1234, time);
     }
 
     private <V> boolean isSorted(List<V> collection, Comparator<V> comparator) {
@@ -1757,6 +2222,21 @@ class StreamsGroupHeartbeatRequestManagerTest {
                     new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 4),
                     new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 5)
                 ),
+                Set.of(
+                    new TopicPartition(SOURCE_TOPIC_1, 0),
+                    new TopicPartition(SOURCE_TOPIC_1, 1),
+                    new TopicPartition(SOURCE_TOPIC_2, 0),
+                    new TopicPartition(SOURCE_TOPIC_2, 1),
+                    new TopicPartition(REPARTITION_SOURCE_TOPIC_1, 0),
+                    new TopicPartition(REPARTITION_SOURCE_TOPIC_1, 1),
+                    new TopicPartition(REPARTITION_SOURCE_TOPIC_2, 0),
+                    new TopicPartition(REPARTITION_SOURCE_TOPIC_2, 1),
+                    new TopicPartition(SOURCE_TOPIC_3, 2)
+                ),
+                Set.of(new TopicPartition(SOURCE_TOPIC_1, 2)),
+                Set.of(new TopicPartition(SOURCE_TOPIC_1, 3), new TopicPartition(SOURCE_TOPIC_1, 4), new TopicPartition(SOURCE_TOPIC_1, 5)),
+                1L,
+                true,
                 true
             )
         );
@@ -1807,6 +2287,16 @@ class StreamsGroupHeartbeatRequestManagerTest {
                 ),
                 Set.of(
                 ),
+                Set.of(
+                    new TopicPartition(SOURCE_TOPIC_1, 0),
+                    new TopicPartition(SOURCE_TOPIC_2, 0),
+                    new TopicPartition(REPARTITION_SOURCE_TOPIC_1, 0),
+                    new TopicPartition(REPARTITION_SOURCE_TOPIC_2, 0)
+                ),
+                Set.of(new TopicPartition(SOURCE_TOPIC_1, 2)),
+                Set.of(),
+                1L,
+                true,
                 true
             )
         );
@@ -1830,6 +2320,34 @@ class StreamsGroupHeartbeatRequestManagerTest {
             nonJoiningRequestDataWithChanges.standbyTasks()
         );
         assertEquals(List.of(), nonJoiningRequestDataWithChanges.warmupTasks());
+
+        final StreamsRebalanceData.Assignment assignment = streamsRebalanceData.reconciledAssignment();
+        streamsRebalanceData.setReconciledAssignment(assignment.copy());
+        final StreamsGroupHeartbeatRequestData requestWithoutChanges = heartbeatState.buildRequestData();
+        assertNull(requestWithoutChanges.activeTasks());
+        assertNull(requestWithoutChanges.standbyTasks());
+        assertNull(requestWithoutChanges.warmupTasks());
+
+        // A new local epoch must resend all owned tasks even when the assignment contents are unchanged.
+        final StreamsRebalanceData.Assignment assignmentWithNewEpoch = new StreamsRebalanceData.Assignment(
+            assignment.activeTasks(),
+            assignment.standbyTasks(),
+            assignment.warmupTasks(),
+            assignment.assignedActivePartitions(),
+            assignment.assignedStandbyPartitions(),
+            assignment.assignedWarmupPartitions(),
+            2L,
+            assignment.isGroupReady(),
+            assignment.isAllTasksResolved()
+        );
+        streamsRebalanceData.setReconciledAssignment(assignmentWithNewEpoch);
+
+        assertOwnedTasksFullyReported(assignmentWithNewEpoch, heartbeatState.buildRequestData());
+
+        final StreamsGroupHeartbeatRequestData requestAfterResend = heartbeatState.buildRequestData();
+        assertNull(requestAfterResend.activeTasks());
+        assertNull(requestAfterResend.standbyTasks());
+        assertNull(requestAfterResend.warmupTasks());
     }
 
     private enum OwnedTaskRole { ACTIVE, STANDBY, WARMUP }
@@ -1854,25 +2372,42 @@ class StreamsGroupHeartbeatRequestManagerTest {
 
         final Set<StreamsRebalanceData.TaskId> otherActiveTasks =
             Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 0));
+        final Set<TopicPartition> otherActivePartitions = Set.of(
+            new TopicPartition(SOURCE_TOPIC_1, 0),
+            new TopicPartition(SOURCE_TOPIC_2, 0),
+            new TopicPartition(REPARTITION_SOURCE_TOPIC_1, 0),
+            new TopicPartition(REPARTITION_SOURCE_TOPIC_2, 0)
+        );
         final Set<StreamsRebalanceData.TaskId> otherStandbyTasks =
             Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 1));
         final Set<StreamsRebalanceData.TaskId> otherWarmupTasks =
             Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_2, 2));
+        final Set<TopicPartition> otherStandbyPartitions = Set.of(new TopicPartition(SOURCE_TOPIC_1, 1));
+        final Set<TopicPartition> otherWarmupPartitions = Set.of(new TopicPartition(SOURCE_TOPIC_3, 2));
         final Set<StreamsRebalanceData.TaskId> changingTask =
             Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_2, 3));
 
         final Function<Set<StreamsRebalanceData.TaskId>, StreamsRebalanceData.Assignment> assignmentWhereRoleHolds =
             tasksOfChangingRole -> {
+                final Set<TopicPartition> changingPartitions = tasksOfChangingRole.stream()
+                    .map(task -> new TopicPartition(SOURCE_TOPIC_3, task.partitionId()))
+                    .collect(Collectors.toSet());
                 switch (changingRole) {
                     case ACTIVE:
                         return new StreamsRebalanceData.Assignment(
-                            tasksOfChangingRole, otherStandbyTasks, otherWarmupTasks, true);
+                            tasksOfChangingRole, otherStandbyTasks, otherWarmupTasks,
+                            changingPartitions, otherStandbyPartitions, otherWarmupPartitions,
+                            1L, true, true);
                     case STANDBY:
                         return new StreamsRebalanceData.Assignment(
-                            otherActiveTasks, tasksOfChangingRole, otherWarmupTasks, true);
+                            otherActiveTasks, tasksOfChangingRole, otherWarmupTasks,
+                            otherActivePartitions, changingPartitions, otherWarmupPartitions,
+                            1L, true, true);
                     default:
                         return new StreamsRebalanceData.Assignment(
-                            otherActiveTasks, otherStandbyTasks, tasksOfChangingRole, true);
+                            otherActiveTasks, otherStandbyTasks, tasksOfChangingRole,
+                            otherActivePartitions, otherStandbyPartitions, changingPartitions,
+                            1L, true, true);
                 }
             };
         final StreamsRebalanceData.Assignment withoutTheTask = assignmentWhereRoleHolds.apply(Set.of());
@@ -1949,7 +2484,20 @@ class StreamsGroupHeartbeatRequestManagerTest {
                     new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 4),
                     new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 5)
                 ),
-                true
+                Set.of(
+                    new TopicPartition(SOURCE_TOPIC_1, 0),
+                    new TopicPartition(SOURCE_TOPIC_1, 1),
+                    new TopicPartition(SOURCE_TOPIC_2, 0),
+                    new TopicPartition(SOURCE_TOPIC_2, 1),
+                    new TopicPartition(REPARTITION_SOURCE_TOPIC_1, 0),
+                    new TopicPartition(REPARTITION_SOURCE_TOPIC_1, 1),
+                    new TopicPartition(REPARTITION_SOURCE_TOPIC_2, 0),
+                    new TopicPartition(REPARTITION_SOURCE_TOPIC_2, 1),
+                    new TopicPartition(SOURCE_TOPIC_3, 2)
+                ),
+                Set.of(new TopicPartition(SOURCE_TOPIC_1, 2)),
+                Set.of(new TopicPartition(SOURCE_TOPIC_1, 3), new TopicPartition(SOURCE_TOPIC_1, 4), new TopicPartition(SOURCE_TOPIC_1, 5)),
+                1L, true, true
             )
         );
         StreamsGroupHeartbeatRequestData requestDataBeforeReset = heartbeatState.buildRequestData();
@@ -2171,6 +2719,115 @@ class StreamsGroupHeartbeatRequestManagerTest {
         }
     }
 
+    /**
+     * An unexpected exception thrown while handling a heartbeat response (successful) or a heartbeat
+     * request failure must not be lost (the callback runs on a future stage nobody observes). In both
+     * cases it must be logged, reach the application as an error event and fail the member.
+     */
+    @ParameterizedTest(name = "successfulResponse={0}, handlingError={1}")
+    @MethodSource("provideResponseAndErrors")
+    public void testUnexpectedErrorHandlingHeartbeatIsFatal(final boolean successfulResponse, final Throwable handlingError) {
+        try (
+            final MockedConstruction<HeartbeatRequestState> heartbeatRequestStateMockedConstruction = mockConstruction(
+                HeartbeatRequestState.class,
+                (mock, context) -> when(mock.canSendRequest(time.milliseconds())).thenReturn(true));
+            final MockedConstruction<StreamsGroupHeartbeatRequestManager.HeartbeatState> heartbeatStateMockedConstruction = mockConstruction(
+                StreamsGroupHeartbeatRequestManager.HeartbeatState.class);
+            final LogCaptureAppender logAppender = LogCaptureAppender.createAndRegister(StreamsGroupHeartbeatRequestManager.class)
+        ) {
+            final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
+            final StreamsGroupHeartbeatRequestManager.HeartbeatState heartbeatState = heartbeatStateMockedConstruction.constructed().get(0);
+
+            completeHeartbeatThrowingWhileHandling(heartbeatRequestManager, successfulResponse, handlingError);
+
+            assertErrorLogged(logAppender, "Unexpected error while handling StreamsGroupHeartbeatRequest");
+            assertErrorEventCause(handlingError);
+            verify(membershipManager).transitionToFatal();
+            verify(membershipManager).onFatalHeartbeatFailure();
+            // The unexpected error resets the heartbeat state. On a request failure, onFailure has
+            // already reset it before throwing.
+            verify(heartbeatState, times(successfulResponse ? 1 : 2)).reset();
+        }
+    }
+
+    /**
+     * If failing the member throws too (e.g. the member cannot transition to FATAL from its current
+     * state), the original error must still reach the application, and the second error must be logged.
+     */
+    @Test
+    public void testUnexpectedErrorWhileFailingMemberIsLogged() {
+        try (
+            final MockedConstruction<HeartbeatRequestState> heartbeatRequestStateMockedConstruction = mockConstruction(
+                HeartbeatRequestState.class,
+                (mock, context) -> when(mock.canSendRequest(time.milliseconds())).thenReturn(true));
+            final MockedConstruction<StreamsGroupHeartbeatRequestManager.HeartbeatState> heartbeatStateMockedConstruction = mockConstruction(
+                StreamsGroupHeartbeatRequestManager.HeartbeatState.class);
+            final LogCaptureAppender logAppender = LogCaptureAppender.createAndRegister(StreamsGroupHeartbeatRequestManager.class)
+        ) {
+            final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
+            final IllegalStateException handlingError = new IllegalStateException("error handling heartbeat");
+            doThrow(new IllegalStateException("Invalid state transition from FENCED to FATAL"))
+                .when(membershipManager).transitionToFatal();
+
+            completeHeartbeatThrowingWhileHandling(heartbeatRequestManager, true, handlingError);
+
+            assertErrorLogged(logAppender, "Unexpected error while handling StreamsGroupHeartbeatRequest");
+            assertErrorLogged(logAppender, "Unexpected error while failing the member");
+            assertErrorEventCause(handlingError);
+            verify(membershipManager).transitionToFatal();
+            verify(membershipManager, never()).onFatalHeartbeatFailure();
+        }
+    }
+
+    private static Stream<Arguments> provideResponseAndErrors() {
+        return Stream.of(
+            Arguments.of(true, new IllegalStateException("error handling heartbeat")),
+            Arguments.of(false, new IllegalStateException("error handling heartbeat")),
+            Arguments.of(true, new StackOverflowError("error handling heartbeat")),
+            Arguments.of(false, new StackOverflowError("error handling heartbeat")));
+    }
+
+    private static void assertErrorLogged(final LogCaptureAppender logAppender, final String expectedMessage) {
+        assertTrue(logAppender.getMessages(Level.ERROR).stream().anyMatch(m -> m.contains(expectedMessage)),
+            "Missing expected ERROR log containing: " + expectedMessage);
+    }
+
+    /**
+     * Verifies that a single error event was propagated to the application, wrapping the given cause.
+     */
+    private void assertErrorEventCause(final Throwable expectedCause) {
+        final ArgumentCaptor<ErrorEvent> errorEvent = ArgumentCaptor.forClass(ErrorEvent.class);
+        verify(backgroundEventHandler).add(errorEvent.capture());
+        assertInstanceOf(KafkaException.class, errorEvent.getValue().error());
+        assertSame(expectedCause, errorEvent.getValue().error().getCause());
+    }
+
+    /**
+     * Sends a heartbeat and completes it with a successful response, or with a request failure, making
+     * the handling of it throw the given error.
+     */
+    private void completeHeartbeatThrowingWhileHandling(final StreamsGroupHeartbeatRequestManager heartbeatRequestManager,
+                                                        final boolean successfulResponse,
+                                                        final Throwable error) {
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
+        // Simulate an unexpected error: make the membership manager throw while handling
+        // the successful response or the request failure.
+        if (successfulResponse) {
+            doThrow(error).when(membershipManager).onHeartbeatSuccess(any());
+        } else {
+            doThrow(error).when(membershipManager).onRetriableHeartbeatFailure();
+        }
+
+        final NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
+        assertEquals(1, result.unsentRequests.size());
+        final NetworkClientDelegate.UnsentRequest request = result.unsentRequests.get(0);
+        if (successfulResponse) {
+            request.handler().onComplete(buildClientResponse());
+        } else {
+            request.handler().onFailure(time.milliseconds(), DisconnectException.INSTANCE);
+        }
+    }
+
     @Test
     public void testGroupAuthorizationFailedErrorResponse() {
         try (
@@ -2192,7 +2849,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             final NetworkClientDelegate.UnsentRequest networkRequest = result.unsentRequests.get(0);
             final ClientResponse response = buildClientErrorResponse(Errors.GROUP_AUTHORIZATION_FAILED, "message");
             networkRequest.handler().onComplete(response);
-            assertTrue(logAppender.getMessages("ERROR").stream()
+            assertTrue(logAppender.getMessages(Level.ERROR).stream()
                 .anyMatch(m -> m.contains("StreamsGroupHeartbeatRequest failed due to group authorization failure: " +
                     "Not authorized to access group: " + GROUP_ID)));
             verify(heartbeatState).reset();
@@ -2231,7 +2888,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             final String errorMessage = "message";
             final ClientResponse response = buildClientErrorResponse(Errors.TOPIC_AUTHORIZATION_FAILED, errorMessage);
             networkRequest.handler().onComplete(response);
-            assertTrue(logAppender.getMessages("ERROR").stream()
+            assertTrue(logAppender.getMessages(Level.ERROR).stream()
                 .anyMatch(m -> m.contains("StreamsGroupHeartbeatRequest failed for member " + MEMBER_ID +
                     " with state " + MemberState.STABLE + " due to " + Errors.TOPIC_AUTHORIZATION_FAILED + ": " +
                     errorMessage)));
@@ -2285,12 +2942,12 @@ class StreamsGroupHeartbeatRequestManagerTest {
                     "protocol or does not support the versions of the STREAMS group protocol used by this client " +
                     "(used versions: " + StreamsGroupHeartbeatRequestData.LOWEST_SUPPORTED_VERSION + " to " +
                     StreamsGroupHeartbeatRequestData.HIGHEST_SUPPORTED_VERSION + ").";
-                assertTrue(logAppender.getMessages("ERROR").stream()
+                assertTrue(logAppender.getMessages(Level.ERROR).stream()
                     .anyMatch(m -> m.contains("StreamsGroupHeartbeatRequest failed due to " +
                         error + ": " + errorMessage)));
                 assertEquals(errorMessage, errorEvent.getValue().error().getMessage());
             } else {
-                assertTrue(logAppender.getMessages("ERROR").stream()
+                assertTrue(logAppender.getMessages(Level.ERROR).stream()
                     .anyMatch(m -> m.contains("StreamsGroupHeartbeatRequest failed due to " +
                         error + ": " + errorMessageInResponse)));
                 assertEquals(errorMessageInResponse, errorEvent.getValue().error().getMessage());
@@ -2326,7 +2983,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
 
             networkRequest.handler().onComplete(response);
 
-            assertTrue(logAppender.getMessages("ERROR").stream()
+            assertTrue(logAppender.getMessages(Level.ERROR).stream()
                 .anyMatch(m -> m.contains("StreamsGroupHeartbeatRequest failed because instance id " +
                     INSTANCE_ID + " is fenced: " + errorMessage + ". Check for another Streams instance using " +
                     "the same group instance id.")));
@@ -2396,7 +3053,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             final String errorMessage = "message";
             final ClientResponse response = buildClientErrorResponse(error, errorMessage);
             networkRequest.handler().onComplete(response);
-            assertTrue(logAppender.getMessages("ERROR").stream()
+            assertTrue(logAppender.getMessages(Level.ERROR).stream()
                 .anyMatch(m -> m.contains("StreamsGroupHeartbeatRequest failed due to unexpected error")));
             verify(heartbeatState).reset();
             ArgumentCaptor<ErrorEvent> errorEvent = ArgumentCaptor.forClass(ErrorEvent.class);
@@ -2464,8 +3121,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
         final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
         when(membershipManager.isLeavingGroup()).thenReturn(true);
         when(membershipManager.leaveGroupOperation()).thenReturn(operation);
-        when(membershipManager.groupInstanceId()).thenReturn(Optional.of(INSTANCE_ID));
         when(membershipManager.groupId()).thenReturn(GROUP_ID);
+        when(membershipManager.groupInstanceId()).thenReturn(Optional.of(INSTANCE_ID));
+        when(membershipManager.shouldSkipLeaveHeartbeat()).thenCallRealMethod();
         when(membershipManager.memberId()).thenReturn(MEMBER_ID);
         when(membershipManager.memberEpoch()).thenReturn(LEAVE_GROUP_STATIC_MEMBER_EPOCH);
 
@@ -2577,11 +3235,15 @@ class StreamsGroupHeartbeatRequestManagerTest {
 
     @Test
     public void testMaximumTimeToWaitWhenCoordinatorUnknownDoesNotSpin() {
+        final long retryBackoffMs = 100L;
         try (
             final MockedConstruction<Timer> timerMockedConstruction = mockConstruction(Timer.class);
             final MockedConstruction<HeartbeatRequestState> heartbeatRequestStateMockedConstruction = mockConstruction(
                 HeartbeatRequestState.class,
-                (mock, context) -> when(mock.heartbeatIntervalMs()).thenReturn(6000L))
+                (mock, context) -> {
+                    when(mock.heartbeatIntervalMs()).thenReturn(0L);
+                    when(mock.retryBackoffMs()).thenReturn(retryBackoffMs);
+                })
         ) {
             final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
             when(coordinatorRequestManager.coordinator()).thenReturn(Optional.empty());
@@ -2589,7 +3251,36 @@ class StreamsGroupHeartbeatRequestManagerTest {
 
             final long maximumTimeToWait = heartbeatRequestManager.maximumTimeToWait(time.milliseconds());
 
-            assertEquals(6000L, maximumTimeToWait);
+            assertEquals(retryBackoffMs, maximumTimeToWait);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"UNSUBSCRIBED, false", "UNSUBSCRIBED, true", "FATAL, false", "FATAL, true"})
+    public void testMaximumTimeToWaitWhenNoHeartbeatCanBeSent(final MemberState state,
+                                                              final boolean isPollTimerExpired) {
+        final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
+        when(membershipManager.state()).thenReturn(state);
+        time.sleep(isPollTimerExpired ? DEFAULT_MAX_POLL_INTERVAL_MS + 1 : 0);
+
+        assertEquals(Long.MAX_VALUE, heartbeatRequestManager.maximumTimeToWait(time.milliseconds()));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MemberState.class, names = {"FENCED", "STALE"})
+    public void testMaximumTimeToWaitWhenHeartbeatIsSkippedDoesNotSpin(final MemberState state) {
+        final long retryBackoffMs = 100L;
+        try (
+            final MockedConstruction<HeartbeatRequestState> heartbeatRequestStateMockedConstruction = mockConstruction(
+                HeartbeatRequestState.class,
+                (mock, context) -> when(mock.retryBackoffMs()).thenReturn(retryBackoffMs))
+        ) {
+            final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
+            when(membershipManager.state()).thenReturn(state);
+            when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
+            when(membershipManager.shouldSkipHeartbeat()).thenReturn(true);
+
+            assertEquals(retryBackoffMs, heartbeatRequestManager.maximumTimeToWait(time.milliseconds()));
         }
     }
 
@@ -2716,15 +3407,22 @@ class StreamsGroupHeartbeatRequestManagerTest {
     }
 
     private static ConsumerConfig config() {
-        Properties prop = new Properties();
-        prop.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
-        prop.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
-        prop.setProperty(ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG, String.valueOf(DEFAULT_MAX_POLL_INTERVAL_MS));
-        prop.setProperty(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092");
-        return new ConsumerConfig(prop);
+        return new ConsumerConfig(Map.of(
+            ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class,
+            ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class,
+            ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG, String.valueOf(DEFAULT_MAX_POLL_INTERVAL_MS),
+            ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092"
+        ));
     }
 
     private StreamsGroupHeartbeatRequestManager createStreamsGroupHeartbeatRequestManager() {
+        return createStreamsGroupHeartbeatRequestManager(config, membershipManager);
+    }
+
+    private StreamsGroupHeartbeatRequestManager createStreamsGroupHeartbeatRequestManager(
+        final ConsumerConfig config,
+        final StreamsMembershipManager membershipManager
+    ) {
         return new StreamsGroupHeartbeatRequestManager(
             LOG_CONTEXT,
             time,
@@ -2817,6 +3515,62 @@ class StreamsGroupHeartbeatRequestManagerTest {
     }
 
     @Test
+    public void testUnknownStatusCodeFailsMemberFatally() {
+        try (
+            final MockedConstruction<HeartbeatRequestState> heartbeatRequestStateMockedConstruction = mockConstruction(
+                HeartbeatRequestState.class,
+                (mock, context) -> when(mock.canSendRequest(time.milliseconds())).thenReturn(true))
+        ) {
+            final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
+            when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
+            when(membershipManager.groupId()).thenReturn(GROUP_ID);
+            when(membershipManager.memberId()).thenReturn(MEMBER_ID);
+            when(membershipManager.memberEpoch()).thenReturn(MEMBER_EPOCH);
+            when(membershipManager.groupInstanceId()).thenReturn(Optional.of(INSTANCE_ID));
+
+            final byte unknownStatusCode = (byte) (StreamsGroupHeartbeatResponse.Status.knownCodes().last() + 1);
+            final NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
+            assertEquals(1, result.unsentRequests.size());
+
+            result.unsentRequests.get(0).handler().onComplete(new ClientResponse(
+                new RequestHeader(ApiKeys.STREAMS_GROUP_HEARTBEAT, (short) 1, "", 1),
+                null, "-1", time.milliseconds(), time.milliseconds(), false, null, null,
+                new StreamsGroupHeartbeatResponse(
+                    new StreamsGroupHeartbeatResponseData()
+                        .setHeartbeatIntervalMs((int) RECEIVED_HEARTBEAT_INTERVAL_MS)
+                        .setStatus(List.of(new StreamsGroupHeartbeatResponseData.Status()
+                            .setStatusCode(unknownStatusCode)
+                            .setStatusDetail("a condition this client has never heard of")))
+                )
+            ));
+
+            // Fatal, not swallowed: the member must be told, and the error must reach the application.
+            verify(membershipManager).transitionToFatal();
+            verify(membershipManager).onFatalHeartbeatFailure();
+            final ArgumentCaptor<BackgroundEvent> eventCaptor = ArgumentCaptor.forClass(BackgroundEvent.class);
+            verify(backgroundEventHandler).add(eventCaptor.capture());
+            final ErrorEvent errorEvent = assertInstanceOf(ErrorEvent.class, eventCaptor.getValue());
+            assertInstanceOf(KafkaException.class, errorEvent.error());
+            final String message = errorEvent.error().getMessage();
+            assertTrue(message.contains("(" + unknownStatusCode + ") a condition this client has never heard of"),
+                "The unknown status should be named with its detail: " + message);
+            assertTrue(message.contains(StreamsGroupHeartbeatResponse.Status.knownCodes().toString()),
+                "The known status codes should be listed: " + message);
+
+            // Nothing from the rejected response is applied: the member epoch is not advanced, the assignment is not
+            // processed, and neither the statuses nor the group configuration carried by the response are stored.
+            verify(membershipManager, never()).onHeartbeatSuccess(any());
+            assertEquals(List.of(), streamsRebalanceData.statuses());
+            assertEquals(-1, streamsRebalanceData.heartbeatIntervalMs());
+
+            // The request is recorded as a failed attempt, as on the other fatal paths.
+            final HeartbeatRequestState heartbeatRequestState = heartbeatRequestStateMockedConstruction.constructed().get(0);
+            verify(heartbeatRequestState).onFailedAttempt(time.milliseconds());
+            verify(heartbeatRequestState, never()).onSuccessfulAttempt(anyLong());
+        }
+    }
+
+    @Test
     public void testMissingClientTagsStatusLogsWarningOnlyOnce() {
         try (
             final MockedConstruction<HeartbeatRequestState> ignored = mockConstruction(
@@ -2851,11 +3605,11 @@ class StreamsGroupHeartbeatRequestManagerTest {
             );
             result1.unsentRequests.get(0).handler().onComplete(response1);
 
-            long firstWarnCount = logAppender.getMessages("WARN").stream()
+            long firstWarnCount = logAppender.getMessages(Level.WARN).stream()
                 .filter(m -> m.contains("Missing required client tags"))
                 .count();
             assertEquals(1, firstWarnCount);
-            assertTrue(logAppender.getMessages("WARN").stream().anyMatch(m -> m.contains("[zone, cluster]")),
+            assertTrue(logAppender.getMessages(Level.WARN).stream().anyMatch(m -> m.contains("[zone, cluster]")),
                 "The logged warning should contain the missing client tags detail [zone, cluster]");
 
             // Second heartbeat with the same status — should NOT log again
@@ -2875,7 +3629,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             );
             result2.unsentRequests.get(0).handler().onComplete(response2);
 
-            long secondWarnCount = logAppender.getMessages("WARN").stream()
+            long secondWarnCount = logAppender.getMessages(Level.WARN).stream()
                 .filter(m -> m.contains("Missing required client tags"))
                 .count();
             assertEquals(1, secondWarnCount, "MISSING_CLIENT_TAGS warning should not be logged again for the same detail");
@@ -2899,7 +3653,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             );
             result3.unsentRequests.get(0).handler().onComplete(response3);
 
-            List<String> missingTagWarnings = logAppender.getMessages("WARN").stream()
+            List<String> missingTagWarnings = logAppender.getMessages(Level.WARN).stream()
                 .filter(m -> m.contains("Missing required client tags"))
                 .collect(Collectors.toList());
             assertEquals(2, missingTagWarnings.size(),
@@ -2928,7 +3682,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             );
             result4.unsentRequests.get(0).handler().onComplete(response4);
 
-            long fourthWarnCount = logAppender.getMessages("WARN").stream()
+            long fourthWarnCount = logAppender.getMessages(Level.WARN).stream()
                 .filter(m -> m.contains("Missing required client tags"))
                 .count();
             assertEquals(2, fourthWarnCount, "Clearing the status should not log a new warning");
@@ -2951,7 +3705,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             );
             result5.unsentRequests.get(0).handler().onComplete(response5);
 
-            long fifthWarnCount = logAppender.getMessages("WARN").stream()
+            long fifthWarnCount = logAppender.getMessages(Level.WARN).stream()
                 .filter(m -> m.contains("Missing required client tags"))
                 .count();
             assertEquals(3, fifthWarnCount, "MISSING_CLIENT_TAGS warning should be logged again after the status cleared and recurred");
@@ -2990,7 +3744,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             );
             result.unsentRequests.get(0).handler().onComplete(response);
 
-            assertTrue(logAppender.getMessages("WARN").stream()
+            assertTrue(logAppender.getMessages(Level.WARN).stream()
                     .noneMatch(m -> m.contains("Missing required client tags")),
                 "No MISSING_CLIENT_TAGS warning should be logged when the client provides the required tags");
         }

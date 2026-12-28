@@ -42,10 +42,10 @@ import org.mockito.quality.Strictness;
 import java.util.Optional;
 import java.util.Properties;
 
-import static org.hamcrest.CoreMatchers.equalTo;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.instanceOf;
-import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -65,7 +65,7 @@ public class MaterializedInternalTest {
         final MaterializedInternal<Object, Object, StateStore> materialized =
             new MaterializedInternal<>(Materialized.with(null, null), nameProvider, prefix);
 
-        assertThat(materialized.storeName(), equalTo(generatedName));
+        assertEquals(generatedName, materialized.storeName());
     }
 
     @Test
@@ -73,7 +73,7 @@ public class MaterializedInternalTest {
         final String storeName = "store-name";
         final MaterializedInternal<Object, Object, StateStore> materialized =
             new MaterializedInternal<>(Materialized.as(storeName), nameProvider, prefix);
-        assertThat(materialized.storeName(), equalTo(storeName));
+        assertEquals(storeName, materialized.storeName());
     }
 
     @Test
@@ -82,58 +82,54 @@ public class MaterializedInternalTest {
         when(supplier.name()).thenReturn(storeName);
         final MaterializedInternal<Object, Object, KeyValueStore<Bytes, byte[]>> materialized =
             new MaterializedInternal<>(Materialized.as(supplier), nameProvider, prefix);
-        assertThat(materialized.storeName(), equalTo(storeName));
+        assertEquals(storeName, materialized.storeName());
     }
 
     @SuppressWarnings("deprecation")
     @Test
     public void shouldUseStoreTypeWhenProvidedViaTopologyConfig() {
-        final Properties topologyOverrides = new Properties();
-        topologyOverrides.put(StreamsConfig.DEFAULT_DSL_STORE_CONFIG, StreamsConfig.IN_MEMORY);
-        final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig());
+        final Properties props = StreamsTestUtils.getStreamsConfig();
+        props.put(StreamsConfig.DEFAULT_DSL_STORE_CONFIG, StreamsConfig.IN_MEMORY);
+        final StreamsConfig config = new StreamsConfig(props);
 
-        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(
-            new TopologyConfig("my-topology", config, topologyOverrides));
+        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(new TopologyConfig(config));
 
         final InternalStreamsBuilder internalStreamsBuilder = new InternalStreamsBuilder(topologyBuilder, false);
 
         final MaterializedInternal<Object, Object, KeyValueStore<Bytes, byte[]>> materialized =
             new MaterializedInternal<>(Materialized.as(supplier), internalStreamsBuilder, prefix);
-        assertThat(materialized.dslStoreSuppliers(), equalTo(Optional.of(Materialized.StoreType.IN_MEMORY)));
+        assertEquals(Optional.of(Materialized.StoreType.IN_MEMORY), materialized.dslStoreSuppliers());
     }
 
     @SuppressWarnings("deprecation")
     @Test
     public void shouldPreferStoreSupplierWhenProvidedWithStoreTypeViaTopologyConfig() {
-        final Properties topologyOverrides = new Properties();
-        topologyOverrides.put(StreamsConfig.DEFAULT_DSL_STORE_CONFIG, StreamsConfig.ROCKS_DB);
-        topologyOverrides.put(StreamsConfig.DSL_STORE_SUPPLIERS_CLASS_CONFIG, TestStoreSupplier.class);
-        final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig());
+        final Properties props = StreamsTestUtils.getStreamsConfig();
+        props.put(StreamsConfig.DEFAULT_DSL_STORE_CONFIG, StreamsConfig.ROCKS_DB);
+        props.put(StreamsConfig.DSL_STORE_SUPPLIERS_CLASS_CONFIG, TestStoreSupplier.class);
+        final StreamsConfig config = new StreamsConfig(props);
 
-        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(
-                new TopologyConfig("my-topology", config, topologyOverrides));
+        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(new TopologyConfig(config));
 
         final InternalStreamsBuilder internalStreamsBuilder = new InternalStreamsBuilder(topologyBuilder, false);
 
         final MaterializedInternal<Object, Object, KeyValueStore<Bytes, byte[]>> materialized =
                 new MaterializedInternal<>(Materialized.as(supplier), internalStreamsBuilder, prefix);
-        assertThat(materialized.dslStoreSuppliers().isPresent(), is(true));
-        assertThat(materialized.dslStoreSuppliers().get(), instanceOf(TestStoreSupplier.class));
+        assertTrue(materialized.dslStoreSuppliers().isPresent());
+        assertInstanceOf(TestStoreSupplier.class, materialized.dslStoreSuppliers().get());
     }
 
     @Test
     public void shouldReturnEmptyWhenOriginalsAndOverridesDontHaveSuppliersSpecified() {
-        final Properties topologyOverrides = new Properties();
         final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig());
 
-        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(
-                new TopologyConfig("my-topology", config, topologyOverrides));
+        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(new TopologyConfig(config));
 
         final InternalStreamsBuilder internalStreamsBuilder = new InternalStreamsBuilder(topologyBuilder, false);
 
         final MaterializedInternal<Object, Object, KeyValueStore<Bytes, byte[]>> materialized =
                 new MaterializedInternal<>(Materialized.as(supplier), internalStreamsBuilder, prefix);
-        assertThat(materialized.dslStoreSuppliers().isPresent(), is(false));
+        assertFalse(materialized.dslStoreSuppliers().isPresent());
     }
 
     public static class TestStoreSupplier implements DslStoreSuppliers {

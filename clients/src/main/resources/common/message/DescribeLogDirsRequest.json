@@ -24,8 +24,15 @@
   // Version 3 is the same as version 2 (new field in response).
   // Version 4 is the same as version 2 (new fields in response).
   // Version 5 is the same as version 2 (new fields in response).
-  "validVersions": "1-5",
+  // Version 6 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "1-6",
   "flexibleVersions": "2+",
+  "headerVersions": {
+    "0-1": "1",
+    "2-5": "2",
+    "6+": "3"
+  },
   "fields": [
     { "name": "Topics", "type": "[]DescribableLogDirTopic", "versions": "0+", "nullableVersions": "0+",
       "about": "Each topic that we want to describe log directories for, or null for all topics.", "fields": [

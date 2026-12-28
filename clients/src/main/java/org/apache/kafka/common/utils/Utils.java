@@ -54,8 +54,6 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
-import java.text.DecimalFormat;
-import java.text.DecimalFormatSymbols;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.time.Instant;
@@ -74,7 +72,6 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
@@ -107,12 +104,6 @@ public final class Utils {
     private static final Pattern HOST_PORT_PATTERN = Pattern.compile("^(?:[0-9a-zA-Z\\-%._]*://)?\\[?([0-9a-zA-Z\\-%._:]*)]?:([0-9]+)");
 
     private static final Pattern VALID_HOST_CHARACTERS = Pattern.compile("([0-9a-zA-Z\\-%._:]*)");
-
-    // Prints up to 2 decimal digits. Used for human-readable printing
-    private static final DecimalFormat TWO_DIGIT_FORMAT = new DecimalFormat("0.##",
-        DecimalFormatSymbols.getInstance(Locale.ENGLISH));
-
-    private static final String[] BYTE_SCALE_SUFFIXES = new String[] {"B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"};
 
     public static final String NL = System.lineSeparator();
 
@@ -584,34 +575,6 @@ public final class Utils {
     }
 
     /**
-     * Formats a byte value into a human-readable string with an appropriate unit
-     * (e.g., "3.2 KB", "1.5 MB", "2.1 GB"). The format includes two decimal places.
-     *
-     * @param bytes the size in bytes
-     * @return a string representing the size with the appropriate unit (e.g., "3.2 KB", "1.5 MB").
-     *         If the value is negative or too large, the input is returned as a string (e.g., "-500", "999999999999999").
-     */
-    public static String formatBytes(long bytes) {
-        if (bytes < 0) {
-            return String.valueOf(bytes);
-        }
-        if (bytes == 0) {
-            return "0 " + BYTE_SCALE_SUFFIXES[0];
-        }
-        double asDouble = (double) bytes;
-        int ordinal = (int) Math.floor(Math.log(asDouble) / Math.log(1024.0));
-        double scale = Math.pow(1024.0, ordinal);
-        double scaled = asDouble / scale;
-        String formatted = TWO_DIGIT_FORMAT.format(scaled);
-        try {
-            return formatted + " " + BYTE_SCALE_SUFFIXES[ordinal];
-        } catch (IndexOutOfBoundsException e) {
-            //huge number?
-            return String.valueOf(asDouble);
-        }
-    }
-
-    /**
      *  Converts a {@code Map} class into a string, concatenating keys and values
      *  Example:
      *      {@code mkString({ key: "hello", keyTwo: "hi" }, "|START|", "|END|", "=", ",")
@@ -952,47 +915,40 @@ public final class Utils {
             }
         } finally {
             if (needFlushParentDir) {
-                flushDir(target.toAbsolutePath().normalize().getParent());
+                flushPath(target.toAbsolutePath().normalize().getParent());
             }
         }
     }
 
     /**
-     * Flushes dirty directories to guarantee crash consistency.
+     * Flushes the dirty file or directory at the given path to guarantee crash consistency.
      * <p>
-     * Note: We don't fsync directories on Windows OS because otherwise it'll throw AccessDeniedException (KAFKA-13391)
+     * This is a no-op if the path is {@code null}.
+     * <p>
+     * Note: We don't fsync on Windows OS and z/OS because otherwise it'll throw AccessDeniedException (KAFKA-13391)
      *
-     * @throws IOException if flushing the directory fails.
+     * @throws NoSuchFileException if the path does not exist.
+     * @throws IOException if flushing the path fails.
      */
-    public static void flushDir(Path path) throws IOException {
+    public static void flushPath(Path path) throws IOException {
         if (path != null && !OperatingSystem.IS_WINDOWS && !OperatingSystem.IS_ZOS) {
-            try (FileChannel dir = FileChannel.open(path, StandardOpenOption.READ)) {
-                dir.force(true);
+            try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ)) {
+                channel.force(true);
             }
         }
     }
 
     /**
-     * Flushes dirty directories to guarantee crash consistency with swallowing {@link NoSuchFileException}
+     * Flushes the dirty file or directory at the given path to guarantee crash consistency,
+     * swallowing {@link NoSuchFileException} if the path does not exist.
      *
-     * @throws IOException if flushing the directory fails.
+     * @throws IOException if flushing the path fails.
      */
-    public static void flushDirIfExists(Path path) throws IOException {
+    public static void flushPathIfExists(Path path) throws IOException {
         try {
-            flushDir(path);
+            flushPath(path);
         } catch (NoSuchFileException e) {
-            log.warn("Failed to flush directory {}", path);
-        }
-    }
-
-    /**
-     * Flushes dirty file with swallowing {@link NoSuchFileException}
-     */
-    public static void flushFileIfExists(Path path) throws IOException {
-        try (FileChannel fileChannel = FileChannel.open(path, StandardOpenOption.READ)) {
-            fileChannel.force(true);
-        } catch (NoSuchFileException e) {
-            log.warn("Failed to flush file {}", path, e);
+            log.debug("Skipped flushing {} since it no longer exists", path);
         }
     }
 
@@ -1025,15 +981,15 @@ public final class Utils {
     }
 
     public static void swallow(final SwallowAction code) {
-        swallow(log, Level.WARN, "Exception while execution the action", code, null);
+        swallow(log, Level.WARN, "Exception while executing the action", code, null);
     }
 
     public static void swallow(final Logger log, final SwallowAction code) {
-        swallow(log, Level.WARN, "Exception while execution the action", code, null);
+        swallow(log, Level.WARN, "Exception while executing the action", code, null);
     }
 
     public static void swallow(final Logger log, final Level level, final SwallowAction code) {
-        swallow(log, level, "Exception while execution the action", code, null);
+        swallow(log, level, "Exception while executing the action", code, null);
     }
 
     public static void swallow(final Logger log, final Level level, final String errorMessage, final SwallowAction code) {

@@ -36,7 +36,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * A unit test for ImplicitLinkedHashCollection.
@@ -44,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 @Timeout(120)
 public class ImplicitLinkedHashCollectionTest {
 
-    static final class TestElement implements ImplicitLinkedHashCollection.Element {
+    static class TestElement implements ImplicitLinkedHashCollection.Element {
         private int prev = ImplicitLinkedHashCollection.INVALID_INDEX;
         private int next = ImplicitLinkedHashCollection.INVALID_INDEX;
         private final int key;
@@ -105,6 +104,58 @@ public class ImplicitLinkedHashCollectionTest {
         public int hashCode() {
             long hashCode = 2654435761L * key;
             return (int) (hashCode >> 32);
+        }
+    }
+
+    static final class CollidingElement implements ImplicitLinkedHashCollection.Element {
+        private int prev = ImplicitLinkedHashCollection.INVALID_INDEX;
+        private int next = ImplicitLinkedHashCollection.INVALID_INDEX;
+        private final int key;
+        private final int hash;
+
+        CollidingElement(int key, int hash) {
+            this.key = key;
+            this.hash = hash;
+        }
+
+        @Override
+        public int prev() {
+            return prev;
+        }
+
+        @Override
+        public void setPrev(int prev) {
+            this.prev = prev;
+        }
+
+        @Override
+        public int next() {
+            return next;
+        }
+
+        @Override
+        public void setNext(int next) {
+            this.next = next;
+        }
+
+        @Override
+        public boolean elementKeysAreEqual(Object o) {
+            if (this == o) return true;
+            if ((o == null) || (o.getClass() != CollidingElement.class)) return false;
+            return key == ((CollidingElement) o).key;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if ((o == null) || (o.getClass() != CollidingElement.class)) return false;
+            CollidingElement that = (CollidingElement) o;
+            return key == that.key && hash == that.hash;
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
         }
     }
 
@@ -398,12 +449,7 @@ public class ImplicitLinkedHashCollectionTest {
         coll.add(new TestElement(5));
 
         ListIterator<TestElement> iter = coll.valuesList().listIterator();
-        try {
-            iter.remove();
-            fail("Calling remove() without calling next() or previous() should raise an exception");
-        } catch (IllegalStateException e) {
-            // expected
-        }
+        assertThrows(IllegalStateException.class, () -> iter.remove(), "Calling remove() without calling next() or previous() should raise an exception");
 
         // Remove after next()
         iter.next();
@@ -415,12 +461,7 @@ public class ImplicitLinkedHashCollectionTest {
         assertEquals(2, iter.nextIndex());
         assertEquals(1, iter.previousIndex());
 
-        try {
-            iter.remove();
-            fail("Calling remove() twice without calling next() or previous() in between should raise an exception");
-        } catch (IllegalStateException e) {
-            // expected
-        }
+        assertThrows(IllegalStateException.class, () -> iter.remove(), "Calling remove() twice without calling next() or previous() in between should raise an exception");
 
         // Remove after previous()
         assertEquals(2, iter.previous().key);

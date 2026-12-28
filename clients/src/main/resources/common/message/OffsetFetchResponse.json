@@ -41,8 +41,14 @@
   //
   // Version 10 adds support for topic ids and removes support for topic names (KIP-848).
   // It can return UNKNOWN_TOPIC_ID if topic IDs used and the topic is not found in metadata.
-  "validVersions": "1-10",
+  //
+  // Version 11 is the same as version 10 (KIP-1313).
+  "validVersions": "1-11",
   "flexibleVersions": "6+",
+  "headerVersions": {
+    "0-5": "0",
+    "6+": "1"
+  },
   // Supported errors:
   // - GROUP_AUTHORIZATION_FAILED (version 0+)
   // - NOT_COORDINATOR (version 0+)

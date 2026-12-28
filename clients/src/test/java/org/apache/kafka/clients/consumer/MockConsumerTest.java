@@ -22,6 +22,8 @@ import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.record.TimestampType;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -33,8 +35,11 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiConsumer;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -142,6 +147,7 @@ public class MockConsumerTest {
     }
 
     @Test
+    @SuppressWarnings("removal")
     public void testRebalanceListener() {
         final List<TopicPartition> revoked = new ArrayList<>();
         final List<TopicPartition> assigned = new ArrayList<>();
@@ -190,6 +196,7 @@ public class MockConsumerTest {
     }
     
     @Test
+    @SuppressWarnings("removal")
     public void testRe2JPatternSubscription() {
         assertThrows(IllegalArgumentException.class, () -> consumer.subscribe((SubscriptionPattern) null));
         assertThrows(IllegalArgumentException.class, () -> consumer.subscribe(new SubscriptionPattern("")));
@@ -239,24 +246,141 @@ public class MockConsumerTest {
 
         List<TopicPartition> lost = new ArrayList<>();
         List<TopicPartition> revoked = new ArrayList<>();
-        consumer.subscribe(List.of("test"), new ConsumerRebalanceListener() {
+        consumer.setRebalanceListener(new RebalanceListener() {
             @Override
-            public void onPartitionsRevoked(Collection<TopicPartition> partitions) {
+            public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
                 revoked.addAll(partitions);
             }
             @Override
-            public void onPartitionsAssigned(Collection<TopicPartition> partitions) {}
+            public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {}
             @Override
-            public void onPartitionsLost(Collection<TopicPartition> partitions) {
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
                 lost.addAll(partitions);
             }
         });
+        consumer.subscribe(List.of("test"));
 
         consumer.rebalance(assigned);
         consumer.losePartitions(List.of(tp0));
 
         assertEquals(List.of(tp0), lost);
         assertTrue(revoked.isEmpty());
+    }
+
+    @Test
+    @SuppressWarnings("removal")
+    public void testSetRebalanceListenerNullRemovesListenerFromDeprecatedSubscribe() {
+        TopicPartition tp0 = new TopicPartition("test", 0);
+        TopicPartition tp1 = new TopicPartition("test", 1);
+
+        List<TopicPartition> assigned = new ArrayList<>();
+        List<TopicPartition> revoked = new ArrayList<>();
+        consumer.subscribe(List.of("test"), new ConsumerRebalanceListener() {
+            @Override
+            public void onPartitionsAssigned(Collection<TopicPartition> partitions) {
+                assigned.addAll(partitions);
+            }
+            @Override
+            public void onPartitionsRevoked(Collection<TopicPartition> partitions) {
+                revoked.addAll(partitions);
+            }
+        });
+        consumer.rebalance(List.of(tp0, tp1));
+        assertEquals(List.of(tp0, tp1), assigned);
+
+        consumer.setRebalanceListener(null);
+        consumer.rebalance(List.of(tp0));
+
+        // the narrowed assignment proves the rebalance ran, so the silence is the listener
+        // having been removed rather than nothing having happened
+        assertEquals(Set.of(tp0), consumer.assignment());
+        assertEquals(List.of(tp0, tp1), assigned);
+        assertTrue(revoked.isEmpty());
+    }
+
+    @Test
+    @SuppressWarnings("removal")
+    public void testSetRebalanceListenerOverridesListenerFromDeprecatedSubscribe() {
+        TopicPartition tp0 = new TopicPartition("test", 0);
+        TopicPartition tp1 = new TopicPartition("test", 1);
+
+        List<TopicPartition> deprecatedAssigned = new ArrayList<>();
+        List<TopicPartition> assigned = new ArrayList<>();
+        consumer.subscribe(List.of("test"), new ConsumerRebalanceListener() {
+            @Override
+            public void onPartitionsAssigned(Collection<TopicPartition> partitions) {
+                deprecatedAssigned.addAll(partitions);
+            }
+            @Override
+            public void onPartitionsRevoked(Collection<TopicPartition> partitions) {
+            }
+        });
+        consumer.rebalance(List.of(tp0));
+        assertEquals(List.of(tp0), deprecatedAssigned);
+
+        consumer.setRebalanceListener(new RebalanceListener() {
+            @Override
+            public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                assigned.addAll(partitions);
+            }
+            @Override
+            public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+            }
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+            }
+        });
+        consumer.rebalance(List.of(tp1));
+
+        // both registration styles write the same listener slot, so the second one wins
+        assertEquals(List.of(tp1), assigned);
+        assertEquals(List.of(tp0), deprecatedAssigned);
+    }
+
+    @Test
+    public void testSetRebalanceListenerNullStopsCallbacks() {
+        TopicPartition tp0 = new TopicPartition("test", 0);
+        TopicPartition tp1 = new TopicPartition("test", 1);
+
+        List<TopicPartition> assigned = new ArrayList<>();
+        List<TopicPartition> revoked = new ArrayList<>();
+        List<TopicPartition> lost = new ArrayList<>();
+        consumer.setRebalanceListener(new RebalanceListener() {
+            @Override
+            public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                assigned.addAll(partitions);
+            }
+            @Override
+            public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                revoked.addAll(partitions);
+            }
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                lost.addAll(partitions);
+            }
+        });
+        consumer.subscribe(List.of("test"));
+        consumer.rebalance(List.of(tp0, tp1));
+        assertEquals(List.of(tp0, tp1), assigned);
+
+        consumer.setRebalanceListener(null);
+        // tp1 is revoked by the rebalance and tp0 is then lost
+        consumer.rebalance(List.of(tp0));
+        consumer.losePartitions(List.of(tp0));
+
+        // the assignment keeps changing, only the callbacks are gone
+        assertEquals(List.of(tp0, tp1), assigned);
+        assertTrue(revoked.isEmpty());
+        assertTrue(lost.isEmpty());
+        assertTrue(consumer.assignment().isEmpty());
+    }
+
+    @Test
+    public void testSetRebalanceListenerNullWithoutPreviousListener() {
+        assertDoesNotThrow(() -> consumer.setRebalanceListener(null));
+
+        consumer.subscribe(List.of("test"));
+        assertDoesNotThrow(() -> consumer.rebalance(List.of(new TopicPartition("test", 0))));
     }
 
     @Test
@@ -317,14 +441,15 @@ public class MockConsumerTest {
         TopicPartition tp2 = new TopicPartition("test", 2);
 
         List<TopicPartition> assigned = new ArrayList<>();
-        consumer.subscribe(List.of("test"), new ConsumerRebalanceListener() {
+        consumer.setRebalanceListener(new RebalanceListener() {
             @Override
-            public void onPartitionsRevoked(Collection<TopicPartition> partitions) {}
+            public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {}
             @Override
-            public void onPartitionsAssigned(Collection<TopicPartition> partitions) {
+            public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
                 assigned.addAll(partitions);
             }
         });
+        consumer.subscribe(List.of("test"));
 
         consumer.rebalance(List.of(tp0, tp1));
         assigned.clear();
@@ -362,5 +487,97 @@ public class MockConsumerTest {
         assertEquals(1, capturedOnRevoke.size());
         assertEquals(2, capturedOnAssign.size());
         assertThrows(IllegalStateException.class, () -> capturedOnRevoke.get(0).assignment());
+    }
+
+    @SuppressWarnings("removal")
+    private enum SubscribeMethod {
+        TOPICS(c -> c.subscribe(List.of("test")), (c, l) -> c.subscribe(List.of("test"), l)),
+        PATTERN(c -> c.subscribe(Pattern.compile("test")), (c, l) -> c.subscribe(Pattern.compile("test"), l)),
+        RE2J_PATTERN(c -> c.subscribe(new SubscriptionPattern("test")), (c, l) -> c.subscribe(new SubscriptionPattern("test"), l));
+
+        private final java.util.function.Consumer<Consumer<?, ?>> withoutListener;
+        private final BiConsumer<Consumer<?, ?>, ConsumerRebalanceListener> withListener;
+
+        SubscribeMethod(java.util.function.Consumer<Consumer<?, ?>> withoutListener,
+                        BiConsumer<Consumer<?, ?>, ConsumerRebalanceListener> withListener) {
+            this.withoutListener = withoutListener;
+            this.withListener = withListener;
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(SubscribeMethod.class)
+    @SuppressWarnings("removal")
+    public void testSubscribeWithoutListenerRemovesListenerFromDeprecatedSubscribe(SubscribeMethod method) {
+        var tp0 = new TopicPartition("test", 0);
+        var tp1 = new TopicPartition("test", 1);
+        var assigned = new ArrayList<TopicPartition>();
+        method.withListener.accept(consumer, new ConsumerRebalanceListener() {
+            @Override
+            public void onPartitionsRevoked(Collection<TopicPartition> partitions) {
+            }
+
+            @Override
+            public void onPartitionsAssigned(Collection<TopicPartition> partitions) {
+                assigned.addAll(partitions);
+            }
+        });
+        consumer.rebalance(List.of(tp0));
+        assertEquals(List.of(tp0), assigned);
+
+        method.withoutListener.accept(consumer);
+        consumer.rebalance(List.of(tp0, tp1));
+        assertEquals(List.of(tp0), assigned);
+    }
+
+    @ParameterizedTest
+    @EnumSource(SubscribeMethod.class)
+    public void testSubscribeWithoutListenerKeepsListenerFromSetter(SubscribeMethod method) {
+        var tp0 = new TopicPartition("test", 0);
+        var assigned = new ArrayList<TopicPartition>();
+        consumer.setRebalanceListener(new RebalanceListener() {
+            @Override
+            public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+            }
+
+            @Override
+            public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                assigned.addAll(partitions);
+            }
+        });
+        method.withoutListener.accept(consumer);
+        consumer.rebalance(List.of(tp0));
+        assertEquals(List.of(tp0), assigned);
+    }
+
+    @Test
+    public void testSubscribeToEmptyListActsAsUnsubscribe() {
+        var tp0 = new TopicPartition("test", 0);
+        consumer.subscribe(List.of("test"));
+        consumer.rebalance(List.of(tp0));
+
+        consumer.subscribe(List.of());
+        assertEquals(Set.of(), consumer.subscription());
+        assertEquals(Set.of(), consumer.assignment());
+    }
+
+    @Test
+    public void testSubscribeToEmptyListKeepsListenerFromSetter() {
+        var tp0 = new TopicPartition("test", 0);
+        var assigned = new ArrayList<TopicPartition>();
+        consumer.setRebalanceListener(new RebalanceListener() {
+            @Override
+            public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+            }
+
+            @Override
+            public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                assigned.addAll(partitions);
+            }
+        });
+        consumer.subscribe(List.of());
+        consumer.subscribe(List.of("test"));
+        consumer.rebalance(List.of(tp0));
+        assertEquals(List.of(tp0), assigned);
     }
 }

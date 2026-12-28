@@ -54,7 +54,7 @@ import java.util.Properties;
 
 import static org.apache.kafka.common.utils.Utils.mkEntry;
 import static org.apache.kafka.common.utils.Utils.mkMap;
-import static org.apache.kafka.streams.integration.utils.IntegrationTestUtils.DEFAULT_TIMEOUT;
+import static org.apache.kafka.streams.integration.utils.IntegrationTestUtils.DEFAULT_TIMEOUT_MS;
 import static org.apache.kafka.streams.integration.utils.IntegrationTestUtils.cleanStateBeforeTest;
 import static org.apache.kafka.streams.integration.utils.IntegrationTestUtils.purgeLocalStreamsState;
 import static org.apache.kafka.streams.integration.utils.IntegrationTestUtils.startApplicationAndWaitUntilRunning;
@@ -77,7 +77,6 @@ public class AtLeastOnceDeliveryMessageLossIntegrationTest {
     
     private static final int NUM_BROKERS = 1;
     private static final int LARGE_RECORD_COUNT = 50000;
-    private static final int SMALL_RECORD_COUNT = 40000;
     
     public static final EmbeddedKafkaCluster CLUSTER = new EmbeddedKafkaCluster(NUM_BROKERS);
     
@@ -127,7 +126,7 @@ public class AtLeastOnceDeliveryMessageLossIntegrationTest {
             produceInputData(LARGE_RECORD_COUNT);
 
             kafkaStreams = createStreamsApplication();
-            startApplicationAndWaitUntilRunning(Collections.singletonList(kafkaStreams), Duration.ofMillis(DEFAULT_TIMEOUT));
+            startApplicationAndWaitUntilRunning(Collections.singletonList(kafkaStreams), Duration.ofMillis(DEFAULT_TIMEOUT_MS));
 
             waitForProcessingAndCommit();
 

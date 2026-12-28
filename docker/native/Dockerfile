@@ -34,7 +34,7 @@ COPY *kafka.tgz /app
 
 RUN set -eux ; \
     if [ -n "$kafka_url" ]; then \
-        microdnf install wget; \
+        microdnf install wget gnupg2; \
         wget -nv -O kafka.tgz "$kafka_url"; \
         wget -nv -O kafka.tgz.asc "$kafka_url.asc"; \
         wget -nv -O KEYS https://downloads.apache.org/kafka/KEYS; \
@@ -60,8 +60,8 @@ LABEL org.label-schema.name="kafka" \
       org.opencontainers.image.authors="Apache Kafka"
 
 RUN apk update ; \
-    # Fix CVE-2026-28390 and CVE-2026-22184. Remove this if alpine:latest is updated to a version that has these CVEs fixed.
-    apk upgrade --no-cache libcrypto3 libssl3 zlib; \
+    # Fix CVE-2026-28390, CVE-2026-22184 and CVE-2026-124747. Remove this if alpine:latest is updated to a version that has these CVEs fixed.
+    apk upgrade --no-cache libcrypto3 libssl3 zlib busybox busybox-binsh ssl_client; \
     apk add --no-cache gcompat ; \
     apk add --no-cache bash ; \
     mkdir -p /etc/kafka/docker /mnt/shared/config /opt/kafka/config /etc/kafka/secrets ; \

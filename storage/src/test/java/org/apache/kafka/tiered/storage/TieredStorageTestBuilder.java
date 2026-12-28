@@ -44,6 +44,7 @@ import org.apache.kafka.tiered.storage.actions.ShrinkReplicaAction;
 import org.apache.kafka.tiered.storage.actions.StartBrokerAction;
 import org.apache.kafka.tiered.storage.actions.StopBrokerAction;
 import org.apache.kafka.tiered.storage.actions.UpdateTopicConfigAction;
+import org.apache.kafka.tiered.storage.actions.WaitForEarliestLocalOffsetAction;
 import org.apache.kafka.tiered.storage.specs.ConsumableSpec;
 import org.apache.kafka.tiered.storage.specs.DeletableSpec;
 import org.apache.kafka.tiered.storage.specs.ExpandPartitionCountSpec;
@@ -70,7 +71,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @SuppressWarnings("ClassDataAbstractionCoupling")
 public final class TieredStorageTestBuilder {
 
-    private final int defaultProducedBatchSize = 1;
     private final long defaultEarliestLocalOffsetExpectedInLogDirectory = 0;
 
     private final Map<TopicPartition, List<DeletableSpec>> deletables = new HashMap<>();
@@ -232,6 +232,15 @@ public final class TieredStorageTestBuilder {
         return this;
     }
 
+    public TieredStorageTestBuilder waitForEarliestLocalOffset(String topic,
+                                                               int partition,
+                                                               long earliestLocalOffset) {
+        assertTrue(partition >= 0, "Partition must be >= 0");
+        assertTrue(earliestLocalOffset >= 0, "Record offset must be >= 0");
+        actions.add(new WaitForEarliestLocalOffsetAction(new TopicPartition(topic, partition), earliestLocalOffset));
+        return this;
+    }
+
     public TieredStorageTestBuilder expectLeaderEpochCheckpoint(int brokerId,
                                                                 String topic,
                                                                 int partition,
@@ -267,9 +276,8 @@ public final class TieredStorageTestBuilder {
     }
 
     public TieredStorageTestBuilder eraseBrokerStorage(int brokerId,
-                                                       FilenameFilter filenameFilter,
-                                                       boolean isStopped) {
-        actions.add(new EraseBrokerStorageAction(brokerId, filenameFilter, isStopped));
+                                                       FilenameFilter filenameFilter) {
+        actions.add(new EraseBrokerStorageAction(brokerId, filenameFilter));
         return this;
     }
 
@@ -365,7 +373,7 @@ public final class TieredStorageTestBuilder {
                                         spec.records()))
                         .toList();
                 ProduceAction action = new ProduceAction(topicPartition, offloadedSegmentSpecs, recordsToProduce,
-                        producableSpec.getBatchSize(), producableSpec.getEarliestLocalLogOffset());
+                        producableSpec.getEarliestLocalLogOffset());
                 actions.add(action);
             });
             producables = new HashMap<>();
@@ -393,8 +401,7 @@ public final class TieredStorageTestBuilder {
                                                  int partition) {
         TopicPartition topicPartition = new TopicPartition(topic, partition);
         return producables.computeIfAbsent(topicPartition,
-                k -> new ProducableSpec(new ArrayList<>(), defaultProducedBatchSize,
-                        defaultEarliestLocalOffsetExpectedInLogDirectory));
+                k -> new ProducableSpec(new ArrayList<>(), defaultEarliestLocalOffsetExpectedInLogDirectory));
     }
 
     private DeleteTopicAction buildDeleteTopicAction(String topic,
