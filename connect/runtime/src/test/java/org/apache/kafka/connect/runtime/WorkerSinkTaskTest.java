@@ -897,7 +897,7 @@ public class WorkerSinkTaskTest {
                     workerTask.stop();
                     return new ConsumerRecords<>(Map.of(), Map.of());
                 });
-        throwExceptionOnConversion(null, new RecordHeaders());
+        throwExceptionOnConversion(new RecordHeaders());
 
         workerTask.iteration();
 
@@ -920,7 +920,7 @@ public class WorkerSinkTaskTest {
                     workerTask.stop();
                     return new ConsumerRecords<>(Map.of(), Map.of());
                 });
-        throwExceptionOnConversion(null, new RecordHeaders());
+        throwExceptionOnConversion(new RecordHeaders());
 
         workerTask.iteration();
         workerTask.execute();
@@ -946,7 +946,7 @@ public class WorkerSinkTaskTest {
                     workerTask.stop();
                     return new ConsumerRecords<>(Map.of(), Map.of());
                 });
-        expectConversion(null, new RecordHeaders());
+        expectConversion(new RecordHeaders());
 
         workerTask.iteration();
 
@@ -971,7 +971,7 @@ public class WorkerSinkTaskTest {
                     workerTask.stop();
                     return new ConsumerRecords<>(Map.of(), Map.of());
                 });
-        expectConversion(null, new RecordHeaders());
+        expectConversion(new RecordHeaders());
 
         workerTask.iteration();
         workerTask.execute();
@@ -1972,17 +1972,11 @@ public class WorkerSinkTaskTest {
     }
 
     private void expectConversionAndTransformation(final String topicPrefix, final Headers headers) {
-        when(keyConverter.toConnectData(TOPIC, headers, RAW_KEY)).thenReturn(new SchemaAndValue(KEY_SCHEMA, KEY));
-        when(valueConverter.toConnectData(TOPIC, headers, RAW_VALUE)).thenReturn(new SchemaAndValue(VALUE_SCHEMA, VALUE));
-
-        for (Header header : headers) {
-            when(headerConverter.toConnectHeader(TOPIC, header.key(), header.value())).thenReturn(new SchemaAndValue(VALUE_SCHEMA, new String(header.value())));
-        }
-
+        expectConversion(headers);
         expectTransformation(topicPrefix);
     }
 
-    private void expectConversion(final String topicPrefix, final Headers headers) {
+    private void expectConversion(final Headers headers) {
         when(keyConverter.toConnectData(TOPIC, headers, RAW_KEY)).thenReturn(new SchemaAndValue(KEY_SCHEMA, KEY));
         when(valueConverter.toConnectData(TOPIC, headers, RAW_VALUE)).thenReturn(new SchemaAndValue(VALUE_SCHEMA, VALUE));
 
@@ -1991,7 +1985,7 @@ public class WorkerSinkTaskTest {
         }
     }
 
-    private void throwExceptionOnConversion(final String topicPrefix, final Headers headers) {
+    private void throwExceptionOnConversion(final Headers headers) {
         when(keyConverter.toConnectData(TOPIC, headers, RAW_KEY)).thenThrow(new RetriableException("Failed to convert"));
     }
 

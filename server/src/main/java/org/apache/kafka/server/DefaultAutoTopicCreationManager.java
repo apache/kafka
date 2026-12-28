@@ -18,6 +18,7 @@
 package org.apache.kafka.server;
 
 import org.apache.kafka.common.errors.AuthenticationException;
+import org.apache.kafka.common.errors.InvalidRequestException;
 import org.apache.kafka.common.errors.InvalidTopicException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
@@ -30,6 +31,7 @@ import org.apache.kafka.common.message.CreateTopicsResponseData.CreatableTopicRe
 import org.apache.kafka.common.message.MetadataResponseData.MetadataResponseTopic;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.CreateTopicsRequest;
+import org.apache.kafka.common.requests.CreateTopicsResponse;
 import org.apache.kafka.common.requests.RequestContext;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
@@ -49,6 +51,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -179,11 +182,13 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
             Map<String, CreatableTopic> creatableTopics,
             RequestContext requestContext
     ) {
-        var createTopicsRequest = makeCreateTopicsRequestBuilder(creatableTopics);
-
-        var responseFuture = Optional.ofNullable(requestContext)
-                .map(context -> topicCreator.createTopicWithPrincipal(context, createTopicsRequest))
-                .orElseGet(() -> topicCreator.createTopicWithoutPrincipal(createTopicsRequest));
+        var responseFuture = buildAndSend(creatableTopics, createTopicsRequest -> {
+            var future = Optional.ofNullable(requestContext)
+                    .map(context -> topicCreator.createTopicWithPrincipal(context, createTopicsRequest))
+                    .orElseGet(() -> topicCreator.createTopicWithoutPrincipal(createTopicsRequest));
+            LOGGER.info("Sent auto-creation request for {} to the active controller.", creatableTopics.keySet());
+            return future;
+        });
 
         responseFuture.whenComplete((response, throwable) -> {
             clearInflightRequests(creatableTopics);
@@ -202,20 +207,28 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
             }
         });
 
-        var creatableTopicResponses = creatableTopics.keySet().stream()
+        return creatableTopics.keySet().stream()
                 .map(topic -> new MetadataResponseTopic()
                         .setErrorCode(Errors.UNKNOWN_TOPIC_OR_PARTITION.code())
                         .setName(topic)
                         .setIsInternal(Topic.isInternal(topic)))
                 .toList();
-
-        LOGGER.info("Sent auto-creation request for {} to the active controller.", creatableTopics.keySet());
-        return creatableTopicResponses;
     }
 
     private void clearInflightRequests(Map<String, CreatableTopic> creatableTopics) {
         creatableTopics.keySet().forEach(inflightTopics::remove);
         LOGGER.debug("Cleared inflight topic creation state for {}.", creatableTopics);
+    }
+
+    private CompletableFuture<CreateTopicsResponse> buildAndSend(
+            Map<String, CreatableTopic> creatableTopics,
+            Function<CreateTopicsRequest.Builder, CompletableFuture<CreateTopicsResponse>> sender
+    ) {
+        try {
+            return sender.apply(makeCreateTopicsRequestBuilder(creatableTopics));
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
     }
 
     private CreateTopicsRequest.Builder makeCreateTopicsRequestBuilder(Map<String, CreatableTopic> creatableTopics) {
@@ -236,6 +249,9 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
             LOGGER.warn("Auto topic creation failed for {} with authentication exception.", creatableTopics.keySet());
         } else if (throwable instanceof UnsupportedVersionException) {
             LOGGER.warn("Auto topic creation failed for {} with invalid version exception.", creatableTopics.keySet());
+        } else if (throwable instanceof InvalidRequestException) {
+            LOGGER.warn("Auto topic creation failed for {} topics with invalid request exception: {}",
+                    creatableTopics.size(), throwable.getMessage());
         } else {
             LOGGER.warn("Auto topic creation failed for {} with exception.", creatableTopics.keySet(), throwable);
         }
@@ -306,9 +322,8 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
             RequestContext requestContext,
             long timeoutMs
     ) {
-        var createTopicsRequest = makeCreateTopicsRequestBuilder(creatableTopics);
-
-        var responseFuture = topicCreator.createTopicWithPrincipal(requestContext, createTopicsRequest);
+        var responseFuture = buildAndSend(creatableTopics, createTopicsRequest ->
+                topicCreator.createTopicWithPrincipal(requestContext, createTopicsRequest));
 
         responseFuture.whenComplete((response, throwable) -> {
             clearInflightRequests(creatableTopics);

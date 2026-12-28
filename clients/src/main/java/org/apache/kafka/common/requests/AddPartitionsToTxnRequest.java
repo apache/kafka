@@ -19,15 +19,11 @@ package org.apache.kafka.common.requests;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData;
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTopic;
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTopicCollection;
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTransaction;
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTransactionCollection;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnPartitionResult;
-import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnPartitionResultCollection;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnResult;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnTopicResult;
-import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnTopicResultCollection;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
@@ -53,7 +49,7 @@ public class AddPartitionsToTxnRequest extends AbstractRequest {
                                         short producerEpoch,
                                         List<TopicPartition> partitions) {
 
-            AddPartitionsToTxnTopicCollection topics = buildTxnTopicCollection(partitions);
+            List<AddPartitionsToTxnTopic> topics = buildTxnTopics(partitions);
             
             return new Builder(ApiKeys.ADD_PARTITIONS_TO_TXN.oldestVersion(), LAST_CLIENT_VERSION,
                 new AddPartitionsToTxnRequestData()
@@ -67,7 +63,7 @@ public class AddPartitionsToTxnRequest extends AbstractRequest {
          * @param transactions         the list of transactions to add or verify partitions for
          * @param requestHeaderVersion the latest request header version which may be used
          */
-        public static Builder forBroker(AddPartitionsToTxnTransactionCollection transactions, short requestHeaderVersion) {
+        public static Builder forBroker(List<AddPartitionsToTxnTransaction> transactions, short requestHeaderVersion) {
             return new Builder(EARLIEST_BROKER_VERSION, ApiKeys.ADD_PARTITIONS_TO_TXN.latestVersionForRequestHeader(requestHeaderVersion),
                 new AddPartitionsToTxnRequestData()
                     .setTransactions(transactions));
@@ -79,7 +75,7 @@ public class AddPartitionsToTxnRequest extends AbstractRequest {
             this.data = data;
         }
 
-        private static AddPartitionsToTxnTopicCollection buildTxnTopicCollection(final List<TopicPartition> partitions) {
+        private static List<AddPartitionsToTxnTopic> buildTxnTopics(final List<TopicPartition> partitions) {
             Map<String, List<Integer>> partitionMap = new HashMap<>();
             for (TopicPartition topicPartition : partitions) {
                 String topicName = topicPartition.topic();
@@ -93,7 +89,7 @@ public class AddPartitionsToTxnRequest extends AbstractRequest {
                 });
             }
 
-            AddPartitionsToTxnTopicCollection topics = new AddPartitionsToTxnTopicCollection();
+            List<AddPartitionsToTxnTopic> topics = new ArrayList<>(partitionMap.size());
             for (Map.Entry<String, List<Integer>> partitionEntry : partitionMap.entrySet()) {
                 topics.add(new AddPartitionsToTxnTopic()
                     .setName(partitionEntry.getKey())
@@ -136,7 +132,7 @@ public class AddPartitionsToTxnRequest extends AbstractRequest {
         return new AddPartitionsToTxnResponse(response);
     }
 
-    public static List<TopicPartition> getPartitions(AddPartitionsToTxnTopicCollection topics) {
+    public static List<TopicPartition> getPartitions(List<AddPartitionsToTxnTopic> topics) {
         List<TopicPartition> partitions = new ArrayList<>();
 
         for (AddPartitionsToTxnTopic topicCollection : topics) {
@@ -168,28 +164,26 @@ public class AddPartitionsToTxnRequest extends AbstractRequest {
             data.transactions().stream().allMatch(AddPartitionsToTxnTransaction::verifyOnly);
     }
 
-    private AddPartitionsToTxnTransactionCollection singletonTransaction() {
-        AddPartitionsToTxnTransactionCollection singleTxn = new AddPartitionsToTxnTransactionCollection();
-        singleTxn.add(new AddPartitionsToTxnTransaction()
+    private List<AddPartitionsToTxnTransaction> singletonTransaction() {
+        return List.of(new AddPartitionsToTxnTransaction()
             .setTransactionalId(data.v3AndBelowTransactionalId())
             .setProducerId(data.v3AndBelowProducerId())
             .setProducerEpoch(data.v3AndBelowProducerEpoch())
             .setTopics(data.v3AndBelowTopics()));
-        return singleTxn;
     }
     
-    public AddPartitionsToTxnResult errorResponseForTransaction(String transactionalId, Errors e) {
-        AddPartitionsToTxnResult txnResult = new AddPartitionsToTxnResult().setTransactionalId(transactionalId);
-        AddPartitionsToTxnTopicResultCollection topicResults = errorResponseForTopics(data.transactions().find(transactionalId).topics(), e);
+    public AddPartitionsToTxnResult errorResponseForTransaction(AddPartitionsToTxnTransaction transaction, Errors e) {
+        AddPartitionsToTxnResult txnResult = new AddPartitionsToTxnResult().setTransactionalId(transaction.transactionalId());
+        List<AddPartitionsToTxnTopicResult> topicResults = errorResponseForTopics(transaction.topics(), e);
         txnResult.setTopicResults(topicResults);
         return txnResult;
     }
     
-    private AddPartitionsToTxnTopicResultCollection errorResponseForTopics(AddPartitionsToTxnTopicCollection topics, Errors e) {
-        AddPartitionsToTxnTopicResultCollection topicResults = new AddPartitionsToTxnTopicResultCollection();
+    private List<AddPartitionsToTxnTopicResult> errorResponseForTopics(List<AddPartitionsToTxnTopic> topics, Errors e) {
+        List<AddPartitionsToTxnTopicResult> topicResults = new ArrayList<>(topics.size());
         for (AddPartitionsToTxnTopic topic : topics) {
             AddPartitionsToTxnTopicResult topicResult = new AddPartitionsToTxnTopicResult().setName(topic.name());
-            AddPartitionsToTxnPartitionResultCollection partitionResult = new AddPartitionsToTxnPartitionResultCollection();
+            List<AddPartitionsToTxnPartitionResult> partitionResult = new ArrayList<>(topic.partitions().size());
             for (Integer partition : topic.partitions()) {
                 partitionResult.add(new AddPartitionsToTxnPartitionResult()
                     .setPartitionIndex(partition)

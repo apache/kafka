@@ -122,10 +122,12 @@ sasl.kerberos.principal.to.local.rules=RULE:[1:$1@$0](.*@MYDOMAIN.COM)s/@.*//,DE
 To avoid this, map only the broker principals to the user name in `super.users`, and give every other principal a prefix so that it can't map to that name. For example:
 
 ```java-properties
-sasl.kerberos.principal.to.local.rules=RULE:[2:$1/$2@$0](kafka/broker[0-9]*.mydomain.com@MYDOMAIN.COM)s/.*/kafka/,RULE:[1:$1@$0](.*@MYDOMAIN.COM)s/(.*)@MYDOMAIN.COM/u_$1/,RULE:[2:$1@$0](.*@MYDOMAIN.COM)s/(.*)@MYDOMAIN.COM/s_$1/
+sasl.kerberos.principal.to.local.rules=RULE:[2:$1/$2@$0](kafka/broker[1-3][.]mydomain[.]com@MYDOMAIN[.]COM)s/.*/kafka/,RULE:[1:$1@$0](.*@MYDOMAIN[.]COM)s/(.*)@MYDOMAIN[.]COM/u_$1/,RULE:[2:$1@$0](.*@MYDOMAIN[.]COM)s/(.*)@MYDOMAIN[.]COM/s_$1/
 ```
 
 These rules map `kafka/broker1.mydomain.com@MYDOMAIN.COM` to `kafka`, `alice@MYDOMAIN.COM` to `u_alice`, and other principals with two components, such as `connect/host1.mydomain.com@MYDOMAIN.COM`, to `s_connect`. ACLs then need to use these names, for example `User:u_alice`.
+
+The first rule names the three broker hosts exactly: a pattern such as `broker[0-9]*` would also map any new host that matches it to `kafka`. `[.]` matches only a dot. In a properties file, `\.` doesn't work, because the backslash is removed when the file is read. Principals for one service share a name on all hosts, so an ACL for `User:s_connect` applies to `connect` on every host. Principals that no rule matches, such as principals from other realms, can't connect: the broker closes their connections. To accept another realm, add rules like these for it. Don't add `DEFAULT` for this: it maps principals of the broker's default realm to their first component, so the collision comes back.
 
 ## Command Line Interface
 
