@@ -172,7 +172,7 @@ public class KTableEfficientRangeQueryTest {
              final KeyValueIterator<String, String> expectedIterator = forward ? store.all() : store.reverseAll()) {
             final List<KeyValue<String, String>> result = Utils.toList(resultIterator);
             final List<KeyValue<String, String>> expected = filterList(expectedIterator, from, to);
-            assertEquals(expected, result);
+            assertEquals(expected, result, name);
         }
     }
 
