@@ -36,7 +36,9 @@
   // GROUP_ID_NOT_FOUND when the group does not exist for both protocols.
   //
   // Version 10 adds support for topic ids and removes support for topic names (KIP-848).
-  "validVersions": "2-10",
+  //
+  // Version 11 is the same as version 10 (KIP-1313).
+  "validVersions": "2-11",
   "flexibleVersions": "8+",
   "headerVersions": {
     "0-7": "0",

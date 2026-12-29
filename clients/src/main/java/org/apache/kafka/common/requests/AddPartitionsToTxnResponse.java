@@ -19,10 +19,8 @@ package org.apache.kafka.common.requests;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnPartitionResult;
-import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnPartitionResultCollection;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnResult;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnTopicResult;
-import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnTopicResultCollection;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
@@ -31,6 +29,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 /**
  * Possible error codes:
@@ -81,8 +80,8 @@ public class AddPartitionsToTxnResponse extends AbstractResponse {
         return errorsMap;
     }
 
-    private static AddPartitionsToTxnTopicResultCollection topicCollectionForErrors(Map<TopicPartition, Errors> errors) {
-        Map<String, AddPartitionsToTxnPartitionResultCollection> resultMap = new HashMap<>();
+    private static List<AddPartitionsToTxnTopicResult> topicCollectionForErrors(Map<TopicPartition, Errors> errors) {
+        Map<String, List<AddPartitionsToTxnPartitionResult>> resultMap = new HashMap<>();
 
         for (Map.Entry<TopicPartition, Errors> entry : errors.entrySet()) {
             TopicPartition topicPartition = entry.getKey();
@@ -93,16 +92,11 @@ public class AddPartitionsToTxnResponse extends AbstractResponse {
                         .setPartitionErrorCode(entry.getValue().code())
                         .setPartitionIndex(topicPartition.partition());
 
-            AddPartitionsToTxnPartitionResultCollection partitionResultCollection = resultMap.getOrDefault(
-                    topicName, new AddPartitionsToTxnPartitionResultCollection()
-            );
-
-            partitionResultCollection.add(partitionResult);
-            resultMap.put(topicName, partitionResultCollection);
+            resultMap.computeIfAbsent(topicName, name -> new ArrayList<>()).add(partitionResult);
         }
 
-        AddPartitionsToTxnTopicResultCollection topicCollection = new AddPartitionsToTxnTopicResultCollection();
-        for (Map.Entry<String, AddPartitionsToTxnPartitionResultCollection> entry : resultMap.entrySet()) {
+        List<AddPartitionsToTxnTopicResult> topicCollection = new ArrayList<>(resultMap.size());
+        for (Map.Entry<String, List<AddPartitionsToTxnPartitionResult>> entry : resultMap.entrySet()) {
             topicCollection.add(new AddPartitionsToTxnTopicResult()
                 .setName(entry.getKey())
                 .setResultsByPartition(entry.getValue()));
@@ -114,11 +108,15 @@ public class AddPartitionsToTxnResponse extends AbstractResponse {
         return new AddPartitionsToTxnResult().setTransactionalId(transactionalId).setTopicResults(topicCollectionForErrors(errors));
     }
 
-    public AddPartitionsToTxnTopicResultCollection getTransactionTopicResults(String transactionalId) {
-        return data.resultsByTransaction().find(transactionalId).topicResults();
+    public List<AddPartitionsToTxnTopicResult> getTransactionTopicResults(String transactionalId) {
+        return data.resultsByTransaction().stream()
+            .filter(result -> result.transactionalId().equals(transactionalId))
+            .findFirst()
+            .orElseThrow()
+            .topicResults();
     }
 
-    public static Map<TopicPartition, Errors> errorsForTransaction(AddPartitionsToTxnTopicResultCollection topicCollection) {
+    public static Map<TopicPartition, Errors> errorsForTransaction(List<AddPartitionsToTxnTopicResult> topicCollection) {
         Map<TopicPartition, Errors> topicResults = new HashMap<>();
         for (AddPartitionsToTxnTopicResult topicResult : topicCollection) {
             for (AddPartitionsToTxnPartitionResult partitionResult : topicResult.resultsByPartition()) {
@@ -137,10 +135,12 @@ public class AddPartitionsToTxnResponse extends AbstractResponse {
         if (this.data.resultsByTopicV3AndBelow().isEmpty()) {
             allErrors.add(Errors.forCode(data.errorCode()));
         }
-        
-        errors().forEach((txnId, errors) -> 
-            allErrors.addAll(errors.values())
-        );
+
+        Stream.concat(
+            data.resultsByTopicV3AndBelow().stream(),
+            data.resultsByTransaction().stream().flatMap(result -> result.topicResults().stream())
+        ).forEach(topicResult -> topicResult.resultsByPartition().forEach(partitionResult ->
+            allErrors.add(Errors.forCode(partitionResult.partitionErrorCode()))));
         return errorCounts(allErrors);
     }
 

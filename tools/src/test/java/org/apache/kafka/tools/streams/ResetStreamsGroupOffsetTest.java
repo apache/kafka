@@ -202,6 +202,13 @@ public class ResetStreamsGroupOffsetTest {
         assertTrue(e.getMessage().contains("Option [delete-all-internal-topics] takes [execute] when [reset-offsets] is used"));
     }
 
+    @Test
+    public void testResetOffsetsWithDeleteInternalTopicRequiresExecute() {
+        final String[] args = new String[]{"--bootstrap-server", "localhost:9092", "--reset-offsets", "--dry-run", "--all-groups", "--all-input-topics", "--to-offset", "5", "--delete-internal-topic", "foo"};
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> getStreamsGroupService(args));
+        assertTrue(e.getMessage().contains("Option [delete-internal-topic] takes [reset-offsets] when [execute] is used."));
+    }
+
     @ClusterTest
     public void testResetInputTopicWithNewPartition(ClusterInstance cluster) throws Exception {
         String appId = generateRandomAppId();

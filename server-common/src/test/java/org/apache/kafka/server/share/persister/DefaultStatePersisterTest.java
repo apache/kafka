@@ -132,6 +132,11 @@ class DefaultStatePersisterTest {
             public short requestHeaderVersion() {
                 return ApiKeys.WRITE_SHARE_GROUP_STATE.requestHeaderVersion(ApiKeys.WRITE_SHARE_GROUP_STATE.latestVersion());
             }
+
+            @Override
+            public short findCoordinatorRequestHeaderVersion() {
+                return ApiKeys.FIND_COORDINATOR.requestHeaderVersion(ApiKeys.FIND_COORDINATOR.latestVersion());
+            }
         };
     }
 

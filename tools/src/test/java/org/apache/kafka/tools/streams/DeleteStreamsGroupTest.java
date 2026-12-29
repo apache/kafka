@@ -116,7 +116,7 @@ public class DeleteStreamsGroupTest {
     public void testDeleteWithDeleteInternalTopicOption() {
         final String[] args = new String[]{"--bootstrap-server", "localhost:9092", "--delete", "--all-groups", "--delete-internal-topic", "foo"};
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> getStreamsGroupService(args));
-        assertTrue(e.getMessage().contains("Option [delete-internal-topic] takes [reset-offsets] when [execute] is used."));
+        assertTrue(e.getMessage().contains("Option [delete-internal-topic] can't be used with [delete]. Use [delete-all-internal-topics] instead."));
     }
 
     @ClusterTest

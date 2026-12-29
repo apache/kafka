@@ -26,7 +26,9 @@
   // Version 4 is the first flexible version.
   //
   // Version 5 is the same as version 4.
-  "validVersions": "0-5",
+  //
+  // Version 6 is the same as version 5 (KIP-1313).
+  "validVersions": "0-6",
   "flexibleVersions": "4+",
   "headerVersions": {
     "0-3": "0",

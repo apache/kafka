@@ -303,6 +303,22 @@ public enum MetadataVersion {
         return this.isAtLeast(MetadataVersion.IBP_4_5_IV0) ? (short) 3 : (short) 2;
     }
 
+    public short createTopicsRequestHeaderVersion() {
+        return this.isAtLeast(MetadataVersion.IBP_4_5_IV0) ? (short) 3 : (short) 2;
+    }
+
+    public short findCoordinatorRequestHeaderVersion() {
+        return this.isAtLeast(MetadataVersion.IBP_4_5_IV0) ? (short) 3 : (short) 2;
+    }
+
+    public short addPartitionsToTxnRequestHeaderVersion() {
+        return this.isAtLeast(MetadataVersion.IBP_4_5_IV0) ? (short) 3 : (short) 2;
+    }
+
+    public short listOffsetsRequestHeaderVersion() {
+        return this.isAtLeast(MetadataVersion.IBP_4_5_IV0) ? (short) 3 : (short) 2;
+    }
+
     public short partitionChangeRecordVersion() {
         if (isClusterMirroringSupported()) {
             return (short) 3;
@@ -344,8 +360,11 @@ public enum MetadataVersion {
         }
     }
 
-    public short listOffsetRequestVersion() {
-        if (this.isAtLeast(IBP_4_2_IV1)) {
+    public short listOffsetRequestVersion(boolean unstableApiVersionsEnabled) {
+        if (this.isAtLeast(IBP_4_5_IV0)) {
+            // Leaders reject unstable versions unless they enable them.
+            return (short) Math.min(12, ApiKeys.LIST_OFFSETS.latestVersion(unstableApiVersionsEnabled));
+        } else if (this.isAtLeast(IBP_4_2_IV1)) {
             return 11;
         } else if (this.isAtLeast(IBP_4_0_IV3)) {
             return 10;
@@ -355,6 +374,15 @@ public enum MetadataVersion {
             return 8;
         } else {
             return 7;
+        }
+    }
+
+    public short offsetForLeaderEpochRequestVersion(boolean unstableApiVersionsEnabled) {
+        if (this.isAtLeast(IBP_4_5_IV0)) {
+            // Leaders reject unstable versions unless they enable them.
+            return (short) Math.min(5, ApiKeys.OFFSET_FOR_LEADER_EPOCH.latestVersion(unstableApiVersionsEnabled));
+        } else {
+            return 4;
         }
     }
 

@@ -16,15 +16,22 @@
  */
 package org.apache.kafka.server.log.remote.storage;
 
+import org.apache.kafka.common.metrics.Monitorable;
+import org.apache.kafka.common.metrics.PluginMetrics;
+
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.withSettings;
 
 public class ClassLoaderAwareRemoteStorageManagerTest {
     @Test
@@ -40,6 +47,32 @@ public class ClassLoaderAwareRemoteStorageManagerTest {
         assertNotEquals(dummyClassLoader, Thread.currentThread().getContextClassLoader());
         rsm.configure(Map.of());
         assertNotEquals(dummyClassLoader, Thread.currentThread().getContextClassLoader());
+    }
+
+    @Test
+    public void testWithPluginMetrics() {
+        final DummyClassLoader dummyClassLoader = new DummyClassLoader();
+        final RemoteStorageManager delegate = mock(RemoteStorageManager.class, withSettings().extraInterfaces(Monitorable.class));
+        final ClassLoaderAwareRemoteStorageManager rsm = new ClassLoaderAwareRemoteStorageManager(delegate, dummyClassLoader);
+        final PluginMetrics pluginMetrics = mock(PluginMetrics.class);
+        doAnswer(invocation -> {
+            assertEquals(dummyClassLoader, Thread.currentThread().getContextClassLoader());
+            return null;
+        }).when((Monitorable) delegate).withPluginMetrics(pluginMetrics);
+
+        assertNotEquals(dummyClassLoader, Thread.currentThread().getContextClassLoader());
+        rsm.withPluginMetrics(pluginMetrics);
+        assertNotEquals(dummyClassLoader, Thread.currentThread().getContextClassLoader());
+        verify((Monitorable) delegate).withPluginMetrics(pluginMetrics);
+    }
+
+    @Test
+    public void testWithPluginMetricsWhenDelegateIsNotMonitorable() {
+        final RemoteStorageManager delegate = mock(RemoteStorageManager.class);
+        final ClassLoaderAwareRemoteStorageManager rsm = new ClassLoaderAwareRemoteStorageManager(delegate, new DummyClassLoader());
+
+        assertDoesNotThrow(() -> rsm.withPluginMetrics(mock(PluginMetrics.class)));
+        verifyNoInteractions(delegate);
     }
 
     private static class DummyClassLoader extends ClassLoader { }

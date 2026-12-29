@@ -197,7 +197,7 @@ public class DeleteStreamsGroupOffsetTest {
         args = new String[]{"--bootstrap-server", cluster.bootstrapServers(), "--delete-offsets", "--group", group, "--input-topic", topicPartition};
         try (StreamsGroupCommand.StreamsGroupService service = getStreamsGroupService(args);
              KafkaStreams streams = startKSApp(cluster, group, topic, service)) {
-            stopKSApp(group, topic, streams, service);
+            stopKSApp(group, streams, service);
             Map.Entry<Errors, Map<TopicPartition, Throwable>> res = service.deleteOffsets();
             assertError(res, topic, 0, 0, Errors.NONE);
         } catch (Exception e) {
@@ -213,7 +213,7 @@ public class DeleteStreamsGroupOffsetTest {
         args = new String[]{"--bootstrap-server", cluster.bootstrapServers(), "--delete-offsets", "--group", group, "--input-topic", topic};
         try (StreamsGroupCommand.StreamsGroupService service = getStreamsGroupService(args);
              KafkaStreams streams = startKSApp(cluster, group, topic, service)) {
-            stopKSApp(group, topic, streams, service);
+            stopKSApp(group, streams, service);
             Map.Entry<Errors, Map<TopicPartition, Throwable>> res = service.deleteOffsets();
             assertError(res, topic, -1, 0, Errors.NONE);
         } catch (Exception e) {
@@ -231,7 +231,7 @@ public class DeleteStreamsGroupOffsetTest {
         args = new String[]{"--bootstrap-server", cluster.bootstrapServers(), "--delete-offsets", "--group", group, "--input-topic", topic1, "--input-topic", unknownTopic};
         try (StreamsGroupCommand.StreamsGroupService service = getStreamsGroupService(args);
              KafkaStreams streams = startKSApp(cluster, group, topic1, service)) {
-            stopKSApp(group, topic1, streams, service);
+            stopKSApp(group, streams, service);
             Map.Entry<Errors, Map<TopicPartition, Throwable>> res = service.deleteOffsets();
             assertError(res, topic1, -1, 0, Errors.NONE);
             assertError(res, unknownTopic, -1, -1, Errors.UNKNOWN_TOPIC_OR_PARTITION);
@@ -250,7 +250,7 @@ public class DeleteStreamsGroupOffsetTest {
         args = new String[]{"--bootstrap-server", cluster.bootstrapServers(), "--delete-offsets", "--group", group, "--input-topic", unknownTopicPartition};
         try (StreamsGroupCommand.StreamsGroupService service = getStreamsGroupService(args);
              KafkaStreams streams = startKSApp(cluster, group, topic, service)) {
-            stopKSApp(group, topic, streams, service);
+            stopKSApp(group, streams, service);
             Map.Entry<Errors, Map<TopicPartition, Throwable>> res = service.deleteOffsets();
             assertError(res, unknownTopic, 0, 0, Errors.UNKNOWN_TOPIC_OR_PARTITION);
         } catch (Exception e) {
@@ -267,7 +267,7 @@ public class DeleteStreamsGroupOffsetTest {
         args = new String[]{"--bootstrap-server", cluster.bootstrapServers(), "--delete-offsets", "--group", group, "--input-topic", unknownTopic};
         try (StreamsGroupCommand.StreamsGroupService service = getStreamsGroupService(args);
              KafkaStreams streams = startKSApp(cluster, group, topic, service)) {
-            stopKSApp(group, topic, streams, service);
+            stopKSApp(group, streams, service);
             Map.Entry<Errors, Map<TopicPartition, Throwable>> res = service.deleteOffsets();
             assertError(res, unknownTopic, -1, -1, Errors.UNKNOWN_TOPIC_OR_PARTITION);
         } catch (Exception e) {
@@ -283,7 +283,7 @@ public class DeleteStreamsGroupOffsetTest {
         args = new String[]{"--bootstrap-server", cluster.bootstrapServers(), "--delete-offsets", "--group", group, "--all-input-topics", topic};
         try (StreamsGroupCommand.StreamsGroupService service = getStreamsGroupService(args);
              KafkaStreams streams = startKSApp(cluster, group, topic, service)) {
-            stopKSApp(group, topic, streams, service);
+            stopKSApp(group, streams, service);
             Map.Entry<Errors, Map<TopicPartition, Throwable>> res = service.deleteOffsets();
             assertError(res, topic, -1, 0, Errors.NONE);
         } catch (Exception e) {
@@ -317,7 +317,7 @@ public class DeleteStreamsGroupOffsetTest {
         return APP_ID_PREFIX + TestUtils.randomString(10);
     }
 
-    private void stopKSApp(String appId, String topic, KafkaStreams streams, StreamsGroupCommand.StreamsGroupService service) throws InterruptedException {
+    private void stopKSApp(String appId, KafkaStreams streams, StreamsGroupCommand.StreamsGroupService service) throws InterruptedException {
         if (streams != null) {
             CloseOptions closeOptions = CloseOptions.timeout(Duration.ofSeconds(30))
                 .withGroupMembershipOperation(CloseOptions.GroupMembershipOperation.LEAVE_GROUP);

@@ -1115,14 +1115,13 @@ public class ShareGroupCommandTest {
             topic2, new TopicDescription(topic2, false, List.of(
                 new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of())
         )));
-        DescribeTopicsResult topicsResult = mock(DescribeTopicsResult.class);
-        when(topicsResult.allTopicNames()).thenReturn(completedFuture(descriptions));
+        DescribeTopicsResult topicsResult = AdminClientTestUtils.describeTopicsResult(descriptions);
         when(adminClient.describeTopics(anyCollection(), any(DescribeTopicsOptions.class))).thenReturn(topicsResult);
         when(adminClient.describeTopics(anyCollection())).thenReturn(topicsResult);
         try (ShareGroupService service = getShareGroupService(cgcArgs, adminClient)) {
             service.resetOffsets();
             verify(adminClient).alterShareGroupOffsets(eq(group), anyMap(), any(AlterShareGroupOffsetsOptions.class));
-            verify(adminClient, times(3)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
+            verify(adminClient, times(2)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
             verify(alterShareGroupOffsetsResult, times(1)).all();
             verify(adminClient).describeShareGroups(ArgumentMatchers.anyCollection(), any(DescribeShareGroupsOptions.class));
         }
@@ -1150,8 +1149,7 @@ public class ShareGroupCommandTest {
                 new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of()),
                 new TopicPartitionInfo(1, new Node(0, "localhost", 9092), List.of(), List.of()))
         ));
-        DescribeTopicsResult describeTopicResult = mock(DescribeTopicsResult.class);
-        when(describeTopicResult.allTopicNames()).thenReturn(completedFuture(descriptions));
+        DescribeTopicsResult describeTopicResult = AdminClientTestUtils.describeTopicsResult(descriptions);
         when(adminClient.describeTopics(anyCollection())).thenReturn(describeTopicResult);
         when(adminClient.describeTopics(anyCollection(), any(DescribeTopicsOptions.class))).thenReturn(describeTopicResult);
         when(adminClient.listShareGroupOffsets(any(), any(ListShareGroupOffsetsOptions.class))).thenReturn(listShareGroupOffsetsResult);
@@ -1228,8 +1226,7 @@ public class ShareGroupCommandTest {
                 new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of()
             ))
         ));
-        DescribeTopicsResult describeTopicResult = mock(DescribeTopicsResult.class);
-        when(describeTopicResult.allTopicNames()).thenReturn(completedFuture(descriptions));
+        DescribeTopicsResult describeTopicResult = AdminClientTestUtils.describeTopicsResult(descriptions);
         when(adminClient.describeTopics(anyCollection())).thenReturn(describeTopicResult);
         when(adminClient.describeTopics(anyCollection(), any(DescribeTopicsOptions.class))).thenReturn(describeTopicResult);
 
@@ -1275,8 +1272,7 @@ public class ShareGroupCommandTest {
                 new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of()),
                 new TopicPartitionInfo(1, new Node(0, "localhost", 9092), List.of(), List.of()))
             ));
-        DescribeTopicsResult describeTopicResult = mock(DescribeTopicsResult.class);
-        when(describeTopicResult.allTopicNames()).thenReturn(completedFuture(descriptions));
+        DescribeTopicsResult describeTopicResult = AdminClientTestUtils.describeTopicsResult(descriptions);
         when(adminClient.describeTopics(anyCollection())).thenReturn(describeTopicResult);
         when(adminClient.describeTopics(anyCollection(), any(DescribeTopicsOptions.class))).thenReturn(describeTopicResult);
         when(adminClient.listShareGroupOffsets(any(), any(ListShareGroupOffsetsOptions.class))).thenReturn(listShareGroupOffsetsResult);
@@ -1333,8 +1329,7 @@ public class ShareGroupCommandTest {
             topic, new TopicDescription(topic, false, List.of(
                 new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of())
         )));
-        DescribeTopicsResult describeTopicResult = mock(DescribeTopicsResult.class);
-        when(describeTopicResult.allTopicNames()).thenReturn(completedFuture(descriptions));
+        DescribeTopicsResult describeTopicResult = AdminClientTestUtils.describeTopicsResult(descriptions);
         when(adminClient.describeTopics(anyCollection())).thenReturn(describeTopicResult);
         when(adminClient.describeTopics(anyCollection(), any(DescribeTopicsOptions.class))).thenReturn(describeTopicResult);
 
@@ -1475,14 +1470,13 @@ public class ShareGroupCommandTest {
             topic, new TopicDescription(topic, false, List.of(
                 new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of())
         )));
-        DescribeTopicsResult describeTopicResult = mock(DescribeTopicsResult.class);
-        when(describeTopicResult.allTopicNames()).thenReturn(completedFuture(descriptions));
+        DescribeTopicsResult describeTopicResult = AdminClientTestUtils.describeTopicsResult(descriptions);
         when(adminClient.describeTopics(anyCollection())).thenReturn(describeTopicResult);
         when(adminClient.describeTopics(anyCollection(), any(DescribeTopicsOptions.class))).thenReturn(describeTopicResult);
         try (ShareGroupService service = getShareGroupService(cgcArgs, adminClient)) {
             service.resetOffsets();
             verify(adminClient).alterShareGroupOffsets(eq(group), anyMap(), any(AlterShareGroupOffsetsOptions.class));
-            verify(adminClient, times(3)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
+            verify(adminClient, times(2)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
             verify(alterShareGroupOffsetsResult, times(1)).all();
             verify(adminClient).describeShareGroups(ArgumentMatchers.anyCollection(), any(DescribeShareGroupsOptions.class));
         }
@@ -1519,14 +1513,13 @@ public class ShareGroupCommandTest {
             topic, new TopicDescription(topic, false, List.of(
                 new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of())
             )));
-        DescribeTopicsResult describeTopicResult = mock(DescribeTopicsResult.class);
-        when(describeTopicResult.allTopicNames()).thenReturn(completedFuture(descriptions));
+        DescribeTopicsResult describeTopicResult = AdminClientTestUtils.describeTopicsResult(descriptions);
         when(adminClient.describeTopics(anyCollection())).thenReturn(describeTopicResult);
         when(adminClient.describeTopics(anyCollection(), any(DescribeTopicsOptions.class))).thenReturn(describeTopicResult);
         try (ShareGroupService service = getShareGroupService(cgcArgs, adminClient)) {
             service.resetOffsets();
             verify(adminClient).alterShareGroupOffsets(eq(group), anyMap(), any(AlterShareGroupOffsetsOptions.class));
-            verify(adminClient, times(3)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
+            verify(adminClient, times(2)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
             verify(alterShareGroupOffsetsResult, times(1)).all();
             verify(adminClient).describeShareGroups(ArgumentMatchers.anyCollection(), any(DescribeShareGroupsOptions.class));
         }
@@ -1573,8 +1566,7 @@ public class ShareGroupCommandTest {
             topic, new TopicDescription(topic, false, List.of(
                 new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of())
             )));
-        DescribeTopicsResult describeTopicResult = mock(DescribeTopicsResult.class);
-        when(describeTopicResult.allTopicNames()).thenReturn(completedFuture(descriptions));
+        DescribeTopicsResult describeTopicResult = AdminClientTestUtils.describeTopicsResult(descriptions);
         when(adminClient.describeTopics(anyCollection())).thenReturn(describeTopicResult);
         when(adminClient.describeTopics(anyCollection(), any(DescribeTopicsOptions.class))).thenReturn(describeTopicResult);
 
@@ -1589,7 +1581,7 @@ public class ShareGroupCommandTest {
                 assertEquals(1, offsetsForGroupsExec.get(group).size());
                 assertEquals(10, offsetsForGroupsExec.get(group).get(new TopicPartition(topic, 0)).offset());
                 verify(adminClient).alterShareGroupOffsets(eq(group), anyMap(), any(AlterShareGroupOffsetsOptions.class));
-                verify(adminClient, times(5)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
+                verify(adminClient, times(3)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
                 verify(alterShareGroupOffsetsResult, times(1)).all();
                 verify(adminClient, times(2)).describeShareGroups(ArgumentMatchers.anyCollection(), any(DescribeShareGroupsOptions.class));
             }
@@ -1644,8 +1636,7 @@ public class ShareGroupCommandTest {
             topic, new TopicDescription(topic, false, List.of(
                 new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of())
             )));
-        DescribeTopicsResult describeTopicResult = mock(DescribeTopicsResult.class);
-        when(describeTopicResult.allTopicNames()).thenReturn(completedFuture(descriptions));
+        DescribeTopicsResult describeTopicResult = AdminClientTestUtils.describeTopicsResult(descriptions);
         when(adminClient.describeTopics(anyCollection())).thenReturn(describeTopicResult);
         when(adminClient.describeTopics(anyCollection(), any(DescribeTopicsOptions.class))).thenReturn(describeTopicResult);
 
@@ -1656,7 +1647,7 @@ public class ShareGroupCommandTest {
             assertEquals(2, offsetsForGroupsExec.get(group).size());
             assertEquals(10, offsetsForGroupsExec.get(group).get(new TopicPartition(topic, 0)).offset());
             verify(adminClient).alterShareGroupOffsets(eq(group), anyMap(), any(AlterShareGroupOffsetsOptions.class));
-            verify(adminClient, times(2)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
+            verify(adminClient, times(1)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
             verify(alterShareGroupOffsetsResult, times(1)).all();
             verify(adminClient, times(1)).describeShareGroups(ArgumentMatchers.anyCollection(), any(DescribeShareGroupsOptions.class));
         }

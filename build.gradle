@@ -1208,7 +1208,9 @@ project(':core') {
     implementation libs.scalaReflect
     implementation libs.scalaLogging
     implementation libs.slf4jApi
-    implementation libs.re2j
+    implementation(libs.re2j) {
+      exclude group: 'org.jspecify', module: 'jspecify'
+    }
 
     testImplementation testFixtures(project(':clients'))
     testImplementation testFixtures(project(':group-coordinator'))
@@ -1638,7 +1640,9 @@ project(':group-coordinator') {
     implementation project(':coordinator-common')
     implementation libs.jacksonDatabind
     implementation libs.metrics
-    implementation libs.re2j
+    implementation(libs.re2j) {
+      exclude group: 'org.jspecify', module: 'jspecify'
+    }
     implementation libs.slf4jApi
     implementation libs.hash4j
 
@@ -1984,7 +1988,9 @@ project(':mirror-coordinator') {
   }
 
   dependencies {
-    implementation libs.re2j
+    implementation(libs.re2j) {
+      exclude group: 'org.jspecify', module: 'jspecify'
+    }
     implementation libs.jacksonDatabind
     implementation project(':clients')
     implementation project(':server-common')
@@ -2197,7 +2203,7 @@ project(':clients') {
     args = [ "-p", "org.apache.kafka.common.message",
              "-o", "${projectDir}/build/generated/main/java/org/apache/kafka/common/message",
              "-i", "src/main/resources/common/message",
-             "-t", "ApiMessageTypeGenerator",
+             "-t", "ApiMessageTypeGenerator", "GeneratedRequestConvertToJsonGenerator",
              "-m", "MessageDataGenerator", "JsonConverterGenerator"
            ]
     inputs.dir("src/main/resources/common/message")
@@ -2327,6 +2333,7 @@ project(':clients:clients-integration-tests') {
     testImplementation libs.apachedsLdifPartition
     testImplementation libs.apachedsJdbmPartition
     testImplementation libs.junitJupiter
+    testImplementation libs.mockOAuth2Server
 
     testRuntimeOnly runtimeTestLibs
   }
@@ -2459,7 +2466,9 @@ project(':server-common') {
     implementation libs.joptSimple
     implementation libs.jacksonDatabind
     implementation libs.pcollections
-    implementation libs.re2j
+    implementation(libs.re2j) {
+      exclude group: 'org.jspecify', module: 'jspecify'
+    }
     implementation libs.slf4jApi
 
     testFixturesImplementation testFixtures(project(':clients'))
@@ -2793,7 +2802,9 @@ project(':tools') {
     implementation libs.jacksonDataformatCsv
     implementation libs.joptSimple
     implementation libs.slf4jApi
-    implementation libs.re2j
+    implementation(libs.re2j) {
+      exclude group: 'org.jspecify', module: 'jspecify'
+    }
 
     implementation libs.jose4j                    // for SASL/OAUTHBEARER JWT validation
 

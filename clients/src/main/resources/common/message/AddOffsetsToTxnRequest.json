@@ -25,11 +25,15 @@
   // Version 3 enables flexible versions.
   //
   // Version 4 adds support for new error code TRANSACTION_ABORTABLE (KIP-890).
-  "validVersions": "0-4",
+  //
+  // Version 5 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-5",
   "flexibleVersions": "3+",
   "headerVersions": {
     "0-2": "1",
-    "3+": "2"
+    "3-4": "2",
+    "5+": "3"
   },
   "fields": [
     { "name": "TransactionalId", "type": "string", "versions": "0+", "entityType": "transactionalId",

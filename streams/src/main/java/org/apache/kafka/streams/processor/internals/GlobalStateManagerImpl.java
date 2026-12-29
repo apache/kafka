@@ -374,6 +374,7 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
                 }
 
                 long batchRestoreCount = 0;
+                long lastBatchOffset = -1L;
                 for (final ConsumerRecord<byte[], byte[]> record : records.records(topicPartition)) {
                     final ProcessorRecordContext recordContext =
                         new ProcessorRecordContext(
@@ -414,6 +415,7 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
                             ((Processor) source).process(deserializedRecord);
                             restoreCount++;
                             batchRestoreCount++;
+                            lastBatchOffset = record.offset();
                         } catch (final Exception processingException) {
                             // while Java distinguishes checked vs unchecked exceptions, other languages
                             // like Scala or Kotlin do not, and thus we need to catch `Exception`
@@ -473,7 +475,9 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
 
                 offset = getGlobalConsumerOffset(topicPartition);
 
-                stateRestoreListener.onBatchRestored(topicPartition, storeMetadata.stateStore.name(), offset, batchRestoreCount);
+                if (batchRestoreCount > 0) {
+                    stateRestoreListener.onBatchRestored(topicPartition, storeMetadata.stateStore.name(), lastBatchOffset, batchRestoreCount);
+                }
             }
             stateRestoreListener.onRestoreEnd(topicPartition, storeMetadata.stateStore.name(), restoreCount);
             currentOffsets.put(topicPartition, offset);
@@ -528,7 +532,10 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
                 offset = getGlobalConsumerOffset(topicPartition);
 
                 stateRestoreAdapter.restoreBatch(restoreRecords);
-                stateRestoreListener.onBatchRestored(topicPartition, storeMetadata.stateStore.name(), offset, restoreRecords.size());
+                if (!restoreRecords.isEmpty()) {
+                    final long lastBatchOffset = restoreRecords.get(restoreRecords.size() - 1).offset();
+                    stateRestoreListener.onBatchRestored(topicPartition, storeMetadata.stateStore.name(), lastBatchOffset, restoreRecords.size());
+                }
                 restoreCount += restoreRecords.size();
             }
             stateRestoreListener.onRestoreEnd(topicPartition, storeMetadata.stateStore.name(), restoreCount);

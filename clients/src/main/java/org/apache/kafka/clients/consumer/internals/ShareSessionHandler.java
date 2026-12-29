@@ -246,29 +246,22 @@ public class ShareSessionHandler {
         }
 
         boolean hasRenewAcknowledgements = false;
-        Map<Uuid, ShareAcknowledgeRequestData.AcknowledgeTopic> acknowledgeTopics = new HashMap<>();
-        for (Map.Entry<TopicIdPartition, Acknowledgements> partitionsAcks : nextAcknowledgements.entrySet()) {
-            TopicIdPartition tip = partitionsAcks.getKey();
-            List<ShareAcknowledgeRequestData.AcknowledgementBatch> batches = new ArrayList<>();
-            for (AcknowledgementBatch ackBatch : partitionsAcks.getValue().getAcknowledgementBatches()) {
-                if (ackBatch.acknowledgeTypes().contains(AcknowledgeType.RENEW.id)) {
-                    hasRenewAcknowledgements = true;
+        Map<TopicIdPartition, List<ShareAcknowledgeRequestData.AcknowledgementBatch>> acknowledgementBatches = new HashMap<>();
+        if (!nextAcknowledgements.isEmpty()) {
+            for (Map.Entry<TopicIdPartition, Acknowledgements> partitionsAcks : nextAcknowledgements.entrySet()) {
+                List<AcknowledgementBatch> partitionAckBatches = partitionsAcks.getValue().getAcknowledgementBatches();
+                for (AcknowledgementBatch ackBatch : partitionAckBatches) {
+                    if (ackBatch.acknowledgeTypes().contains(AcknowledgeType.RENEW.id)) {
+                        hasRenewAcknowledgements = true;
+                    }
+                    acknowledgementBatches.computeIfAbsent(partitionsAcks.getKey(), k -> new ArrayList<>()).add(ackBatch.toShareAcknowledgeRequest());
                 }
-                batches.add(ackBatch.toShareAcknowledgeRequest());
-            }
-            if (!batches.isEmpty()) {
-                acknowledgeTopics.computeIfAbsent(tip.topicId(), topicId -> new ShareAcknowledgeRequestData.AcknowledgeTopic()
-                        .setTopicId(topicId)
-                        .setPartitions(new ArrayList<>()))
-                    .partitions().add(new ShareAcknowledgeRequestData.AcknowledgePartition()
-                        .setPartitionIndex(tip.partition())
-                        .setAcknowledgementBatches(batches));
             }
         }
 
         nextAcknowledgements = new LinkedHashMap<>();
 
-        return ShareAcknowledgeRequest.Builder.forConsumer(groupId, nextMetadata, hasRenewAcknowledgements, new ArrayList<>(acknowledgeTopics.values()));
+        return ShareAcknowledgeRequest.Builder.forConsumer(groupId, nextMetadata, hasRenewAcknowledgements, acknowledgementBatches);
     }
 
     private String topicIdPartitionsToLogString(Collection<TopicIdPartition> partitions) {
