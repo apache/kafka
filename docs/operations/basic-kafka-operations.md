@@ -348,7 +348,7 @@ GROUP           TOPIC           PARTITION  NEW-OFFSET
 my-share-group  topic1          0          10
 ```
 
-When a share group starts reading a partition that has no saved state, it starts at the offset chosen by the group config `share.auto.offset.reset`, which defaults to `latest`. Share consumers do not accept `auto.offset.reset`, so set the group config instead. For example, to start new partitions at the earliest offset:
+When a share group starts reading a topic that has no saved state, the group config `share.auto.offset.reset` sets the start offset. The default is `latest`. Partitions added to the topic later always start at offset 0. Share consumers do not accept `auto.offset.reset`, so set the group config instead. For example, to read new topics from the earliest offset:
 
 ```bash
 $ bin/kafka-configs.sh --bootstrap-server localhost:9092 --alter --add-config share.auto.offset.reset=earliest --entity-type groups --entity-name my-share-group
