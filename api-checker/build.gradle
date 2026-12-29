@@ -78,6 +78,16 @@ subprojects {
         withJavadocJar()
     }
 
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+    }
+
+    tasks.withType(Javadoc).configureEach {
+        options.charSet = 'UTF-8'
+        options.docEncoding = 'UTF-8'
+        options.encoding = 'UTF-8'
+    }
+
     test {
         useJUnitPlatform()
         testLogging {

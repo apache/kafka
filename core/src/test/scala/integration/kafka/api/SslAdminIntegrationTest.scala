@@ -276,7 +276,7 @@ class SslAdminIntegrationTest extends SaslSslAdminIntegrationTest {
       assertEquals("SSL", context.listenerName)
       assertEquals(clientPrincipal, context.principal)
       assertEquals(apiKey.id.toInt, context.requestType)
-      assertEquals(apiKey.latestVersion.toInt, context.requestVersion)
+      assertEquals(apiKey.latestVersion(false).toInt, context.requestVersion)
       assertTrue(context.correlationId > 0, s"Invalid correlation id: ${context.correlationId}")
       assertTrue(context.clientId.startsWith("adminclient"), s"Invalid client id: ${context.clientId}")
       assertTrue(context.clientAddress.isLoopbackAddress, s"Invalid host address: ${context.clientAddress}")
@@ -352,7 +352,7 @@ class SslAdminIntegrationTest extends SaslSslAdminIntegrationTest {
   private def useBootstrapControllers(): Unit = {
     val controllerListenerName = ListenerName.forSecurityProtocol(extraControllerSecurityProtocol)
     val config = controllerServers.map { s =>
-      val listener = s.config.effectiveAdvertisedControllerListeners
+      val listener = s.config.effectiveAdvertisedControllerListeners.asScala
         .find(_.listener == controllerListenerName.value)
         .getOrElse(throw new IllegalArgumentException(s"Could not find listener with name $controllerListenerName"))
       Utils.formatAddress(listener.host, s.socketServer.boundPort(controllerListenerName))

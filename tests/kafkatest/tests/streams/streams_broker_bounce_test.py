@@ -121,20 +121,28 @@ class StreamsBrokerBounceTest(Test):
                        'configs': {"min.insync.replicas": 2} },
             'min' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                       'configs': {"min.insync.replicas": 2} },
+            'min-suppressed' : { 'partitions': self.partitions, 'replication-factor': self.replication,
+                                 'configs': {"min.insync.replicas": 2} },
+            'min-raw' : { 'partitions': self.partitions, 'replication-factor': self.replication,
+                          'configs': {"min.insync.replicas": 2} },
             'max' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                       'configs': {"min.insync.replicas": 2} },
             'sum' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                       'configs': {"min.insync.replicas": 2} },
+            'sws-raw' : { 'partitions': self.partitions, 'replication-factor': self.replication,
+                          'configs': {"min.insync.replicas": 2} },
+            'sws-suppressed' : { 'partitions': self.partitions, 'replication-factor': self.replication,
+                                 'configs': {"min.insync.replicas": 2} },
             'dif' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                       'configs': {"min.insync.replicas": 2} },
             'cnt' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                       'configs': {"min.insync.replicas": 2} },
             'avg' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                       'configs': {"min.insync.replicas": 2} },
-            'wcnt' : { 'partitions': self.partitions, 'replication-factor': self.replication,
-                       'configs': {"min.insync.replicas": 2} },
             'tagg' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                        'configs': {"min.insync.replicas": 2} },
+            'fk' : { 'partitions': self.partitions, 'replication-factor': self.replication,
+                     'configs': {"min.insync.replicas": 2} },
             '__consumer_offsets' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                                      'configs': {"min.insync.replicas": 2} }
         }
@@ -220,7 +228,7 @@ class StreamsBrokerBounceTest(Test):
         
         return data
 
-    @cluster(num_nodes=7)
+    @cluster(num_nodes=5)
     @matrix(failure_mode=["clean_shutdown", "hard_shutdown", "clean_bounce", "hard_bounce"],
             num_threads=[1, 3],
             sleep_time_secs=[120],
@@ -243,7 +251,7 @@ class StreamsBrokerBounceTest(Test):
 
         return self.collect_results()
 
-    @cluster(num_nodes=10)
+    @cluster(num_nodes=8)
     @matrix(failure_mode=["clean_shutdown", "hard_shutdown", "clean_bounce", "hard_bounce"],
             num_failures=[2],
             metadata_quorum=[quorum.isolated_kraft],
@@ -263,7 +271,7 @@ class StreamsBrokerBounceTest(Test):
 
         return self.collect_results()
 
-    @cluster(num_nodes=10)
+    @cluster(num_nodes=8)
     @matrix(failure_mode=["clean_bounce", "hard_bounce"],
             num_failures=[3],
             metadata_quorum=[quorum.isolated_kraft],

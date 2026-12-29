@@ -97,8 +97,8 @@ class TransactionCoordinatorConcurrencyTest extends AbstractCoordinatorConcurren
         0)
     }
 
-    when(metadataCache.metadataVersion())
-      .thenReturn(MetadataVersion.latestProduction())
+    when(metadataCache.maybeMetadataVersion())
+      .thenReturn(Optional.of(MetadataVersion.latestProduction()))
 
     txnStateManager = new TransactionStateManager(0, scheduler, replicaManager, metadataCache, txnConfig, time,
       new Metrics())

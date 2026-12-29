@@ -19,12 +19,14 @@ package org.apache.kafka.server;
 import org.apache.kafka.clients.MockClient;
 import org.apache.kafka.clients.NodeApiVersions;
 import org.apache.kafka.common.Node;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.config.TopicConfig;
 import org.apache.kafka.common.memory.MemoryPool;
 import org.apache.kafka.common.message.AlterConfigsResponseData;
 import org.apache.kafka.common.message.ApiMessageType;
 import org.apache.kafka.common.message.ApiVersionsResponseData;
+import org.apache.kafka.common.message.DeleteTopicsRequestData;
 import org.apache.kafka.common.metrics.KafkaMetric;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.network.ClientInformation;
@@ -35,6 +37,7 @@ import org.apache.kafka.common.requests.AbstractRequest;
 import org.apache.kafka.common.requests.AbstractResponse;
 import org.apache.kafka.common.requests.AlterConfigsRequest;
 import org.apache.kafka.common.requests.AlterConfigsResponse;
+import org.apache.kafka.common.requests.DeleteTopicsRequest;
 import org.apache.kafka.common.requests.EnvelopeRequest;
 import org.apache.kafka.common.requests.EnvelopeResponse;
 import org.apache.kafka.common.requests.RequestContext;
@@ -55,6 +58,7 @@ import org.mockito.Mockito;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -78,7 +82,7 @@ public class ForwardingManagerTest {
     private final MockTime time = new MockTime();
     private final DefaultKafkaPrincipalBuilder principalBuilder = new DefaultKafkaPrincipalBuilder(null, null);
     @SuppressWarnings("unchecked")
-    private final Supplier<ControllerInformation> controllerNodeProvider = Mockito.mock(Supplier.class);
+    private final Supplier<Optional<Node>> controllerNodeProvider = Mockito.mock(Supplier.class);
     private final int requestCorrelationId = 27;
     private final KafkaPrincipal clientPrincipal = new KafkaPrincipal(KafkaPrincipal.USER_TYPE, "client");
     private final HeaderAndBuffer headerAndBuffer = buildRequest(testAlterConfigRequest(), requestCorrelationId);
@@ -116,7 +120,7 @@ public class ForwardingManagerTest {
         ByteBuffer responseBuffer = RequestTestUtils.serializeResponseWithHeader(responseBody, headerAndBuffer.header.apiVersion(),
                 requestCorrelationId + 1);
 
-        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
+        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerNode());
         MockClient.RequestMatcher isEnvelopeRequest = req -> req instanceof EnvelopeRequest;
         client.prepareResponse(isEnvelopeRequest, new EnvelopeResponse(responseBuffer, Errors.NONE));
 
@@ -135,7 +139,7 @@ public class ForwardingManagerTest {
         ByteBuffer responseBuffer = RequestTestUtils.serializeResponseWithHeader(responseBody,
                 headerAndBuffer.header.apiVersion(), requestCorrelationId);
 
-        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
+        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerNode());
         MockClient.RequestMatcher isEnvelopeRequest = req -> req instanceof EnvelopeRequest;
         client.prepareResponse(isEnvelopeRequest, new EnvelopeResponse(responseBuffer, Errors.UNSUPPORTED_VERSION));
 
@@ -147,7 +151,7 @@ public class ForwardingManagerTest {
 
     @Test
     public void testForwardingTimeoutWaitingForControllerDiscovery() {
-        Mockito.when(controllerNodeProvider.get()).thenReturn(emptyControllerInfo());
+        Mockito.when(controllerNodeProvider.get()).thenReturn(Optional.empty());
 
         AtomicReference<AbstractResponse> response = new AtomicReference<>();
         forwardingManager.forwardRequest(request, res -> res.ifPresent(response::set));
@@ -165,8 +169,80 @@ public class ForwardingManagerTest {
     }
 
     @Test
+    public void testForwardingTimeoutWithManyUnknownTopicIds() throws UnknownHostException {
+        Mockito.when(controllerNodeProvider.get()).thenReturn(Optional.empty());
+        List<DeleteTopicsRequestData.DeleteTopicState> topics = new ArrayList<>();
+        for (int i = 0; i < 1001; i++) {
+            topics.add(new DeleteTopicsRequestData.DeleteTopicState().setTopicId(Uuid.randomUuid()));
+        }
+        HeaderAndBuffer deleteTopics = buildRequest(new DeleteTopicsRequest.Builder(
+            new DeleteTopicsRequestData().setTopics(topics).setTimeoutMs(1000)).build((short) 6), requestCorrelationId);
+        Request deleteTopicsRequest = buildRequest(deleteTopics.header, deleteTopics.buffer, clientPrincipal);
+
+        AtomicReference<AbstractResponse> response = new AtomicReference<>();
+        forwardingManager.forwardRequest(deleteTopicsRequest, res -> res.ifPresent(response::set));
+        brokerToController.poll();
+        assertNull(response.get());
+
+        time.sleep(brokerToController.getTimeoutMs());
+        brokerToController.poll();
+        assertNotNull(response.get());
+        assertEquals(Map.of(Errors.REQUEST_TIMED_OUT, 1001), response.get().errorCounts());
+    }
+
+    @Test
+    public void testForwardingTimeoutWhenErrorResponseCannotBeBuilt() throws UnknownHostException {
+        Mockito.when(controllerNodeProvider.get()).thenReturn(Optional.empty());
+        List<String> names = new ArrayList<>(List.of(""));
+        while (names.size() < 1024) {
+            List<String> next = new ArrayList<>();
+            for (String name : names) {
+                next.add(name + "Aa");
+                next.add(name + "BB");
+            }
+            names = next;
+        }
+        List<DeleteTopicsRequestData.DeleteTopicState> topics = new ArrayList<>();
+        for (String name : names) {
+            topics.add(new DeleteTopicsRequestData.DeleteTopicState().setName(name));
+        }
+        HeaderAndBuffer deleteTopics = buildRequest(new DeleteTopicsRequest.Builder(
+            new DeleteTopicsRequestData().setTopics(topics).setTimeoutMs(1000)).build((short) 6), requestCorrelationId);
+        Request deleteTopicsRequest = buildRequest(deleteTopics.header, deleteTopics.buffer, clientPrincipal);
+
+        AtomicReference<Optional<AbstractResponse>> response = new AtomicReference<>();
+        forwardingManager.forwardRequest(deleteTopicsRequest, response::set);
+        brokerToController.poll();
+        assertNull(response.get());
+
+        time.sleep(brokerToController.getTimeoutMs());
+        brokerToController.poll();
+        assertEquals(Optional.empty(), response.get());
+    }
+
+    @Test
+    public void testFailedResponseCallbackDoesNotThrow() {
+        Mockito.when(controllerNodeProvider.get()).thenReturn(Optional.empty());
+
+        List<Optional<AbstractResponse>> responses = new ArrayList<>();
+        forwardingManager.forwardRequest(request, res -> {
+            responses.add(res);
+            if (res.isPresent()) {
+                throw new RuntimeException("callback failure");
+            }
+        });
+        brokerToController.poll();
+        assertTrue(responses.isEmpty());
+
+        time.sleep(brokerToController.getTimeoutMs());
+        brokerToController.poll();
+        assertEquals(1, responses.size());
+        assertTrue(responses.get(0).isPresent());
+    }
+
+    @Test
     public void testForwardingTimeoutAfterRetry() {
-        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
+        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerNode());
 
         AtomicReference<AbstractResponse> response = new AtomicReference<>();
         forwardingManager.forwardRequest(request, res -> res.ifPresent(response::set));
@@ -187,7 +263,7 @@ public class ForwardingManagerTest {
 
     @Test
     public void testUnsupportedVersionFromNetworkClient() {
-        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
+        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerNode());
 
         MockClient.RequestMatcher isEnvelopeRequest = req -> req instanceof EnvelopeRequest;
         client.prepareUnsupportedVersionResponse(isEnvelopeRequest);
@@ -203,9 +279,9 @@ public class ForwardingManagerTest {
 
     @Test
     public void testFailedAuthentication() {
-        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
+        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerNode());
 
-        client.createPendingAuthenticationError(controllerInfo().node().get(), 50);
+        client.createPendingAuthenticationError(controllerNode().get(), 50);
 
         AtomicReference<AbstractResponse> response = new AtomicReference<>();
         forwardingManager.forwardRequest(request, res -> res.ifPresent(response::set));
@@ -222,7 +298,7 @@ public class ForwardingManagerTest {
         ByteBuffer responseBuffer = RequestTestUtils.serializeResponseWithHeader(responseBody,
                 headerAndBuffer.header.apiVersion(), requestCorrelationId);
 
-        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
+        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerNode());
         MockClient.RequestMatcher isEnvelopeRequest = req -> req instanceof EnvelopeRequest;
         client.prepareResponse(isEnvelopeRequest, new EnvelopeResponse(responseBuffer, Errors.UNSUPPORTED_VERSION));
 
@@ -239,7 +315,7 @@ public class ForwardingManagerTest {
 
     @Test
     public void testForwardingManagerMetricsOnTimeout() {
-        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
+        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerNode());
 
         AtomicReference<AbstractResponse> response = new AtomicReference<>();
         forwardingManager.forwardRequest(request, res -> res.ifPresent(response::set));
@@ -258,7 +334,7 @@ public class ForwardingManagerTest {
         try (Metrics gatedMetrics = new Metrics()) {
             ForwardingManagerImpl gatedForwardingManager =
                 new ForwardingManagerImpl(brokerToController, gatedMetrics, () -> (short) requestHeaderVersion.get());
-            Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
+            Mockito.when(controllerNodeProvider.get()).thenReturn(controllerNode());
 
             assertRequestVersion(forwardAndCaptureEnvelope(gatedForwardingManager).version(), OLDEST_REQUEST_HEADER_VERSION);
 
@@ -341,12 +417,8 @@ public class ForwardingManagerTest {
         return NodeApiVersions.create(List.of(envelopeApiVersion));
     }
 
-    private ControllerInformation controllerInfo() {
-        return new ControllerInformation(Optional.of(new Node(0, "host", 1234)), new ListenerName(""), SecurityProtocol.PLAINTEXT, "");
-    }
-
-    private ControllerInformation emptyControllerInfo() {
-        return new ControllerInformation(Optional.empty(), new ListenerName(""), SecurityProtocol.PLAINTEXT, "");
+    private Optional<Node> controllerNode() {
+        return Optional.of(new Node(0, "host", 1234));
     }
 
 }

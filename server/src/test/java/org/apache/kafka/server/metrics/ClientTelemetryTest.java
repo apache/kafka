@@ -19,6 +19,7 @@ package org.apache.kafka.server.metrics;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.message.PushTelemetryRequestData;
 import org.apache.kafka.common.requests.PushTelemetryRequest;
+import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.server.metrics.ClientMetricsTestUtils.TestClientMetricsReceiver;
 import org.apache.kafka.server.metrics.ClientMetricsTestUtils.TestClientTelemetryExporter;
 
@@ -38,7 +39,7 @@ public class ClientTelemetryTest {
 
     @BeforeEach
     public void setUp() {
-        clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin();
+        clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin(new MockTime());
     }
 
     @Test

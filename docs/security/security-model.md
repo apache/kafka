@@ -31,6 +31,7 @@ type: docs
 - **Security is off by default.** A freshly-installed Apache Kafka cluster accepts unauthenticated `PLAINTEXT` connections on every listener and applies no authorization. This is appropriate only for closed test environments. Production deployments **must** explicitly configure authentication, authorization, and transport encryption before being exposed to any untrusted network.
 - **Apache Kafka assumes a trusted operator.** Anyone with shell access to a broker, controller, or the underlying disks can read every topic, forge any principal, and rewrite ACLs. The security model protects messages in transit and arbitrates client access — it does not defend brokers from their own administrators.
 - **Apache Kafka assumes a trusted broker fleet.** Brokers and KRaft controllers exchange records, replication state, and metadata over the inter-broker and controller listeners. Any host that can authenticate on those listeners is effectively part of the cluster's trust boundary.
+- **Internal topics are for brokers and administrators only.** Topics such as `__consumer_offsets` and `__transaction_state` hold the state of the cluster. Clients **must not** have access to them, including through wildcard or prefixed ACLs (see Internal Topics below).
 - **Apache Kafka trusts its JVM and classpath.** JARs on a process's classpath run with that process's full privileges. Placing code on the classpath — or configuring a component to load it — is equivalent to trusting that code; the model assumes no hostile JARs are present.
 - **Pluggable interfaces grant code execution.** Every Apache Kafka component exposes pluggable interfaces (authorizers, (de)serializers, connectors, transforms, config providers, and similar) that are loaded by class name and run with the host process's privileges. Configuring one is equivalent to running its code, so only install and use plugins that you fully trust.
 - **The data plane and the control plane have different exposure.** Producer/consumer traffic, the Admin API, and JMX each have distinct authentication and authorization stories. Operators must configure them independently — securing one does not secure the others.
@@ -92,6 +93,57 @@ Defaults worth understanding:
 - `allow.everyone.if.no.acl.found=true` reverses the default-deny behaviour for resources that have no ACLs at all. It is a transitional aid for adding authorization to existing clusters and should not remain set in steady state.
 
 ACLs are managed with `kafka-acls.sh` or the AdminClient `createAcls`/`deleteAcls` APIs, which are themselves gated by ACLs on the `Cluster` resource.
+
+### Internal Topics
+
+Brokers store part of the cluster's state in internal topics:
+
+| Topic                   | Content                                                                           |
+|-------------------------|-----------------------------------------------------------------------------------|
+| `__consumer_offsets`    | Groups, their members, and their committed offsets                                |
+| `__transaction_state`   | Transactional ids and the state of their transactions                             |
+| `__share_group_state`   | Delivery state of share groups                                                    |
+| `__remote_log_metadata` | Metadata of remote log segments, with the default tiered storage metadata manager |
+
+Only brokers and administrators should have access to these topics. Clients do not need it: they work with groups, transactions, and offsets through dedicated APIs, which have their own permissions. The topics that Kafka Streams and Kafka Connect create for their own use are different. They belong to the application, which needs access to them.
+
+- **Write access gives control over the state.** Brokers trust the records in these topics and do not check who wrote them. For example, a principal with `WRITE` on `__consumer_offsets` can change the committed offsets of any group, without any permission on that group, or corrupt the state of the group coordinator.
+- **Read access exposes the metadata of all applications**, such as group ids, client hosts, committed offsets, and transactional ids.
+- **Wildcard and prefixed ACLs include internal topics.** An ACL on Topic `*`, or on a prefix such as `_`, also applies to them. Grant clients access only to the topics that they need. If a broad ACL cannot be avoided, add `DENY` ACLs on the internal topics for the client principals; `DENY` takes precedence over `ALLOW`. Do not deny access to the principals used by the brokers.
+- **ACLs are the only protection.** The broker rejects `Produce` requests to most internal topics unless the client id is `__admin_client`. This prevents accidental writes, but it is not an authorization mechanism, because clients choose their client id. The principal needs `WRITE` on the topic in all cases. [KIP-1246](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/399279015/KIP-1246+Deprecate+backdoor+that+allows+clients+to+produce+to+internal+topics) proposes to deprecate and remove this client id.
+
+### Groups
+
+The security boundary of a group, whether it is a consumer, share, or streams group, is the `Group` resource. A group does not have an owner: what a principal may do is decided only by its permissions on the group id.
+
+| Operation  | Allows a principal to                                                              |
+|------------|------------------------------------------------------------------------------------|
+| `READ`     | Act as a member: join the group, get an assignment, commit offsets, remove members |
+| `DESCRIBE` | See the group, its members, and its committed offsets                              |
+| `DELETE`   | Delete the group or its committed offsets                                          |
+
+- **Permissions on a group do not give access to topics.** Fetching records from a topic, and committing or deleting offsets for it, also requires `READ` on that topic. Seeing the committed offsets of a topic requires `DESCRIBE` on it.
+- **Principals with `READ` on the same group are trusted with respect to each other.** Any of them can take over partitions, commit offsets on behalf of the group, trigger rebalances, or remove other members. Apache Kafka does not isolate the members of a group from each other.
+- **Applications that do not trust each other must use different groups.** Grant each principal `READ` only on its own groups, and avoid granting it on Group `*`.
+
+#### Static Membership
+
+A consumer or a Streams application can set `group.instance.id` to become a [static member](/{version}/design/design/#static-membership). It then keeps its assignment when it restarts within the session timeout, without triggering a rebalance.
+
+The instance id identifies a member, but it is not a credential. It is chosen by the client, it is not tied to a principal, and it is visible to any principal with `DESCRIBE` on the group. What happens when a new member joins with an instance id that is already in use depends on the protocol:
+
+| Protocol of the two members                  | Result                                                                                                                     |
+|----------------------------------------------|----------------------------------------------------------------------------------------------------------------------------|
+| Both use the consumer or streams protocol    | The new member is rejected with `UNRELEASED_INSTANCE_ID` until the existing member leaves the group or its session expires |
+| At least one uses the classic protocol       | The new member replaces the existing member, which is fenced                                                               |
+
+The second case also applies to consumer groups that are migrating between the classic and the consumer protocols. The classic protocol cannot tell a new member to wait, so the new member always takes over.
+
+Both rules exist to handle restarts and misconfigured instance ids. They are not a security control, because any principal with `READ` on the group can remove its members anyway.
+
+#### Group Size
+
+The number of members in a group is not limited by default, except in share groups, where the default limit is 200. The right limit depends on the clients and on the hardware, so there is no default that suits every cluster. Administrators should set one with [`group.max.size`](/{version}/configuration/broker-configs#brokerconfigs_group.max.size) for the classic protocol, [`group.consumer.max.size`](/{version}/configuration/broker-configs#brokerconfigs_group.consumer.max.size) for the consumer protocol, and [`group.streams.max.size`](/{version}/configuration/broker-configs#brokerconfigs_group.streams.max.size) for the streams protocol.
 
 ## Encryption in Transit
 
@@ -161,6 +213,8 @@ The following follow directly from the model above and are not, on their own, se
 
 - **Unauthenticated or unencrypted access to a default cluster.** Security is off by default; an open `PLAINTEXT` listener with no authorizer is a deployment choice, not a defect.
 - **A trusted principal performing an authorized operation.** Admin and inter-broker actions by a principal that holds the relevant ACLs — or by a `super.users` entry — are expected behaviour.
+- **Changing the cluster's state with write access to an internal topic.** A principal with `WRITE` on an internal topic, including through a wildcard or prefixed ACL, is trusted with the state in that topic. The `__admin_client` client id does not bypass authorization (see Internal Topics above).
+- **Members of a group affecting each other.** Principals with `READ` on the same group are trusted with respect to each other. This includes replacing a static member by joining with its `group.instance.id` (see Groups above).
 - **Findings in development and test tooling.** Issues in `tools`, `bin`, Trogdor, `tests`, and similar are out of scope (see Development and Test Tooling above).
 - **Kafka Streams application-level issues.** Streams runs inside the user's application, so its security boundary is the application's, not the broker's (see the [Kafka Streams security model](../security-model-streams)).
 

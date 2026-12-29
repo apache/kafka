@@ -29,6 +29,7 @@ import org.apache.kafka.common.message.VoteResponseData;
 import org.apache.kafka.common.metrics.KafkaMetric;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.network.ListenerName;
+import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.MutableRecordBatch;
@@ -36,12 +37,14 @@ import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.record.internal.Records;
 import org.apache.kafka.common.requests.FetchRequest;
+import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.raft.errors.BufferAllocationException;
 import org.apache.kafka.raft.errors.NotLeaderException;
 import org.apache.kafka.server.common.KRaftVersion;
 import org.apache.kafka.test.TestUtils;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -50,6 +53,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -63,7 +67,9 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 
+import static org.apache.kafka.raft.KafkaRaftClient.CLUSTER_ID_WARNING_INTERVAL_MS;
 import static org.apache.kafka.raft.RaftClientTestContext.Builder.DEFAULT_ELECTION_TIMEOUT_MS;
+import static org.apache.kafka.raft.RaftClientTestContext.RaftProtocol.KIP_1186_PROTOCOL;
 import static org.apache.kafka.raft.RaftClientTestContext.RaftProtocol.KIP_853_PROTOCOL;
 import static org.apache.kafka.test.TestUtils.assertFutureThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -2219,6 +2225,37 @@ class KafkaRaftClientTest {
         context.assertElectedLeader(epoch, leaderId);
     }
 
+    @Test
+    public void testUnattachedObserverDoesNotBusyPollAfterElectionTimeout() throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+        VoterSet voters = VoterSetTest.voterSet(
+            Stream.of(replicaKey(local.id() + 1, true), replicaKey(local.id() + 2, true))
+        );
+        List<InetSocketAddress> bootstrapServers = voters.voterIds()
+            .stream()
+            .map(RaftClientTestContext::mockAddress)
+            .toList();
+
+        RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
+            .withRaftProtocol(KIP_1186_PROTOCOL)
+            .withStartingVoters(voters, KRaftVersion.KRAFT_VERSION_1)
+            .withBootstrapServers(Optional.of(bootstrapServers))
+            .build();
+
+        context.pollUntilRequest();
+        context.assertSentFetchRequest();
+
+        // No voter responds, so the initial election timeout expires. Observers never act on it
+        // and keep retrying the bootstrap servers.
+        context.time.sleep(2L * context.electionTimeoutMs());
+        context.pollUntilRequest();
+        context.assertSentFetchRequest();
+
+        // With a fetch in flight, the next poll waits for it instead of returning immediately.
+        context.poll();
+        assertEquals(OptionalLong.of(context.requestTimeoutMs()), context.messageQueue.lastPollTimeoutMs());
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = { true, false })
     public void testObserverFollowerSendFetchToBestNode(boolean withKip853Rpc) throws Exception {
@@ -2461,7 +2498,7 @@ class KafkaRaftClientTest {
 
         // Now we will advance the high watermark with a follower fetch request.
         FetchRequestData fetchRequestData = context.fetchRequest(epoch, otherNodeKey, 1L, epoch, 0);
-        FetchRequestData request = new FetchRequest.SimpleBuilder(fetchRequestData).build(version).data();
+        FetchRequestData request = new FetchRequest.SimpleBuilder(fetchRequestData, true).build(version).data();
         assertEquals((version < 15) ? otherNodeId : -1, fetchRequestData.replicaId());
         assertEquals((version < 15) ? -1 : otherNodeId, fetchRequestData.replicaState().replicaId());
         context.deliverRequest(request, version);
@@ -2485,31 +2522,40 @@ class KafkaRaftClientTest {
         context.unattachedToLeader();
         int epoch = context.currentEpoch();
 
-        // valid cluster id is accepted
-        context.deliverRequest(context.fetchRequest(epoch, otherNodeKey, -5L, 0, 0));
-        context.pollUntilResponse();
-        context.assertSentFetchPartitionResponse(Errors.INVALID_REQUEST, epoch, OptionalInt.of(localId));
+        try (LogCaptureAppender appender = captureClusterIdWarnings()) {
+            // valid cluster id is accepted
+            context.deliverRequest(context.fetchRequest(epoch, otherNodeKey, -5L, 0, 0));
+            context.pollUntilResponse();
+            context.assertSentFetchPartitionResponse(Errors.INVALID_REQUEST, epoch, OptionalInt.of(localId));
 
-        // null cluster id is accepted
-        context.deliverRequest(
-            context.fetchRequest(epoch, null, otherNodeKey, -5L, 0, OptionalLong.of(Long.MAX_VALUE), 0)
-        );
-        context.pollUntilResponse();
-        context.assertSentFetchPartitionResponse(Errors.INVALID_REQUEST, epoch, OptionalInt.of(localId));
+            // null cluster id is accepted
+            context.deliverRequest(
+                context.fetchRequest(epoch, null, otherNodeKey, -5L, 0, OptionalLong.of(Long.MAX_VALUE), 0)
+            );
+            context.pollUntilResponse();
+            context.assertSentFetchPartitionResponse(Errors.INVALID_REQUEST, epoch, OptionalInt.of(localId));
 
-        // empty cluster id is rejected
-        context.deliverRequest(
-            context.fetchRequest(epoch, "", otherNodeKey, -5L, 0, OptionalLong.of(Long.MAX_VALUE), 0)
-        );
-        context.pollUntilResponse();
-        context.assertSentFetchPartitionResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            assertEquals(List.of(), clusterIdWarnings(appender));
 
-        // invalid cluster id is rejected
-        context.deliverRequest(
-            context.fetchRequest(epoch, "invalid-uuid", otherNodeKey, -5L, 0, OptionalLong.of(Long.MAX_VALUE), 0)
-        );
-        context.pollUntilResponse();
-        context.assertSentFetchPartitionResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            // empty cluster id is rejected
+            context.deliverRequest(
+                context.fetchRequest(epoch, "", otherNodeKey, -5L, 0, OptionalLong.of(Long.MAX_VALUE), 0)
+            );
+            context.pollUntilResponse();
+            context.assertSentFetchPartitionResponse(Errors.INCONSISTENT_CLUSTER_ID);
+
+            // invalid cluster id is rejected
+            context.deliverRequest(
+                context.fetchRequest(epoch, "invalid-uuid", otherNodeKey, -5L, 0, OptionalLong.of(Long.MAX_VALUE), 0)
+            );
+            context.pollUntilResponse();
+            context.assertSentFetchPartitionResponse(Errors.INCONSISTENT_CLUSTER_ID);
+
+            String senderId = Integer.toString(otherNodeKey.id());
+            assertEquals(List.of(
+                clusterIdWarning(ApiKeys.FETCH, senderId, "", context.clusterId)
+            ), clusterIdWarnings(appender));
+        }
     }
 
     @ParameterizedTest
@@ -2526,25 +2572,68 @@ class KafkaRaftClientTest {
         context.unattachedToLeader();
         int epoch = context.currentEpoch();
 
-        // valid cluster id is accepted
-        context.deliverRequest(context.voteRequest(epoch, otherNodeKey, 0, 0));
-        context.pollUntilResponse();
-        context.assertSentVoteResponse(Errors.NONE, epoch, OptionalInt.of(localId), false);
+        try (LogCaptureAppender appender = captureClusterIdWarnings()) {
+            // valid cluster id is accepted
+            context.deliverRequest(context.voteRequest(epoch, otherNodeKey, 0, 0));
+            context.pollUntilResponse();
+            context.assertSentVoteResponse(Errors.NONE, epoch, OptionalInt.of(localId), false);
 
-        // null cluster id is accepted
-        context.deliverRequest(context.voteRequest(null, epoch, otherNodeKey, 0, 0, false));
-        context.pollUntilResponse();
-        context.assertSentVoteResponse(Errors.NONE, epoch, OptionalInt.of(localId), false);
+            // null cluster id is accepted
+            context.deliverRequest(context.voteRequest(null, epoch, otherNodeKey, 0, 0, false));
+            context.pollUntilResponse();
+            context.assertSentVoteResponse(Errors.NONE, epoch, OptionalInt.of(localId), false);
 
-        // empty cluster id is rejected
-        context.deliverRequest(context.voteRequest("", epoch, otherNodeKey, 0, 0, false));
-        context.pollUntilResponse();
-        context.assertSentVoteResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            assertEquals(List.of(), clusterIdWarnings(appender));
 
-        // invalid cluster id is rejected
-        context.deliverRequest(context.voteRequest("invalid-uuid", epoch, otherNodeKey, 0, 0, false));
-        context.pollUntilResponse();
-        context.assertSentVoteResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            // empty cluster id is rejected
+            context.deliverRequest(context.voteRequest("", epoch, otherNodeKey, 0, 0, false));
+            context.pollUntilResponse();
+            context.assertSentVoteResponse(Errors.INCONSISTENT_CLUSTER_ID);
+
+            // invalid cluster id is rejected
+            context.deliverRequest(context.voteRequest("invalid-uuid", epoch, otherNodeKey, 0, 0, false));
+            context.pollUntilResponse();
+            context.assertSentVoteResponse(Errors.INCONSISTENT_CLUSTER_ID);
+
+            String senderId = Integer.toString(otherNodeKey.id());
+            assertEquals(List.of(
+                clusterIdWarning(ApiKeys.VOTE, senderId, "", context.clusterId)
+            ), clusterIdWarnings(appender));
+        }
+    }
+
+    @Test
+    public void testInconsistentClusterIdWarningIsThrottled() throws Exception {
+        int localId = randomReplicaId();
+        ReplicaKey candidateKey = replicaKey(localId + 1, false);
+        ReplicaKey fetcherKey = replicaKey(localId + 2, false);
+        RaftClientTestContext context = new RaftClientTestContext.Builder(localId, Set.of(localId)).build();
+        int epoch = context.currentEpoch();
+
+        try (LogCaptureAppender appender = captureClusterIdWarnings()) {
+            context.deliverRequest(context.voteRequest("first-cluster", epoch, candidateKey, 0, 0, false));
+            context.pollUntilResponse();
+            context.assertSentVoteResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            String firstWarning = clusterIdWarning(
+                ApiKeys.VOTE, Integer.toString(candidateKey.id()), "first-cluster", context.clusterId
+            );
+            assertEquals(List.of(firstWarning), clusterIdWarnings(appender));
+
+            context.time.sleep(CLUSTER_ID_WARNING_INTERVAL_MS - 1);
+            context.deliverRequest(context.fetchRequest(epoch, fetcherKey, 0, 0, 0).setClusterId("second-cluster"));
+            context.pollUntilResponse();
+            context.assertSentFetchPartitionResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            assertEquals(List.of(firstWarning), clusterIdWarnings(appender));
+
+            context.time.sleep(1);
+            context.deliverRequest(context.fetchRequest(epoch, fetcherKey, 0, 0, 0).setClusterId("third-cluster"));
+            context.pollUntilResponse();
+            context.assertSentFetchPartitionResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            assertEquals(List.of(
+                firstWarning,
+                clusterIdWarning(ApiKeys.FETCH, Integer.toString(fetcherKey.id()), "third-cluster", context.clusterId)
+            ), clusterIdWarnings(appender));
+        }
     }
 
     @Test
@@ -2659,25 +2748,34 @@ class KafkaRaftClientTest {
         context.unattachedToLeader();
         int epoch = context.currentEpoch();
 
-        // valid cluster id is accepted
-        context.deliverRequest(context.beginEpochRequest(context.clusterId, epoch, localId));
-        context.pollUntilResponse();
-        context.assertSentBeginQuorumEpochResponse(Errors.NONE, epoch, OptionalInt.of(localId));
+        try (LogCaptureAppender appender = captureClusterIdWarnings()) {
+            // valid cluster id is accepted
+            context.deliverRequest(context.beginEpochRequest(context.clusterId, epoch, localId));
+            context.pollUntilResponse();
+            context.assertSentBeginQuorumEpochResponse(Errors.NONE, epoch, OptionalInt.of(localId));
 
-        // null cluster id is accepted
-        context.deliverRequest(context.beginEpochRequest(epoch, localId));
-        context.pollUntilResponse();
-        context.assertSentBeginQuorumEpochResponse(Errors.NONE, epoch, OptionalInt.of(localId));
+            // null cluster id is accepted
+            context.deliverRequest(context.beginEpochRequest(epoch, localId));
+            context.pollUntilResponse();
+            context.assertSentBeginQuorumEpochResponse(Errors.NONE, epoch, OptionalInt.of(localId));
 
-        // empty cluster id is rejected
-        context.deliverRequest(context.beginEpochRequest("", epoch, localId));
-        context.pollUntilResponse();
-        context.assertSentBeginQuorumEpochResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            assertEquals(List.of(), clusterIdWarnings(appender));
 
-        // invalid cluster id is rejected
-        context.deliverRequest(context.beginEpochRequest("invalid-uuid", epoch, localId));
-        context.pollUntilResponse();
-        context.assertSentBeginQuorumEpochResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            // empty cluster id is rejected
+            context.deliverRequest(context.beginEpochRequest("", epoch, localId));
+            context.pollUntilResponse();
+            context.assertSentBeginQuorumEpochResponse(Errors.INCONSISTENT_CLUSTER_ID);
+
+            // invalid cluster id is rejected
+            context.deliverRequest(context.beginEpochRequest("invalid-uuid", epoch, localId));
+            context.pollUntilResponse();
+            context.assertSentBeginQuorumEpochResponse(Errors.INCONSISTENT_CLUSTER_ID);
+
+            String senderId = Integer.toString(localId);
+            assertEquals(List.of(
+                clusterIdWarning(ApiKeys.BEGIN_QUORUM_EPOCH, senderId, "", context.clusterId)
+            ), clusterIdWarnings(appender));
+        }
     }
 
     @ParameterizedTest
@@ -2695,25 +2793,34 @@ class KafkaRaftClientTest {
         context.unattachedToLeader();
         int epoch = context.currentEpoch();
 
-        // valid cluster id is accepted
-        context.deliverRequest(context.endEpochRequest(epoch, localId, List.of(otherNodeKey)));
-        context.pollUntilResponse();
-        context.assertSentEndQuorumEpochResponse(Errors.NONE, epoch, OptionalInt.of(localId));
+        try (LogCaptureAppender appender = captureClusterIdWarnings()) {
+            // valid cluster id is accepted
+            context.deliverRequest(context.endEpochRequest(epoch, localId, List.of(otherNodeKey)));
+            context.pollUntilResponse();
+            context.assertSentEndQuorumEpochResponse(Errors.NONE, epoch, OptionalInt.of(localId));
 
-        // null cluster id is accepted
-        context.deliverRequest(context.endEpochRequest(null, epoch, localId, List.of(otherNodeKey)));
-        context.pollUntilResponse();
-        context.assertSentEndQuorumEpochResponse(Errors.NONE, epoch, OptionalInt.of(localId));
+            // null cluster id is accepted
+            context.deliverRequest(context.endEpochRequest(null, epoch, localId, List.of(otherNodeKey)));
+            context.pollUntilResponse();
+            context.assertSentEndQuorumEpochResponse(Errors.NONE, epoch, OptionalInt.of(localId));
 
-        // empty cluster id is rejected
-        context.deliverRequest(context.endEpochRequest("", epoch, localId, List.of(otherNodeKey)));
-        context.pollUntilResponse();
-        context.assertSentEndQuorumEpochResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            assertEquals(List.of(), clusterIdWarnings(appender));
 
-        // invalid cluster id is rejected
-        context.deliverRequest(context.endEpochRequest("invalid-uuid", epoch, localId, List.of(otherNodeKey)));
-        context.pollUntilResponse();
-        context.assertSentEndQuorumEpochResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            // empty cluster id is rejected
+            context.deliverRequest(context.endEpochRequest("", epoch, localId, List.of(otherNodeKey)));
+            context.pollUntilResponse();
+            context.assertSentEndQuorumEpochResponse(Errors.INCONSISTENT_CLUSTER_ID);
+
+            // invalid cluster id is rejected
+            context.deliverRequest(context.endEpochRequest("invalid-uuid", epoch, localId, List.of(otherNodeKey)));
+            context.pollUntilResponse();
+            context.assertSentEndQuorumEpochResponse(Errors.INCONSISTENT_CLUSTER_ID);
+
+            String senderId = Integer.toString(localId);
+            assertEquals(List.of(
+                clusterIdWarning(ApiKeys.END_QUORUM_EPOCH, senderId, "", context.clusterId)
+            ), clusterIdWarnings(appender));
+        }
     }
 
     @ParameterizedTest
@@ -3177,6 +3284,44 @@ class KafkaRaftClientTest {
         );
         context.poll();
 
+        context.assertElectedLeader(epoch, leaderId);
+    }
+
+    @Test
+    public void testObserverDoesNotBusyPollAfterFetchTimeout() throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+        int leaderId = local.id() + 1;
+        int epoch = 5;
+        VoterSet voters = VoterSetTest.voterSet(
+            Stream.of(replicaKey(leaderId, true), replicaKey(local.id() + 2, true))
+        );
+        List<InetSocketAddress> bootstrapServers = voters.voterIds()
+            .stream()
+            .map(RaftClientTestContext::mockAddress)
+            .toList();
+
+        RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
+            .withRaftProtocol(KIP_1186_PROTOCOL)
+            .withStartingVoters(voters, KRaftVersion.KRAFT_VERSION_1)
+            .withBootstrapServers(Optional.of(bootstrapServers))
+            .build();
+
+        context.discoverLeaderAsObserver(leaderId, epoch, context.client.highWatermark());
+
+        context.pollUntilRequest();
+        RaftRequest.Outbound fetchRequest = context.assertSentFetchRequest();
+        assertEquals(leaderId, fetchRequest.destination().id());
+
+        // No voter responds, so the fetch timeout expires. Observers stay followers of the
+        // last known leader and keep retrying the bootstrap servers.
+        context.time.sleep(context.fetchTimeoutMs);
+        context.pollUntilRequest();
+        context.assertSentFetchRequest();
+        context.assertElectedLeader(epoch, leaderId);
+
+        // With a fetch in flight, the next poll waits for it instead of returning immediately.
+        context.poll();
+        assertEquals(OptionalLong.of(context.requestTimeoutMs()), context.messageQueue.lastPollTimeoutMs());
         context.assertElectedLeader(epoch, leaderId);
     }
 
@@ -4674,6 +4819,24 @@ class KafkaRaftClientTest {
 
     private static KafkaMetric getMetric(final Metrics metrics, final String name) {
         return metrics.metrics().get(metrics.metricName(name, "raft-metrics"));
+    }
+
+    static LogCaptureAppender captureClusterIdWarnings() {
+        LogCaptureAppender appender = LogCaptureAppender.createAndRegister(KafkaRaftClient.class);
+        appender.setClassLogger(KafkaRaftClient.class, Level.WARN);
+        return appender;
+    }
+
+    static List<String> clusterIdWarnings(LogCaptureAppender appender) {
+        return appender.getMessages(Level.WARN).stream()
+            .filter(message -> message.contains("INCONSISTENT_CLUSTER_ID"))
+            .toList();
+    }
+
+    static String clusterIdWarning(ApiKeys apiKey, String senderId, String requestClusterId, String localClusterId) {
+        return ("Rejected %s request from node %s (%s) with INCONSISTENT_CLUSTER_ID: request cluster ID \"%s\""
+            + " does not match local cluster ID \"%s\"").formatted(
+                apiKey, senderId, InetAddress.getLoopbackAddress().getHostAddress(), requestClusterId, localClusterId);
     }
 
     static ReplicaKey replicaKey(int id, boolean withDirectoryId) {

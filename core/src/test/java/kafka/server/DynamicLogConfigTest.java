@@ -46,7 +46,6 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import scala.Option;
-import scala.jdk.javaapi.CollectionConverters;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -312,7 +311,7 @@ public class DynamicLogConfigTest {
         Properties props = new Properties();
         props.put(SocketServerConfigs.ADVERTISED_LISTENERS_CONFIG, "SASL_PLAINTEXT://localhost:8181");
         ctx.config.dynamicConfig().updateDefaultConfig(props, true);
-        CollectionConverters.asJava(ctx.config.effectiveAdvertisedBrokerListeners())
+        ctx.config.effectiveAdvertisedBrokerListeners()
             .forEach(endpoint -> assertEquals(SecurityProtocol.PLAINTEXT.name, endpoint.listener()));
         assertFalse(ctx.currentDefaultLogConfig.get().originals().containsKey(SocketServerConfigs.ADVERTISED_LISTENERS_CONFIG));
     }

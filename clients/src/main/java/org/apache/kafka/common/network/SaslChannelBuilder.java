@@ -20,7 +20,6 @@ import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.SaslConfigs;
-import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.common.memory.MemoryPool;
 import org.apache.kafka.common.requests.ApiVersionsResponse;
@@ -71,12 +70,20 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import javax.security.auth.Subject;
 import javax.security.auth.kerberos.KerberosPrincipal;
 
 public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurable {
     static final String GSS_NATIVE_PROP = "sun.security.jgss.native";
+
+    // SASL mechanisms supported by Kafka out of the box. Used to detect a mechanism configured with the wrong case.
+    private static final Set<String> BUILT_IN_SASL_MECHANISMS = Stream.concat(
+            Stream.of(SaslConfigs.GSSAPI_MECHANISM, PlainSaslServer.PLAIN_MECHANISM, OAuthBearerLoginModule.OAUTHBEARER_MECHANISM),
+            ScramMechanism.mechanismNames().stream())
+        .collect(Collectors.toUnmodifiableSet());
 
     private final SecurityProtocol securityProtocol;
     private final ListenerName listenerName;
@@ -99,6 +106,7 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
 
     private SslFactory sslFactory;
     private Map<String, ?> configs;
+    private volatile SslTransportLayer.Limits limits;
     private KerberosShortNamer kerberosShortNamer;
 
     public SaslChannelBuilder(ConnectionMode connectionMode,
@@ -146,8 +154,10 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
             if (connectionMode == ConnectionMode.SERVER) {
                 createServerCallbackHandlers(configs);
                 createConnectionsMaxReauthMsMap(configs);
-            } else
+            } else {
+                validateClientSaslMechanism(clientSaslMechanism);
                 createClientCallbackHandler(configs);
+            }
             for (Map.Entry<String, AuthenticateCallbackHandler> entry : saslCallbackHandlers.entrySet()) {
                 String mechanism = entry.getKey();
                 entry.getValue().configure(configs, mechanism, jaasContexts.get(mechanism).configurationEntries());
@@ -177,6 +187,7 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
                     maybeAddNativeGssapiCredentials(subject);
             }
             if (this.securityProtocol == SecurityProtocol.SASL_SSL) {
+                this.limits = SslTransportLayer.Limits.fromConfigs(connectionMode, configs);
                 // Disable SSL client authentication as we are using SASL authentication
                 this.sslFactory = new SslFactory(connectionMode, sslClientAuthOverride, isInterBrokerListener);
                 this.sslFactory.configure(configs);
@@ -187,25 +198,44 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
         }
     }
 
+    /**
+     * Fails fast if the client is configured with a built-in SASL mechanism using the wrong case, for example
+     * {@code sasl.mechanism=plain} instead of {@code PLAIN}. SASL mechanism names are case-sensitive, so without this
+     * check the client would fail to create a channel on every connection attempt and keep retrying without a clear error.
+     * Package-private for testing.
+     */
+    static void validateClientSaslMechanism(String saslMechanism) {
+        if (BUILT_IN_SASL_MECHANISMS.contains(saslMechanism))
+            return;
+        for (String builtInMechanism : BUILT_IN_SASL_MECHANISMS) {
+            if (builtInMechanism.equalsIgnoreCase(saslMechanism))
+                throw new ConfigException(SaslConfigs.SASL_MECHANISM, saslMechanism,
+                    "SASL mechanism names are case-sensitive. Did you mean '" + builtInMechanism + "'?");
+        }
+    }
+
     @Override
     public Set<String> reconfigurableConfigs() {
-        return securityProtocol == SecurityProtocol.SASL_SSL ? SslConfigs.RECONFIGURABLE_CONFIGS : Set.of();
+        return securityProtocol == SecurityProtocol.SASL_SSL ? SslChannelBuilder.RECONFIGURABLE_CONFIGS : Set.of();
     }
 
     @Override
     public void validateReconfiguration(Map<String, ?> configs) throws ConfigException {
-        if (this.securityProtocol == SecurityProtocol.SASL_SSL)
+        if (this.securityProtocol == SecurityProtocol.SASL_SSL) {
             try {
                 sslFactory.validateReconfiguration(configs);
             } catch (IllegalStateException e) {
                 throw new ConfigException("SASL reconfiguration failed due to " + e);
             }
+        }
     }
 
     @Override
     public void reconfigure(Map<String, ?> configs) {
-        if (this.securityProtocol == SecurityProtocol.SASL_SSL)
+        if (this.securityProtocol == SecurityProtocol.SASL_SSL) {
             sslFactory.reconfigure(configs);
+            this.limits = SslTransportLayer.Limits.fromConfigs(connectionMode, configs);
+        }
     }
 
     @Override
@@ -266,9 +296,8 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
     protected TransportLayer buildTransportLayer(String id, SelectionKey key, SocketChannel socketChannel,
                                                  ChannelMetadataRegistry metadataRegistry) throws IOException {
         if (this.securityProtocol == SecurityProtocol.SASL_SSL) {
-            return SslTransportLayer.create(id, key,
-                sslFactory.createSslEngine(socketChannel.socket()),
-                metadataRegistry);
+            return SslTransportLayer.create(id, key, sslFactory.createSslEngine(socketChannel.socket()),
+                metadataRegistry, limits);
         } else {
             return new PlaintextTransportLayer(key);
         }

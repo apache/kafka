@@ -23,7 +23,8 @@
   // Version 3 adds the top-level ErrorCode field
   // Version 4 adds the TotalBytes and UsableBytes fields
   // Version 5 adds IsCordoned field
-  "validVersions": "1-5",
+  // Version 6 is the same as version 5 (KIP-1313).
+  "validVersions": "1-6",
   "flexibleVersions": "2+",
   "headerVersions": {
     "0-1": "0",
