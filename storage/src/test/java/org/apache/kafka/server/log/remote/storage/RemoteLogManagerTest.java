@@ -67,6 +67,7 @@ import org.apache.kafka.storage.internals.log.RemoteStorageFetchInfo;
 import org.apache.kafka.storage.internals.log.TimeIndex;
 import org.apache.kafka.storage.internals.log.TransactionIndex;
 import org.apache.kafka.storage.internals.log.UnifiedLog;
+import org.apache.kafka.storage.log.metrics.BrokerTopicMetrics;
 import org.apache.kafka.storage.log.metrics.BrokerTopicStats;
 import org.apache.kafka.test.TestUtils;
 
@@ -1197,11 +1198,11 @@ public class RemoteLogManagerTest {
 
         TopicPartitionLog mockLeaderPartition = mockPartition(leaderTopicIdPartition);
 
-        // This method is called by both Copy and Expiration task. On the first call, both tasks should see 175 bytes as
-        // the local log segments size
-        when(mockLog.onlyLocalLogSegmentsSize()).thenReturn(175L, 175L, 100L);
+        // These methods are called by both Copy and Expiration task, and multiple times by the Copy task. All of the calls should
+        // see 175 bytes in 2 segments until the last copy is unlocked
+        when(mockLog.onlyLocalLogSegmentsSize()).thenAnswer(ans -> latch.getCount() > 0 ? 175L : 100L);
         when(activeSegment.size()).thenReturn(100);
-        when(mockLog.onlyLocalLogSegmentsCount()).thenReturn(2L).thenReturn(1L);
+        when(mockLog.onlyLocalLogSegmentsCount()).thenAnswer(ans -> latch.getCount() > 0 ? 2L : 1L);
 
         // before running tasks, the metric should not be registered
         assertThrows(NoSuchElementException.class, () -> yammerMetricValue("RemoteCopyLagBytes,topic=" + leaderTopic));
@@ -4370,6 +4371,76 @@ public class RemoteLogManagerTest {
         rlmTask.recordLagStats(mockLog);
         assertEquals(0, brokerTopicStats.topicStats(leaderTopicIdPartition.topic()).remoteCopyLagBytes());
         assertEquals(0, brokerTopicStats.topicStats(leaderTopicIdPartition.topic()).remoteCopyLagSegments());
+    }
+
+    @Test
+    public void testCopyLagMetricsAreRefreshedBetweenSegmentCopies() throws Exception {
+        RemoteLogManager.RLMCopyTask task = setupRLMTask(false);
+
+        // Split the copyable range so that two segments are copied in the same cycle
+        List<LogSegment> segments = mockLog.logSegments(0L, 250L);
+        LogSegment firstSegment = segments.get(0);
+        LogSegment activeSegment = segments.get(1);
+        FileRecords fileRecords = firstSegment.log();
+        OffsetIndex offsetIndex = firstSegment.offsetIndex();
+        TimeIndex timeIndex = firstSegment.timeIndex();
+        TransactionIndex txnIndex = firstSegment.txnIndex();
+        LogSegment secondSegment = mock(LogSegment.class);
+        when(secondSegment.log()).thenReturn(fileRecords);
+        when(secondSegment.baseOffset()).thenReturn(100L);
+        when(secondSegment.offsetIndex()).thenReturn(offsetIndex);
+        when(secondSegment.timeIndex()).thenReturn(timeIndex);
+        when(secondSegment.txnIndex()).thenReturn(txnIndex);
+        when(mockLog.logSegments(anyLong(), anyLong())).thenReturn(List.of(firstSegment, secondSegment, activeSegment));
+
+        // Two segments are waiting to be copied, in addition to the active segment
+        AtomicLong pendingSegments = new AtomicLong(2L);
+        when(mockLog.onlyLocalLogSegmentsCount()).thenAnswer(ans -> pendingSegments.get() + 1);
+        when(mockLog.onlyLocalLogSegmentsSize()).thenAnswer(ans -> pendingSegments.get() * 10);
+
+        // Capture the lag that is reported while each segment is being copied
+        BrokerTopicMetrics topicMetrics = brokerTopicStats.topicStats(leaderTopicIdPartition.topic());
+        List<Long> lagSegments = new ArrayList<>();
+        List<Long> lagBytes = new ArrayList<>();
+        when(remoteStorageManager.copyLogSegmentData(any(RemoteLogSegmentMetadata.class), any(LogSegmentData.class))).thenAnswer(ans -> {
+            lagSegments.add(topicMetrics.remoteCopyLagSegments());
+            lagBytes.add(topicMetrics.remoteCopyLagBytes());
+            pendingSegments.decrementAndGet();
+            return Optional.empty();
+        });
+
+        task.copyLogSegmentsToRemote(mockLog);
+
+        assertEquals(List.of(2L, 1L), lagSegments);
+        assertEquals(List.of(20L, 10L), lagBytes);
+        assertEquals(0, topicMetrics.remoteCopyLagSegments());
+        assertEquals(0, topicMetrics.remoteCopyLagBytes());
+    }
+
+    @Test
+    public void testCopyLagMetricsAreRefreshedWhileThrottled() throws Exception {
+        RemoteLogManager.RLMCopyTask task = setupRLMTask(true);
+        // One segment is waiting to be copied, in addition to the active segment
+        AtomicLong pendingSegments = new AtomicLong(1L);
+        when(mockLog.onlyLocalLogSegmentsCount()).thenAnswer(ans -> pendingSegments.get() + 1);
+        when(mockLog.onlyLocalLogSegmentsSize()).thenAnswer(ans -> pendingSegments.get() * 10);
+
+        // Capture the lag that is reported at each quota check
+        BrokerTopicMetrics topicMetrics = brokerTopicStats.topicStats(leaderTopicIdPartition.topic());
+        List<Long> lagSegments = new ArrayList<>();
+        List<Long> lagBytes = new ArrayList<>();
+        when(rlmCopyQuotaManager.getThrottleTimeMs()).thenAnswer(ans -> {
+            lagSegments.add(topicMetrics.remoteCopyLagSegments());
+            lagBytes.add(topicMetrics.remoteCopyLagBytes());
+            // Two more segments are rolled while the copy is waiting for the quota
+            pendingSegments.set(3L);
+            return lagSegments.size() == 1 ? quotaExceededThrottleTime : quotaAvailableThrottleTime;
+        });
+
+        task.copyLogSegmentsToRemote(mockLog);
+
+        assertEquals(List.of(1L, 3L), lagSegments);
+        assertEquals(List.of(10L, 30L), lagBytes);
     }
 
     @Test

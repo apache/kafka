@@ -1081,6 +1081,9 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
                                 return;
                             }
 
+                            // A cycle can take long to complete, so refresh the lag before each segment instead of only at the end
+                            recordLagStats(log);
+
                             copyQuotaManagerLock.lock();
                             try {
                                 long throttleTimeMs = rlmCopyQuotaManager.getThrottleTimeMs();
@@ -1093,6 +1096,8 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
                                     // for handling the exception gracefully by checking if the task is already cancelled.
                                     @SuppressWarnings("UnusedLocalVariable")
                                     boolean ignored = copyQuotaManagerLockCondition.await(quotaTimeout().toMillis(), TimeUnit.MILLISECONDS);
+                                    // The lag can grow while waiting for the quota
+                                    recordLagStats(log);
                                     throttleTimeMs = rlmCopyQuotaManager.getThrottleTimeMs();
                                 }
                                 rlmCopyQuotaManager.record(candidateLogSegment.logSegment.log().sizeInBytes());
