@@ -29,7 +29,32 @@ jobs:
   promote:
     if: github.repository == 'apache/kafka'
     runs-on: ubuntu-latest
+    environment: docker-release
     steps:
+    - name: Validate inputs
+      env:
+        PROMOTED_DOCKER_IMAGE: ${{ github.event.inputs.promoted_docker_image }}
+        RC_DOCKER_IMAGE: ${{ github.event.inputs.rc_docker_image }}
+      run: |
+        version='[0-9]+\.[0-9]+\.[0-9]+'
+        if [[ ! "$RC_DOCKER_IMAGE" =~ ^(apache/kafka(-native)?):($version)(-rc[0-9]+)?$ ]]; then
+          echo "Invalid rc_docker_image"
+          exit 1
+        fi
+        source_image="${BASH_REMATCH[1]}"
+        source_version="${BASH_REMATCH[3]}"
+        if [[ ! "$PROMOTED_DOCKER_IMAGE" =~ ^(apache/kafka(-native)?):($version|latest)$ ]]; then
+          echo "Invalid promoted_docker_image"
+          exit 1
+        fi
+        if [[ "${BASH_REMATCH[1]}" != "$source_image" ]]; then
+          echo "rc_docker_image and promoted_docker_image must name the same image"
+          exit 1
+        fi
+        if [[ "${BASH_REMATCH[3]}" != "latest" && "${BASH_REMATCH[3]}" != "$source_version" ]]; then
+          echo "promoted_docker_image must have the version of rc_docker_image"
+          exit 1
+        fi
     - name: Set up QEMU
       uses: docker/setup-qemu-action@1f40c72289eff860ee54a304f1438e3cff362e0a # v4.3.0
     - name: Set up Docker Buildx
@@ -44,4 +69,4 @@ jobs:
         PROMOTED_DOCKER_IMAGE: ${{ github.event.inputs.promoted_docker_image }}
         RC_DOCKER_IMAGE: ${{ github.event.inputs.rc_docker_image }}
       run: |
-        docker buildx imagetools create --tag $PROMOTED_DOCKER_IMAGE $RC_DOCKER_IMAGE
+        docker buildx imagetools create --tag "$PROMOTED_DOCKER_IMAGE" "$RC_DOCKER_IMAGE"
