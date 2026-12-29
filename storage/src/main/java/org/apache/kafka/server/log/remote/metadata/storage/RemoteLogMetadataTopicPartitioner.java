@@ -42,9 +42,11 @@ public class RemoteLogMetadataTopicPartitioner {
 
     private byte[] toBytes(TopicIdPartition topicIdPartition) {
         // We do not want to depend upon hash code generation of Uuid as that may change.
-        int hash = Objects.hash(topicIdPartition.topicId().getLeastSignificantBits(),
-                                topicIdPartition.topicId().getMostSignificantBits(),
-                                topicIdPartition.partition());
+        // Compute the same hash as Objects.hash(lsb, msb, partition) without boxing or allocating a varargs array.
+        int hash = 1;
+        hash = 31 * hash + Long.hashCode(topicIdPartition.topicId().getLeastSignificantBits());
+        hash = 31 * hash + Long.hashCode(topicIdPartition.topicId().getMostSignificantBits());
+        hash = 31 * hash + Integer.hashCode(topicIdPartition.partition());
 
         return toBytes(hash);
     }
