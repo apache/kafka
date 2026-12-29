@@ -331,9 +331,9 @@ public class StreamsGroupCommand {
             int maxMemberIdLen = 15, maxHostLen = 15, maxClientIdLen = 15;
             Collection<StreamsGroupMemberDescription> members = description.members();
             maybePrintEmptyGroupState(description.groupId(), description.groupState());
+            maybePrintRebalancingWarning(description.groupId(), description.groupState());
+            maybePrintNotReadyWarning(description.groupId(), description.groupState());
             if (isGroupStateValid(description.groupState(), description.members().size())) {
-                maybePrintRebalancingWarning(description.groupId(), description.groupState());
-                maybePrintNotReadyWarning(description.groupId(), description.groupState());
                 for (StreamsGroupMemberDescription member : members) {
                     maxMemberIdLen = Math.max(maxMemberIdLen, member.memberId().length());
                     maxHostLen = Math.max(maxHostLen, member.processId().length());
@@ -437,9 +437,9 @@ public class StreamsGroupCommand {
             List<Map.Entry<TopicPartition, OffsetsInfo>> sortedOffsets = new ArrayList<>(offsets.entrySet());
             sortedOffsets.sort(Comparator.comparing((Map.Entry<TopicPartition, OffsetsInfo> entry) -> entry.getKey().topic()).thenComparing(entry -> entry.getKey().partition()));
             maybePrintEmptyGroupState(description.groupId(), description.groupState());
+            maybePrintRebalancingWarning(description.groupId(), description.groupState());
+            maybePrintNotReadyWarning(description.groupId(), description.groupState());
             if (isGroupStateValid(description.groupState(), offsets.size())) {
-                maybePrintRebalancingWarning(description.groupId(), description.groupState());
-                maybePrintNotReadyWarning(description.groupId(), description.groupState());
                 final int groupLen = Math.max(15, description.groupId().length());
                 int maxTopicLen = 15;
                 for (TopicPartition topicPartition : offsets.keySet()) {
