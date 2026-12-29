@@ -13,15 +13,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from ducktape.mark import parametrize, matrix
+
+from ducktape.mark import matrix
 from ducktape.mark.resource import cluster
 from ducktape.utils.util import wait_until
 
-from kafkatest.services.kafka import quorum
 from kafkatest.services.console_consumer import ConsoleConsumer
-from kafkatest.services.kafka import KafkaService
-from kafkatest.services.kafka import config_property
-from kafkatest.services.kafka import consumer_group
+from kafkatest.services.kafka import KafkaService, config_property, consumer_group, quorum
 from kafkatest.services.verifiable_producer import VerifiableProducer
 from kafkatest.tests.produce_consume_validate import ProduceConsumeValidateTest
 from kafkatest.utils import is_int
@@ -69,8 +67,7 @@ class TestSnapshots(ProduceConsumeValidateTest):
 
         self.kafka.start()
 
-        topic_count = 10
-        self.topics_created += self.create_n_topics(topic_count)
+        self.create_n_topics(topic_count=10)
 
         if self.kafka.isolated_controller_quorum:
             self.controller_nodes = self.kafka.isolated_controller_quorum.nodes
@@ -86,18 +83,37 @@ class TestSnapshots(ProduceConsumeValidateTest):
         self.logger.debug("Verified Snapshots exist on controller nodes")
 
     def create_n_topics(self, topic_count):
-        for i in range(self.topics_created, topic_count):
+        for i in range(self.topics_created, self.topics_created + topic_count):
             topic = "%s%d" % (TestSnapshots.TOPIC_NAME_PREFIX, i)
             self.logger.debug("Creating topic %s" % topic)
             topic_cfg = {
                 "topic": topic,
                 "partitions": self.partitions,
                 "replication-factor": self.replication_factor,
+                "if-not-exists": True,
                 "configs": {"min.insync.replicas": 2}
             }
             self.kafka.create_topic(topic_cfg)
         self.logger.debug("Created %d more topics" % topic_count)
-        return topic_count
+        self.topics_created += topic_count
+
+    def wait_for_active_controller(self):
+        wait_until(self.kafka.describe_quorum,
+                   timeout_sec=100,
+                   backoff_sec=1,
+                   retry_on_exc=True,
+                   err_msg="Timed out waiting for an active controller")
+
+    def restart_with_clean_state(self, node, topic_count=0):
+        is_controller = node in self.controller_nodes
+        service = self.kafka.controller_quorum if is_controller else self.kafka
+        service.clean_node(node)
+        if is_controller:
+            # If we killed the leader, wait for a new one before restarting it.
+            self.wait_for_active_controller()
+        if topic_count:
+            self.create_n_topics(topic_count)
+        service.start_node(node)
 
     def wait_for_log_segment_delete(self, node):
         file_path = self.kafka.METADATA_FIRST_LOG
@@ -130,7 +146,12 @@ class TestSnapshots(ProduceConsumeValidateTest):
         if topic is None:
             # Create a new topic
             topic = "%s%d" % (TestSnapshots.TOPIC_NAME_PREFIX, self.topics_created)
-            self.topics_created += self.create_n_topics(topic_count=1)
+            self.create_n_topics(topic_count=1)
+
+        # Check for missing topics before the clients can auto-create them.
+        expected_topics = {f"{self.TOPIC_NAME_PREFIX}{i}" for i in range(self.topics_created)}
+        wait_until(lambda: expected_topics.issubset(self.kafka.list_topics()),
+                   timeout_sec=60, backoff_sec=1, err_msg="Missing topics after snapshot recovery")
 
         # Produce to the newly created topic to ensure broker has caught up
         self.producer = VerifiableProducer(self.test_context, self.num_producers, self.kafka,
@@ -181,24 +202,19 @@ class TestSnapshots(ProduceConsumeValidateTest):
         # Scenario -- Re-init broker after cleaning up all persistent state
         node = random.choice(self.kafka.nodes)
         self.logger.debug("Scenario: kill-clean-start on broker node %s", self.kafka.who_am_i(node))
-        self.kafka.clean_node(node)
-        self.kafka.start_node(node)
+        self.restart_with_clean_state(node)
 
         # Scenario -- Re-init broker after cleaning up all persistent state
         # Create some metadata changes for the broker to consume as well.
         node = random.choice(self.kafka.nodes)
         self.logger.debug("Scenario: kill-clean-create_topics-start on broker node %s", self.kafka.who_am_i(node))
-        self.kafka.clean_node(node)
-        # Now modify the cluster to create more metadata changes
-        self.topics_created += self.create_n_topics(topic_count=10)
-        self.kafka.start_node(node)
+        self.restart_with_clean_state(node, topic_count=10)
 
         # Scenario -- Re-init broker after cleaning up all persistent state
         # And ensure that the broker has replicated the metadata log
         node = random.choice(self.kafka.nodes)
         self.logger.debug("Scenario: kill-clean-start-verify-produce on broker node %s", self.kafka.who_am_i(node))
-        self.kafka.clean_node(node)
-        self.kafka.start_node(node)
+        self.restart_with_clean_state(node)
         # Create a topic where the affected broker must be the leader
         broker_topic = "%s%d" % (TestSnapshots.TOPIC_NAME_PREFIX, self.topics_created)
         self.topics_created += 1
@@ -250,20 +266,16 @@ class TestSnapshots(ProduceConsumeValidateTest):
         self.logger.debug("Scenario: kill-clean-start controller node")
         for node in self.controller_nodes:
             self.logger.debug("Restarting node: %s", self.kafka.controller_quorum.who_am_i(node))
-            self.kafka.controller_quorum.clean_node(node)
-            self.kafka.controller_quorum.start_node(node)
+            self.restart_with_clean_state(node)
 
         # Scenario -- Re-init controllers with a clean kafka dir and
         # make metadata changes while they are down.
         # This will force the entire quorum to load from snapshots
         # and verify the quorum's ability to catch up to the latest metadata
-        self.logger.debug("Scenario: kill-clean-create_topics-start on controller node %s")
+        self.logger.debug("Scenario: kill-clean-create_topics-start on controller node")
         for node in self.controller_nodes:
             self.logger.debug("Restarting node: %s", self.kafka.controller_quorum.who_am_i(node))
-            self.kafka.controller_quorum.clean_node(node)
-            # Now modify the cluster to create more metadata changes
-            self.topics_created += self.create_n_topics(topic_count=5)
-            self.kafka.controller_quorum.start_node(node)
+            self.restart_with_clean_state(node, topic_count=5)
 
         # Produce to a newly created topic and make sure it works.
         self.validate_success(group_protocol=group_protocol)
