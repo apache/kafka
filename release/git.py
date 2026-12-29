@@ -21,7 +21,7 @@ Auxiliary function to interact with git.
 
 import os
 
-from runtime import repo_dir, execute, cmd
+from runtime import cmd, execute, repo_dir
 
 push_remote_name = os.environ.get("PUSH_REMOTE_NAME", "apache-github")
 

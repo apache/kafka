@@ -20,7 +20,20 @@ Create a virtualenv for python, activate it and install dependencies:
 ```
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install .
+```
+
+To also install development tools (such as `ruff` for linting):
+
+```
+pip install --group dev .
+ruff check
+```
+
+Or using [`uv`](https://docs.astral.sh/uv/):
+
+```
+uv run ruff check
 ```
 
 # Usage

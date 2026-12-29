@@ -45,7 +45,6 @@ import subprocess
 import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from typing import Optional
 
 from runtime import repo_dir
 
@@ -99,9 +98,9 @@ BARE_CONTACT = re.compile(r"^(?:(?P<name>.*\S)\s+)?(?:@(?P<login>[^@\s]+?)|(?P<e
 class Credit:
     commit: str
     role: str                     # "author", "reviewer" or "ai"
-    name: Optional[str] = None
-    email: Optional[str] = None
-    login: Optional[str] = None   # GitHub login
+    name: str | None = None
+    email: str | None = None
+    login: str | None = None      # GitHub login
     renamed: bool = False         # whether the name comes from the mailmap
 
     def github_login(self):
@@ -163,7 +162,7 @@ def read_credits(rev, cwd=repo_dir, report=None):
         commit, name, email, message = record.strip("\n").split("\x1f", 3)
         credits.append(Credit(commit, "author", name, email))
 
-        def unparsed(text):
+        def unparsed(text, commit=commit):
             if report:
                 report(commit, text)
 
@@ -311,7 +310,7 @@ def apply_mailmap(credits, mailmap, cwd=repo_dir):
     if len(lines) != len(idents):
         raise RuntimeError(f"git check-mailmap returned {len(lines)} contacts instead of {len(idents)}")
     mapped = {}
-    for ident, line in zip(idents, lines):
+    for ident, line in zip(idents, lines, strict=True):
         name, _, email = line.rpartition("<")
         mapped[ident] = (name.strip() or None, email.rstrip(">"))
     for credit in credits:
@@ -351,7 +350,7 @@ def group_people(credits):
 
     # Each group keeps the order of the credits, from the newest commit.
     people = defaultdict(list)
-    for credit, key in zip(credits, first_keys):
+    for credit, key in zip(credits, first_keys, strict=True):
         if key:
             people[root(key)].append(credit)
     return list(people.values())

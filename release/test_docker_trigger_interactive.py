@@ -39,10 +39,10 @@ import sys
 # Ensure release/ is on the path
 sys.path.insert(0, os.path.dirname(__file__))
 
-from runtime import confirm, confirm_or_fail, prompt
 import gh_actions
 import preferences
 import templates
+from runtime import confirm, confirm_or_fail, prompt
 
 
 def _load_trigger_docker_workflows():

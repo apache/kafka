@@ -27,9 +27,10 @@ marked with the target release. This script should be run after either
 resolving all issues or moving outstanding issues to a later release.
 """
 
-from jira import JIRA
-import itertools, sys
+import itertools
+import sys
 
+from jira import JIRA
 
 JIRA_BASE_URL = 'https://issues.apache.org/jira'
 MAX_RESULTS = 100 # This is constrained for cloud instances so we need to fix this value
@@ -116,10 +117,10 @@ def render(version, issues):
     <a href="{base_url}{docs_path}">{base_url}{docs_path}</a>.
 </p>
 """]
-    for itype, issues in by_group:
+    for itype, group_issues in by_group:
         parts.append(f"<h2>{itype}</h2>")
         parts.append("</ul>")
-        for issue in issues:
+        for issue in group_issues:
             link = issue_link(issue)
             key = issue.key
             summary = issue.fields.summary
@@ -132,8 +133,8 @@ def issue_str(issue):
     """
     Provides a human readable string representation for the given issue.
     """
-    key = "%15s" % issue.key
-    resolution = "%15s" % issue.fields.resolution
+    key = f"{issue.key!s:>15}"
+    resolution = f"{issue.fields.resolution!s:>15}"
     link = issue_link(issue)
     return f"{key} {resolution} {link}"
 
