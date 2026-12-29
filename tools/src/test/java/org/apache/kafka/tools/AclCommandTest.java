@@ -291,7 +291,7 @@ public class AclCommandTest {
         callMain(initialAddArgs);
         String out = callMain(initialAddArgs).getKey();
 
-        assertTrue(out.contains("Acl " + binding + " already exists."));
+        assertTrue(out.contains("ACL " + binding + " already exists."));
         assertFalse(out.contains("Adding ACLs for resource"));
     }
 

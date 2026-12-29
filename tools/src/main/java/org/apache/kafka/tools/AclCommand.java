@@ -114,7 +114,7 @@ public class AclCommand {
             for (AccessControlEntry acl : acls) {
                 AclBinding binding = new AclBinding(resource, acl);
                 if (existingBindingsSet.contains(binding)) {
-                    System.out.println("Acl " + binding + " already exists.");
+                    System.out.println("ACL " + binding + " already exists.");
                 } else {
                     aclBindings.add(binding);
                 }
@@ -212,14 +212,14 @@ public class AclCommand {
     private static Map<ResourcePattern, Set<AccessControlEntry>> getResourceToAcls(AclCommandOptions opts) {
         PatternType patternType = opts.options.valueOf(opts.resourcePatternType);
         if (!patternType.isSpecific()) {
-            CommandLineUtils.printUsageAndExit(opts.parser, "A '--resource-pattern-type' value of '" + patternType + "' is not valid when adding acls.");
+            CommandLineUtils.printUsageAndExit(opts.parser, "A '--resource-pattern-type' value of '" + patternType + "' is not valid when adding ACLs.");
         }
         Map<ResourcePattern, Set<AccessControlEntry>> resourceToAcl = getResourceFilterToAcls(opts).entrySet().stream()
                 .collect(Collectors.toMap(entry -> new ResourcePattern(entry.getKey().resourceType(), entry.getKey().name(), entry.getKey().patternType()),
                                           Map.Entry::getValue));
 
         if (resourceToAcl.values().stream().anyMatch(Set::isEmpty)) {
-            CommandLineUtils.printUsageAndExit(opts.parser, "You must specify one of: --allow-principal, --deny-principal when trying to add ACLs.");
+            CommandLineUtils.printUsageAndExit(opts.parser, "You must specify one of --allow-principal or --deny-principal when adding ACLs.");
         }
         return resourceToAcl;
     }
@@ -401,7 +401,7 @@ public class AclCommand {
                 }
             }
             if (!unsupportedOps.isEmpty()) {
-                String msg = String.format("ResourceType %s only supports operations %s", resource.resourceType(), validOps);
+                String msg = String.format("Resource type %s only supports operations %s", resource.resourceType(), validOps);
                 CommandLineUtils.printUsageAndExit(opts.parser, msg);
             }
         }
@@ -435,13 +435,13 @@ public class AclCommand {
 
         public AclCommandOptions(String[] args) {
             super(args);
-            bootstrapServerOpt = parser.accepts("bootstrap-server", "A list of host/port pairs to connect to the Kafka cluster." +
-                            " This list should be in the form host1:port1,host2:port2,...")
+            bootstrapServerOpt = parser.accepts("bootstrap-server", "A list of host/port pairs to connect to the Kafka cluster. " +
+                            "This list should be in the form host1:port1,host2:port2,...")
                     .withRequiredArg()
                     .describedAs("server to connect to")
                     .ofType(String.class);
-            bootstrapControllerOpt = parser.accepts("bootstrap-controller", "A list of host/port pairs to connect to the KRaft quorum." +
-                            " This list should be in the form host1:port1,host2:port2,...")
+            bootstrapControllerOpt = parser.accepts("bootstrap-controller", "A list of host/port pairs to connect to the KRaft quorum. " +
+                            "This list should be in the form host1:port1,host2:port2,...")
                     .withRequiredArg()
                     .describedAs("controller to connect to")
                     .ofType(String.class);
@@ -466,8 +466,8 @@ public class AclCommand {
                     .describedAs("transactional-id")
                     .ofType(String.class);
             idempotentOpt = parser.accepts("idempotent", "Enable idempotence for the producer. This should be " +
-                    "used in combination with the --producer option. Note that idempotence is enabled automatically if " +
-                    "the producer is authorized to a particular transactional id.");
+                            "used in combination with the --producer option. Note that idempotence is enabled automatically if " +
+                            "the producer is authorized to a particular transactional id.");
             delegationTokenOpt = parser.accepts("delegation-token", "The delegation token to which ACLs should be added or removed. " +
                             "A value of '*' indicates the ACL should apply to all tokens.")
                     .withRequiredArg()
@@ -491,14 +491,14 @@ public class AclCommand {
                     .withRequiredArg()
                     .ofType(String.class)
                     .defaultsTo(SecurityUtils.operationName(AclOperation.ALL));
-            allowPrincipalsOpt = parser.accepts("allow-principal", "The principal to be allowed access." +
-                            " The principal is in principalType:name format." +
-                            " Note that principalType must be supported by the Authorizer being used." +
-                            " For example, User:'*' is the wild card indicating all users.")
+            allowPrincipalsOpt = parser.accepts("allow-principal", "The principal to be allowed access. " +
+                            "The principal is in principalType:name format. " +
+                            "Note that principalType must be supported by the Authorizer being used. " +
+                            "For example, User:'*' is the wild card indicating all users.")
                     .withRequiredArg()
                     .describedAs("allow-principal")
                     .ofType(String.class);
-            denyPrincipalsOpt = parser.accepts("deny-principal", "The principal to be denied access." +
+            denyPrincipalsOpt = parser.accepts("deny-principal", "The principal to be denied access. " +
                             "The principal is in principalType:name format. " +
                             "By default, any principal not added through --allow-principal is denied access. " +
                             "You only need to use this option as negation to the already allowed set. " +
@@ -509,8 +509,8 @@ public class AclCommand {
                     .withRequiredArg()
                     .describedAs("deny-principal")
                     .ofType(String.class);
-            listPrincipalsOpt = parser.accepts("principal", "List ACLs for the specified principal. principal is in principalType:name format." +
-                            " Note that principalType must be supported by the Authorizer being used. Multiple --principal options can be passed.")
+            listPrincipalsOpt = parser.accepts("principal", "List ACLs for the specified principal. principal is in principalType:name format. " +
+                            "Note that principalType must be supported by the Authorizer being used. Multiple --principal options can be passed.")
                     .withOptionalArg()
                     .describedAs("principal")
                     .ofType(String.class);
@@ -525,9 +525,9 @@ public class AclCommand {
                     .describedAs("deny-host")
                     .ofType(String.class);
             producerOpt = parser.accepts("producer", "A convenience option to add/remove ACLs for the producer role. " +
-                    "This will generate ACLs that allow WRITE,DESCRIBE and CREATE on topic.");
+                            "This will generate ACLs that allow WRITE,DESCRIBE and CREATE on topic.");
             consumerOpt = parser.accepts("consumer", "A convenience option to add/remove ACLs for the consumer role. " +
-                    "This will generate ACLs that allow READ,DESCRIBE on topic and READ on group.");
+                            "This will generate ACLs that allow READ,DESCRIBE on topic and READ on group.");
             forceOpt = parser.accepts("force", "Force removal of ACLs without confirmation.");
             userPrincipalOpt = parser.accepts("user-principal", "Specifies a user principal as a resource in relation with the operation. For instance, " +
                             "you can allow CreateTokens or DescribeTokens permission for a user principal.")
