@@ -33,4 +33,59 @@
     <artifactId>streams-quickstart-java</artifactId>
     <packaging>maven-archetype</packaging>
 
+    <profiles>
+        <!-- Use the Git commit time for checkout builds and SOURCE_DATE_EPOCH for source archives. -->
+        <profile>
+            <id>git-output-timestamp</id>
+            <activation>
+                <file>
+                    <exists>../../../.git</exists>
+                </file>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-antrun-plugin</artifactId>
+                        <version>3.2.0</version>
+                        <executions>
+                            <execution>
+                                <phase>initialize</phase>
+                                <goals>
+                                    <goal>run</goal>
+                                </goals>
+                                <configuration>
+                                    <exportAntProperties>true</exportAntProperties>
+                                    <target>
+                                        <exec executable="git" dir="${project.basedir}" failonerror="true"
+                                              outputproperty="project.build.outputTimestamp">
+                                            <arg value="show"/>
+                                            <arg value="-s"/>
+                                            <arg value="--format=%ct"/>
+                                            <arg value="HEAD"/>
+                                        </exec>
+                                    </target>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <profile>
+            <id>source-output-timestamp</id>
+            <activation>
+                <file>
+                    <missing>../../../.git</missing>
+                </file>
+                <property>
+                    <name>!env.SOURCE_DATE_EPOCH</name>
+                </property>
+            </activation>
+            <properties>
+                <!-- Keep a reproducible ZIP-valid default when neither Git nor SOURCE_DATE_EPOCH is available. -->
+                <project.build.outputTimestamp>1980-02-01T00:00:00Z</project.build.outputTimestamp>
+            </properties>
+        </profile>
+    </profiles>
 </project>

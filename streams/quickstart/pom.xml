@@ -34,8 +34,6 @@
 
     <properties>
         <maven-archetype.version>3.4.1</maven-archetype.version>
-        <!-- Match the fixed timestamp used by Gradle for reproducible ZIP/JAR archives. -->
-        <project.build.outputTimestamp>1980-02-01T00:00:00Z</project.build.outputTimestamp>
     </properties>
 
     <modules>
