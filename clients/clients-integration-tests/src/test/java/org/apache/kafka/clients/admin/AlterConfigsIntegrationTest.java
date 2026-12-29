@@ -188,11 +188,7 @@ public class AlterConfigsIntegrationTest {
         assertEquals(List.of("compact", "delete"), brokerConfig().getList(ServerLogConfigs.LOG_CLEANUP_POLICY_CONFIG));
     }
 
-    @ClusterTest(
-        types = {Type.KRAFT},
-        brokers = 3,
-        controllers = 3
-    )
+    @ClusterTest(types = {Type.KRAFT}, brokers = 3)
     public void testIncrementalAlterConfigs() throws Exception {
         try (Admin admin = clusterInstance.admin()) {
             Map<ConfigResource, Collection<AlterConfigOp>> brokerConfigs = Map.of(
@@ -247,11 +243,7 @@ public class AlterConfigsIntegrationTest {
         }
     }
 
-    @ClusterTest(
-        types = {Type.KRAFT},
-        brokers = 3,
-        controllers = 3
-    )
+    @ClusterTest(types = {Type.KRAFT}, brokers = 3)
     public void testSetLog4jConfigurations() throws Exception {
         try (Admin admin = clusterInstance.admin()) {
             ConfigResource broker1 = new ConfigResource(ConfigResource.Type.BROKER_LOGGER, "1");

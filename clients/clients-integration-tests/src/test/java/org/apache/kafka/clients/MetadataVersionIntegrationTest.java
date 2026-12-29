@@ -74,12 +74,7 @@ public class MetadataVersionIntegrationTest {
         }
     }
 
-    @ClusterTest(
-        types = Type.KRAFT,
-        brokers = 3,
-        controllers = 3,
-        metadataVersion = MetadataVersion.IBP_3_3_IV3
-    )
+    @ClusterTest(types = Type.KRAFT, metadataVersion = MetadataVersion.IBP_3_3_IV3)
     public void testUpdateMetadataVersion(ClusterInstance clusterInstance) throws Exception {
         try (var admin = clusterInstance.admin()) {
             admin.updateFeatures(
