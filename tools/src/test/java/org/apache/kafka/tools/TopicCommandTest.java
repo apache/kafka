@@ -330,6 +330,19 @@ public class TopicCommandTest {
     }
 
     @Test
+    public void testCreateTopicRejectsConfigWithoutEquals() {
+        Admin adminClient = mock(Admin.class);
+        TopicCommand.TopicService topicService = new TopicCommand.TopicService(adminClient);
+        TopicCommand.TopicCommandOptions opts = new TopicCommand.TopicCommandOptions(new String[] {
+            "--bootstrap-server", bootstrapServer, "--create", "--topic", topicName,
+            "--config", "cleanup.policy"
+        });
+
+        assertThrows(IllegalArgumentException.class, () -> topicService.createTopic(opts));
+        verifyNoInteractions(adminClient);
+    }
+
+    @Test
     public void testCreateTopicRejectsTrailingEqualsInNumericConfig() {
         Admin adminClient = mock(Admin.class);
         TopicCommand.TopicService topicService = new TopicCommand.TopicService(adminClient);
