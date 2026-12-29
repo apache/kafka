@@ -583,10 +583,14 @@ class KafkaApis(val requestChannel: RequestChannel,
     val fetchData = fetchRequest.fetchData(topicNames)
     val forgottenTopics = fetchRequest.forgottenTopics(topicNames)
 
+    // The follower must have ClusterAction on ClusterResource in order to fetch partition data or be treated as a follower.
+    val isAuthorizedFollower = fetchRequest.isFromFollower &&
+      authHelper.authorize(request.context, CLUSTER_ACTION, CLUSTER, CLUSTER_NAME)
+
     val fetchContext = fetchManager.newContext(
       fetchRequest.version,
       fetchRequest.metadata,
-      fetchRequest.isFromFollower,
+      isAuthorizedFollower,
       fetchData,
       forgottenTopics,
       topicNames)
@@ -594,8 +598,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     val erroneous = mutable.ArrayBuffer[(TopicIdPartition, FetchResponseData.PartitionData)]()
     val interesting = mutable.ArrayBuffer[(TopicIdPartition, FetchRequest.PartitionData)]()
     if (fetchRequest.isFromFollower) {
-      // The follower must have ClusterAction on ClusterResource in order to fetch partition data.
-      if (authHelper.authorize(request.context, CLUSTER_ACTION, CLUSTER, CLUSTER_NAME)) {
+      if (isAuthorizedFollower) {
         fetchContext.foreachPartition { (topicIdPartition, data) =>
           if (topicIdPartition.topic == null)
             erroneous += topicIdPartition -> FetchResponse.partitionResponse(topicIdPartition, Errors.UNKNOWN_TOPIC_ID)
@@ -686,13 +689,14 @@ class KafkaApis(val requestChannel: RequestChannel,
             // If the topic name was not known, we will have no bytes out.
             if (topicResponse.topic != null) {
               val tp = new TopicIdPartition(topicResponse.topicId, new TopicPartition(topicResponse.topic, data.partitionIndex))
-              brokerTopicStats.updateBytesOut(tp.topic, fetchRequest.isFromFollower, reassigningPartitions.contains(tp), FetchResponse.recordsSize(data))
+              brokerTopicStats.updateBytesOut(tp.topic, isAuthorizedFollower, reassigningPartitions.contains(tp), FetchResponse.recordsSize(data))
             }
           }
         }
       }
 
-      if (fetchRequest.isFromFollower) {
+      // Only authorized followers are exempt from client request and fetch quotas (KIP-124).
+      if (isAuthorizedFollower) {
         // We've already evaluated against the quota and are good to go. Just need to record it now.
         val fetchResponse = fetchContext.updateAndGenerateResponseData(partitions, Seq.empty.asJava)
         val responseSize = KafkaApis.sizeOfThrottledPartitions(versionId, fetchResponse, quotas.leader)
