@@ -370,7 +370,7 @@ public class LogManagerTest {
     /**
      * An IOException while opening a new log, after its partition directory was created, must take the log dir
      * offline and surface as a KafkaStorageException, like a failure to create the directory itself does.
-     * Otherwise the partition is left without a log and the controller never moves its leadership (KAFKA-13468).
+     * Otherwise the log dir stays online and the partition is left without a log (KAFKA-13468).
      */
     @Test
     public void testCreateLogFailureAfterDirectoryCreationTakesLogDirOffline() throws Exception {

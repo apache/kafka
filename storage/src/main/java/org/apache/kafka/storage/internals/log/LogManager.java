@@ -1357,8 +1357,8 @@ public class LogManager {
                     remoteStorageSystemEnable,
                     LogOffsetsListener.NO_OP_OFFSETS_LISTENER);
         } catch (IOException e) {
-            // Treat it like a failure to create the partition directory: take the log dir offline so that
-            // leadership moves to another replica, instead of leaving the partition without a usable log.
+            // Treat it like a failure to create the partition directory: take the log dir offline and throw
+            // KafkaStorageException, because the callers only handle that as a storage failure.
             String logDirPath = logDir.getParentFile().getAbsolutePath();
             String msg = "Error while creating log for " + topicPartition + " in dir " + logDirPath;
             logDirFailureChannel.maybeAddOfflineLogDir(logDirPath, msg, e);
