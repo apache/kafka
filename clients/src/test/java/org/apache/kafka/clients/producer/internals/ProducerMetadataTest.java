@@ -227,7 +227,8 @@ public class ProducerMetadataTest {
         metadata.fatalError(new AuthenticationException("Fatal exception from test"));
         metadata.updateWithCurrentRequestVersion(responseWithCurrentTopics(), false, Time.SYSTEM.milliseconds());
 
-        // A later wait, e.g. for a new or idle topic, must not throw the earlier authentication error
+        // A later send to a new or idle topic must not throw the earlier authentication error
+        metadata.recheckOrRequestUpdate("new-topic", null, Time.SYSTEM.milliseconds());
         metadata.awaitUpdate(0, Time.SYSTEM.timer(1000));
     }
 
