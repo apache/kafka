@@ -100,7 +100,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -118,6 +117,7 @@ import static org.apache.kafka.common.utils.Utils.mkMap;
 import static org.apache.kafka.common.utils.Utils.mkProperties;
 import static org.apache.kafka.streams.StreamsConfig.AT_LEAST_ONCE;
 import static org.apache.kafka.streams.StreamsConfig.EXACTLY_ONCE_V2;
+import static org.apache.kafka.streams.processor.internals.ClientUtils.consumerRecordSizeInBytes;
 import static org.apache.kafka.streams.processor.internals.Task.State.CREATED;
 import static org.apache.kafka.streams.processor.internals.Task.State.RESTORING;
 import static org.apache.kafka.streams.processor.internals.Task.State.RUNNING;
@@ -299,6 +299,7 @@ public class StreamTaskTest {
         return createConfig(eosConfig, enforcedProcessingValue, deserializationExceptionHandler, processingExceptionHandler, timestampExtractor, false);
     }
 
+    @SuppressWarnings("deprecation")
     private static StreamsConfig createConfig(
         final String eosConfig,
         final String enforcedProcessingValue,
@@ -1259,6 +1260,50 @@ public class StreamTaskTest {
         )));
     }
 
+    /**
+     * KAFKA-14040: {@code StreamTask} hands the enforced-processing and input-buffer-bytes sensors to
+     * {@code PartitionGroup} as adjacent {@code Sensor} arguments. They were once passed in swapped order, which left
+     * {@code input-buffer-bytes-total} at 0 while every existence-only metric check still passed. Asserting the values
+     * through a real task catches that wiring mistake.
+     */
+    @Test
+    public void shouldRecordInputBufferBytesTotalMetric() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig());
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        final ConsumerRecord<byte[], byte[]> record1 = getConsumerRecordWithOffsetAsTimestamp(partition1, 10, 101);
+        final ConsumerRecord<byte[], byte[]> record2 = getConsumerRecordWithOffsetAsTimestamp(partition2, 20, 201);
+        final long record1Bytes = consumerRecordSizeInBytes(record1);
+        final long record2Bytes = consumerRecordSizeInBytes(record2);
+
+        assertInputBufferBytesTotal(0L);
+
+        task.addRecords(partition1, singletonList(record1));
+        assertInputBufferBytesTotal(record1Bytes);
+        task.addRecords(partition2, singletonList(record2));
+        assertInputBufferBytesTotal(record1Bytes + record2Bytes);
+
+        // both partitions have buffered data, so this is not an enforced processing
+        assertTrue(task.process(0L));
+        assertInputBufferBytesTotal(record2Bytes);
+        assertEquals(0.0, getMetric("enforced-processing", "%s-total", task.id().toString()).metricValue());
+
+        task.addRecords(partition1, singletonList(getConsumerRecordWithOffsetAsTimestamp(partition1, 30, 102)));
+        task.suspend();
+        // suspending drops all buffered records
+        assertInputBufferBytesTotal(0L);
+    }
+
+    private void assertInputBufferBytesTotal(final long expectedBytes) {
+        assertEquals(
+            (double) expectedBytes,
+            getMetric("input-buffer-bytes", "%s-total", task.id().toString()).metricValue()
+        );
+    }
+
     private void testMetricsForBuiltInMetricsVersionLatest() {
         assertNull(getMetric("commit", "%s-latency-avg", "all"));
         assertNull(getMetric("commit", "%s-latency-max", "all"));
@@ -1377,6 +1422,44 @@ public class StreamTaskTest {
     }
 
     @Test
+    public void shouldNotResumePartitionsExcludedByTheBytesGuard() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig("100"));
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        // five records exceed the legacy cap of three, so both partitions are paused
+        task.addRecords(partition1, asList(
+            getConsumerRecordWithOffsetAsTimestamp(partition1, 10),
+            getConsumerRecordWithOffsetAsTimestamp(partition1, 20),
+            getConsumerRecordWithOffsetAsTimestamp(partition1, 30),
+            getConsumerRecordWithOffsetAsTimestamp(partition1, 40),
+            getConsumerRecordWithOffsetAsTimestamp(partition1, 50)
+        ));
+        task.addRecords(partition2, asList(
+            getConsumerRecordWithOffsetAsTimestamp(partition2, 15),
+            getConsumerRecordWithOffsetAsTimestamp(partition2, 25),
+            getConsumerRecordWithOffsetAsTimestamp(partition2, 35),
+            getConsumerRecordWithOffsetAsTimestamp(partition2, 45),
+            getConsumerRecordWithOffsetAsTimestamp(partition2, 55)
+        ));
+        assertEquals(Set.of(partition1, partition2), consumer.paused());
+
+        // two records from each partition bring both queues back to the cap, so both qualify for resume
+        for (int i = 0; i < 4; i++) {
+            assertTrue(task.process(0L));
+        }
+        assertEquals(2, source1.numReceived);
+        assertEquals(2, source2.numReceived);
+
+        // partition1 is also paused by the StreamThread bytes guard, which owns its resume
+        task.resumePollingForPartitionsWithAvailableSpace(Set.of(partition1));
+
+        assertEquals(Set.of(partition1), consumer.paused());
+    }
+
+    @Test
     public void shouldResumePartitionWhenSkippingOverRecordsWithInvalidTs() {
         when(stateManager.taskId()).thenReturn(taskId);
         when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
@@ -1437,6 +1520,43 @@ public class StreamTaskTest {
 
         assertTrue(task.process(0L)); // drain head record (ie, last corrupted record)
         assertFalse(task.process(0L));
+        assertFalse(task.hasRecordsQueued());
+    }
+
+    @Test
+    public void shouldNotPauseOrResumeAtStreamTaskLevelWhenBytesPathIsActive() {
+        // with the legacy config absent, maxBufferedSize == -1 and both per-task arms must stay off.
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        final StreamsConfig configWithoutLegacy = new StreamsConfig(mkProperties(mkMap(
+            mkEntry(StreamsConfig.APPLICATION_ID_CONFIG, APPLICATION_ID),
+            mkEntry(StreamsConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:2171"),
+            mkEntry(StreamsConfig.STATE_DIR_CONFIG, BASE_DIR.getAbsolutePath()),
+            mkEntry(StreamsConfig.METRICS_RECORDING_LEVEL_CONFIG, DEBUG.name),
+            mkEntry(StreamsConfig.MAX_TASK_IDLE_MS_CONFIG, "-1"),
+            mkEntry(StreamsConfig.DEFAULT_TIMESTAMP_EXTRACTOR_CLASS_CONFIG, MockTimestampExtractor.class.getName())
+        )));
+        task = createStatelessTask(configWithoutLegacy);
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        // adding plenty of records — per-task pause must not fire under the bytes path.
+        task.addRecords(partition1, asList(
+            getConsumerRecordWithOffsetAsTimestamp(partition1, 10),
+            getConsumerRecordWithOffsetAsTimestamp(partition1, 20),
+            getConsumerRecordWithOffsetAsTimestamp(partition1, 30),
+            getConsumerRecordWithOffsetAsTimestamp(partition1, 40),
+            getConsumerRecordWithOffsetAsTimestamp(partition1, 50)
+        ));
+        assertEquals(0, consumer.paused().size());
+
+        // Draining empties the queue. In bytes-mode the per-task resume must NOT fire — otherwise it
+        // would undo a StreamThread bytes-guard pause and cause pause/resume churn (KIP-770).
+        while (task.process(0L)) { /* drain */ }
+        // pre-pause a partition to prove resumePollingForPartitionsWithAvailableSpace leaves it alone
+        consumer.pause(Set.of(partition1));
+        task.resumePollingForPartitionsWithAvailableSpace();
+        assertTrue(consumer.paused().contains(partition1));
         assertFalse(task.hasRecordsQueued());
     }
 
@@ -2042,6 +2162,102 @@ public class StreamTaskTest {
     }
 
     @Test
+    public void shouldNotDuplicateSystemTimePunctuationAfterRevive() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig("100"));
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        // closeDirtyAndRevive: suspend, close dirty, revive, then restore again
+        task.suspend();
+        task.closeDirty();
+        task.revive();
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        final long now = time.milliseconds();
+        time.sleep(10);
+        assertTrue(task.maybePunctuateSystemTime());
+
+        // the punctuator scheduled by Processor#init() must fire once per interval, not once per (re)init
+        processorSystemTime.mockProcessor.checkAndClearPunctuateResult(PunctuationType.WALL_CLOCK_TIME, now + 10);
+    }
+
+    @Test
+    public void shouldNotDuplicateStreamTimePunctuationAfterRevive() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig());
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        // closeDirtyAndRevive: suspend, close dirty, revive, then restore again
+        task.suspend();
+        task.closeDirty();
+        task.revive();
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        task.resumePollingForPartitionsWithAvailableSpace();
+        task.addRecords(partition1, singletonList(getConsumerRecordWithOffsetAsTimestamp(partition1, 20)));
+        task.addRecords(partition2, singletonList(getConsumerRecordWithOffsetAsTimestamp(partition2, 25)));
+        task.updateLags();
+
+        assertTrue(task.process(0L));
+        assertTrue(task.maybePunctuateStreamTime());
+
+        // the punctuator scheduled by Processor#init() must fire once per interval, not once per (re)init
+        processorStreamTime.mockProcessor.checkAndClearPunctuateResult(PunctuationType.STREAM_TIME, 20);
+    }
+
+    @Test
+    public void shouldNotDuplicateSystemTimePunctuationAfterResume() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig("100"));
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        // revoked then reassigned: suspend, resume, then restore again
+        task.suspend();
+        task.resume();
+        task.completeRestoration(noOpResetter -> { });
+
+        final long now = time.milliseconds();
+        time.sleep(10);
+        assertTrue(task.maybePunctuateSystemTime());
+
+        // the punctuator scheduled by Processor#init() must fire once per interval, not once per (re)init
+        processorSystemTime.mockProcessor.checkAndClearPunctuateResult(PunctuationType.WALL_CLOCK_TIME, now + 10);
+    }
+
+    @Test
+    public void shouldNotDuplicateStreamTimePunctuationAfterResume() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig());
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        // revoked then reassigned: suspend, resume, then restore again
+        task.suspend();
+        task.resume();
+        task.completeRestoration(noOpResetter -> { });
+
+        task.resumePollingForPartitionsWithAvailableSpace();
+        task.addRecords(partition1, singletonList(getConsumerRecordWithOffsetAsTimestamp(partition1, 20)));
+        task.addRecords(partition2, singletonList(getConsumerRecordWithOffsetAsTimestamp(partition2, 25)));
+        task.updateLags();
+
+        assertTrue(task.process(0L));
+        assertTrue(task.maybePunctuateStreamTime());
+
+        // the punctuator scheduled by Processor#init() must fire once per interval, not once per (re)init
+        processorStreamTime.mockProcessor.checkAndClearPunctuateResult(PunctuationType.STREAM_TIME, 20);
+    }
+
+    @Test
     public void shouldNotPunctuateSystemTimeWhenIntervalNotElapsed() {
         when(stateManager.taskId()).thenReturn(taskId);
         when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
@@ -2404,7 +2620,7 @@ public class StreamTaskTest {
             Set.of(partition1, repartition),
             topology,
             consumer,
-            new TopologyConfig(null, config, new Properties()).getTaskConfig(),
+            new TopologyConfig(config).getTaskConfig(),
             streamsMetrics,
             stateDirectory,
             cache,
@@ -3048,7 +3264,7 @@ public class StreamTaskTest {
                 partitions,
                 topology,
                 consumer,
-                new TopologyConfig(null, createConfig("100"), new Properties()).getTaskConfig(),
+                new TopologyConfig(createConfig("100")).getTaskConfig(),
                 metrics,
                 stateDirectory,
                 cache,
@@ -3552,7 +3768,7 @@ public class StreamTaskTest {
             Set.of(partition1),
             topology,
             consumer,
-            new TopologyConfig(null,  config, new Properties()).getTaskConfig(),
+            new TopologyConfig(config).getTaskConfig(),
             streamsMetrics,
             stateDirectory,
             cache,
@@ -3594,7 +3810,7 @@ public class StreamTaskTest {
             partitions,
             topology,
             consumer,
-            new TopologyConfig(null,  config, new Properties()).getTaskConfig(),
+            new TopologyConfig(config).getTaskConfig(),
             streamsMetrics,
             stateDirectory,
             cache,
@@ -3628,7 +3844,7 @@ public class StreamTaskTest {
             partitions,
             topology,
             consumer,
-            new TopologyConfig(null,  config, new Properties()).getTaskConfig(),
+            new TopologyConfig(config).getTaskConfig(),
             streamsMetrics,
             stateDirectory,
             cache,
@@ -3667,7 +3883,7 @@ public class StreamTaskTest {
             partitions,
             topology,
             consumer,
-            new TopologyConfig(null,  config, new Properties()).getTaskConfig(),
+            new TopologyConfig(config).getTaskConfig(),
             streamsMetrics,
             stateDirectory,
             cache,
@@ -3702,7 +3918,7 @@ public class StreamTaskTest {
             Set.of(partition1),
             topology,
             consumer,
-            new TopologyConfig(null,  config, new Properties()).getTaskConfig(),
+            new TopologyConfig(config).getTaskConfig(),
             new StreamsMetricsImpl(metrics, "test", time),
             stateDirectory,
             cache,
@@ -3739,7 +3955,7 @@ public class StreamTaskTest {
             partitions,
             topology,
             consumer,
-            new TopologyConfig(null,  config, new Properties()).getTaskConfig(),
+            new TopologyConfig(config).getTaskConfig(),
             new StreamsMetricsImpl(metrics, "test", time),
             stateDirectory,
             cache,
@@ -3779,7 +3995,7 @@ public class StreamTaskTest {
                 partitions,
                 topology,
                 consumer,
-                new TopologyConfig(null,  config, new Properties()).getTaskConfig(),
+                new TopologyConfig(config).getTaskConfig(),
                 new StreamsMetricsImpl(metrics, "test", time),
                 stateDirectory,
                 cache,
@@ -3815,7 +4031,7 @@ public class StreamTaskTest {
             singleton(partition1),
             topology,
             consumer,
-            new TopologyConfig(null,  config, new Properties()).getTaskConfig(),
+            new TopologyConfig(config).getTaskConfig(),
             new StreamsMetricsImpl(metrics, "test", time),
             stateDirectory,
             cache,
@@ -3853,7 +4069,7 @@ public class StreamTaskTest {
             singleton(partition1),
             topology,
             consumer,
-            new TopologyConfig(null,  config, new Properties()).getTaskConfig(),
+            new TopologyConfig(config).getTaskConfig(),
             new StreamsMetricsImpl(metrics, "test", time),
             stateDirectory,
             cache,
@@ -3886,7 +4102,7 @@ public class StreamTaskTest {
             Set.of(partition1),
             topology,
             consumer,
-            new TopologyConfig(null, config, new Properties()).getTaskConfig(),
+            new TopologyConfig(config).getTaskConfig(),
             streamsMetrics,
             stateDirectory,
             cache,

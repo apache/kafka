@@ -48,6 +48,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import static org.apache.kafka.clients.ClientsTestUtils.TestClusterResourceListenerDeserializer.UPDATE_CONSUMER_COUNT;
@@ -58,6 +59,7 @@ import static org.apache.kafka.clients.producer.ProducerConfig.KEY_SERIALIZER_CL
 import static org.apache.kafka.clients.producer.ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -361,19 +363,28 @@ public class ClientsTestUtils {
         assertEquals(initialRevokeCalls, rebalanceListener.callsToRevoked);
     }
 
-
-    public static void waitForPollThrowException(
+    /**
+     * Polls until the consumer throws, then verifies that the first exception thrown is of the expected type
+     * and that no records were returned before it.
+     */
+    public static <T extends Exception> T waitForPollThrowException(
         Consumer<byte[], byte[]> consumer,
-        Class<? extends Exception> exceptedException
+        Class<T> expectedException
     ) throws InterruptedException {
+        var thrown = new AtomicReference<Exception>();
+        List<ConsumerRecord<byte[], byte[]>> records = new ArrayList<>();
         TestUtils.waitForCondition(() -> {
             try {
-                consumer.poll(Duration.ZERO);
-                return false;
+                consumer.poll(Duration.ZERO).forEach(records::add);
+                return !records.isEmpty();
             } catch (Exception e) {
-                return exceptedException.isInstance(e);
+                thrown.set(e);
+                return true;
             }
-        }, "Continuous poll not fail");
+        }, "Consumer poll did not throw " + expectedException.getSimpleName());
+        assertTrue(records.isEmpty(),
+            "Consumer poll returned records instead of throwing " + expectedException.getSimpleName() + ": " + records);
+        return assertInstanceOf(expectedException, thrown.get());
     }
 
     public static Header transactionStatusHeader(boolean willBeCommitted) {

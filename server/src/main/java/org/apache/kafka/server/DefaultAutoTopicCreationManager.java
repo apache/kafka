@@ -18,6 +18,7 @@
 package org.apache.kafka.server;
 
 import org.apache.kafka.common.errors.AuthenticationException;
+import org.apache.kafka.common.errors.InvalidRequestException;
 import org.apache.kafka.common.errors.InvalidTopicException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
@@ -26,9 +27,11 @@ import org.apache.kafka.common.message.CreateTopicsRequestData;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopic;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopicConfig;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopicConfigCollection;
+import org.apache.kafka.common.message.CreateTopicsResponseData.CreatableTopicResult;
 import org.apache.kafka.common.message.MetadataResponseData.MetadataResponseTopic;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.CreateTopicsRequest;
+import org.apache.kafka.common.requests.CreateTopicsResponse;
 import org.apache.kafka.common.requests.RequestContext;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
@@ -42,13 +45,17 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager {
@@ -58,6 +65,7 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
 
     private final AbstractKafkaConfig config;
     private final TopicCreator topicCreator;
+    private final Supplier<Short> createTopicsRequestHeaderVersionSupplier;
     private final Supplier<Map<String, String>> groupCoordinatorConfigsSupplier;
     private final Supplier<Map<String, String>> shareCoordinatorConfigsSupplier;
     private final Supplier<Map<String, String>> transactionTopicConfigsSupplier;
@@ -71,6 +79,7 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
             Supplier<Map<String, String>> transactionTopicConfigsSupplier,
             Supplier<Map<String, String>> shareCoordinatorConfigsSupplier,
             TopicCreator topicCreator,
+            Supplier<Short> createTopicsRequestHeaderVersionSupplier,
             Time time
     ) {
         this(
@@ -79,6 +88,7 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
             transactionTopicConfigsSupplier,
             shareCoordinatorConfigsSupplier,
             topicCreator,
+            createTopicsRequestHeaderVersionSupplier,
             time,
             // Hardcoded default capacity; can be overridden in tests via constructor param
             DEFAULT_TOPIC_ERROR_CACHE_CAPACITY
@@ -92,6 +102,7 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
             Supplier<Map<String, String>> transactionTopicConfigsSupplier,
             Supplier<Map<String, String>> shareCoordinatorConfigsSupplier,
             TopicCreator topicCreator,
+            Supplier<Short> createTopicsRequestHeaderVersionSupplier,
             Time time,
             int topicErrorCacheCapacity
     ) {
@@ -101,6 +112,7 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
         this.transactionTopicConfigsSupplier = transactionTopicConfigsSupplier;
         this.time = time;
         this.topicCreator = topicCreator;
+        this.createTopicsRequestHeaderVersionSupplier = createTopicsRequestHeaderVersionSupplier;
         this.topicCreationErrorCache = new ExpiringErrorCache(topicErrorCacheCapacity, time);
     }
 
@@ -170,11 +182,13 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
             Map<String, CreatableTopic> creatableTopics,
             RequestContext requestContext
     ) {
-        var createTopicsRequest = makeCreateTopicsRequestBuilder(creatableTopics);
-
-        var responseFuture = Optional.ofNullable(requestContext)
-                .map(context -> topicCreator.createTopicWithPrincipal(context, createTopicsRequest))
-                .orElseGet(() -> topicCreator.createTopicWithoutPrincipal(createTopicsRequest));
+        var responseFuture = buildAndSend(creatableTopics, createTopicsRequest -> {
+            var future = Optional.ofNullable(requestContext)
+                    .map(context -> topicCreator.createTopicWithPrincipal(context, createTopicsRequest))
+                    .orElseGet(() -> topicCreator.createTopicWithoutPrincipal(createTopicsRequest));
+            LOGGER.info("Sent auto-creation request for {} to the active controller.", creatableTopics.keySet());
+            return future;
+        });
 
         responseFuture.whenComplete((response, throwable) -> {
             clearInflightRequests(creatableTopics);
@@ -193,20 +207,28 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
             }
         });
 
-        var creatableTopicResponses = creatableTopics.keySet().stream()
+        return creatableTopics.keySet().stream()
                 .map(topic -> new MetadataResponseTopic()
                         .setErrorCode(Errors.UNKNOWN_TOPIC_OR_PARTITION.code())
                         .setName(topic)
                         .setIsInternal(Topic.isInternal(topic)))
                 .toList();
-
-        LOGGER.info("Sent auto-creation request for {} to the active controller.", creatableTopics.keySet());
-        return creatableTopicResponses;
     }
 
     private void clearInflightRequests(Map<String, CreatableTopic> creatableTopics) {
         creatableTopics.keySet().forEach(inflightTopics::remove);
         LOGGER.debug("Cleared inflight topic creation state for {}.", creatableTopics);
+    }
+
+    private CompletableFuture<CreateTopicsResponse> buildAndSend(
+            Map<String, CreatableTopic> creatableTopics,
+            Function<CreateTopicsRequest.Builder, CompletableFuture<CreateTopicsResponse>> sender
+    ) {
+        try {
+            return sender.apply(makeCreateTopicsRequestBuilder(creatableTopics));
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
     }
 
     private CreateTopicsRequest.Builder makeCreateTopicsRequestBuilder(Map<String, CreatableTopic> creatableTopics) {
@@ -215,7 +237,8 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
         return new CreateTopicsRequest.Builder(
                 new CreateTopicsRequestData()
                         .setTimeoutMs(config.requestTimeoutMs())
-                        .setTopics(topicsToCreate)
+                        .setTopics(topicsToCreate),
+                createTopicsRequestHeaderVersionSupplier.get()
         );
     }
 
@@ -226,6 +249,9 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
             LOGGER.warn("Auto topic creation failed for {} with authentication exception.", creatableTopics.keySet());
         } else if (throwable instanceof UnsupportedVersionException) {
             LOGGER.warn("Auto topic creation failed for {} with invalid version exception.", creatableTopics.keySet());
+        } else if (throwable instanceof InvalidRequestException) {
+            LOGGER.warn("Auto topic creation failed for {} topics with invalid request exception: {}",
+                    creatableTopics.size(), throwable.getMessage());
         } else {
             LOGGER.warn("Auto topic creation failed for {} with exception.", creatableTopics.keySet(), throwable);
         }
@@ -296,24 +322,38 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
             RequestContext requestContext,
             long timeoutMs
     ) {
-        var createTopicsRequest = makeCreateTopicsRequestBuilder(creatableTopics);
-
-        var responseFuture = topicCreator.createTopicWithPrincipal(requestContext, createTopicsRequest);
+        var responseFuture = buildAndSend(creatableTopics, createTopicsRequest ->
+                topicCreator.createTopicWithPrincipal(requestContext, createTopicsRequest));
 
         responseFuture.whenComplete((response, throwable) -> {
             clearInflightRequests(creatableTopics);
             if (throwable != null) {
                 logError(creatableTopics, throwable);
                 var errorMessage = throwable.getMessage() != null ? throwable.getMessage() : throwable.toString();
-                topicCreationErrorCache.put(creatableTopics.keySet(), errorMessage, timeoutMs);
+                cacheTopicCreationErrors(creatableTopics.keySet(), errorMessage, timeoutMs);
             } else if (response != null) {
                 LOGGER.debug("Auto topic creation completed for {} with response {}.", creatableTopics.keySet(), response);
-                topicCreationErrorCache.put(response.data().topics(), timeoutMs);
+                cacheTopicCreationErrors(response.data().topics(), timeoutMs);
             } else {
                 var ex = new IllegalStateException("CreateTopicsResponse future completed with null response and no exception");
                 LOGGER.error("Auto topic creation failed for {} due to unexpected future completion state.", creatableTopics.keySet(), ex);
-                topicCreationErrorCache.put(creatableTopics.keySet(), ex.getMessage(), timeoutMs);
+                cacheTopicCreationErrors(creatableTopics.keySet(), ex.getMessage(), timeoutMs);
             }
         });
+    }
+
+    private void cacheTopicCreationErrors(Set<String> topicNames, String errorMessage, long ttlMs) {
+        topicCreationErrorCache.put(topicNames.stream().collect(Collectors.toMap(Function.identity(), t -> errorMessage)), ttlMs);
+    }
+
+    private void cacheTopicCreationErrors(Collection<CreatableTopicResult> results, long ttlMs) {
+        topicCreationErrorCache.put(results.stream()
+            .filter(result -> result.errorCode() != Errors.NONE.code())
+            .collect(Collectors.toMap(
+                CreatableTopicResult::name,
+                result -> Optional.ofNullable(result.errorMessage())
+                    .filter(s -> !s.isEmpty())
+                    .orElse(Errors.forCode(result.errorCode()).message()),
+                (oldMessage, newMessage) -> newMessage)), ttlMs);
     }
 }

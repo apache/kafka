@@ -27,7 +27,7 @@ import org.apache.kafka.common.metrics.Metrics
 import org.apache.kafka.common.network.ListenerName
 import org.apache.kafka.common.security.auth.{KafkaPrincipalSerde, SecurityProtocol}
 import org.apache.kafka.common.utils.Utils
-import org.apache.kafka.common.{Endpoint, Reconfigurable}
+import org.apache.kafka.common.Reconfigurable
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig
 import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig
 import org.apache.kafka.coordinator.share.ShareCoordinatorConfig
@@ -179,8 +179,8 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
   }
 
   val earlyStartListeners: Set[ListenerName] = {
-    val listenersSet = listeners.map(l => ListenerName.normalised(l.listener)).toSet
-    val controllerListenersSet = controllerListeners.map(l => ListenerName.normalised(l.listener)).toSet
+    val listenersSet = listeners.asScala.map(l => ListenerName.normalised(l.listener)).toSet
+    val controllerListenersSet = controllerListeners.asScala.map(l => ListenerName.normalised(l.listener)).toSet
     Option(getList(ServerConfigs.EARLY_START_LISTENERS_CONFIG)) match {
       case None => controllerListenersSet
       case Some(list) =>
@@ -201,87 +201,6 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
 
   override def removeReconfigurable(reconfigurable: Reconfigurable): Unit = {
     dynamicConfig.removeReconfigurable(reconfigurable)
-  }
-
-  def listeners: Seq[Endpoint] =
-    AbstractKafkaConfig.listenerListToEndPoints(getList(SocketServerConfigs.LISTENERS_CONFIG), effectiveListenerSecurityProtocolMap).asScala
-
-  def controllerListeners: Seq[Endpoint] =
-    listeners.filter(l => controllerListenerNames.contains(l.listener))
-
-  def saslMechanismControllerProtocol: String = getString(KRaftConfigs.SASL_MECHANISM_CONTROLLER_PROTOCOL_CONFIG)
-
-  def dataPlaneListeners: Seq[Endpoint] = {
-    listeners.filterNot { listener =>
-      val name = listener.listener
-        controllerListenerNames.contains(name)
-    }
-  }
-
-  def effectiveAdvertisedControllerListeners: Seq[Endpoint] = {
-    val advertisedListenersProp = getList(SocketServerConfigs.ADVERTISED_LISTENERS_CONFIG)
-    val controllerAdvertisedListeners = if (advertisedListenersProp != null) {
-      AbstractKafkaConfig.listenerListToEndPoints(advertisedListenersProp, effectiveListenerSecurityProtocolMap, false).asScala
-        .filter(l => controllerListenerNames.contains(l.listener))
-    } else {
-      Seq.empty
-    }
-    val controllerListenersValue = controllerListeners
-
-    def nameToEndpoint(name: String, isDefault: Boolean): Option[Endpoint] = {
-      controllerAdvertisedListeners
-        .find(endpoint => ListenerName.normalised(endpoint.listener).equals(ListenerName.normalised(name)))
-        .orElse {
-          controllerListenersValue
-            .find(endpoint => ListenerName.normalised(endpoint.listener).equals(ListenerName.normalised(name)))
-            .map { endpoint =>
-              val voterListenerOverride = {
-                // the user did not provide an advertised listener for the default controller listener;
-                // if controller.quorum.voters defines an endpoint for this node, use that as the advertised listener
-                if (isDefault && (endpoint.host == null || endpoint.host == "0.0.0.0")) {
-                  val votersAddress = QuorumConfig.parseVoterConnections(quorumConfig.voters).asScala.get(nodeId())
-                  votersAddress.map { socketAddress =>
-                    new Endpoint(
-                      endpoint.listener,
-                      endpoint.securityProtocol,
-                      socketAddress.getHostString,
-                      socketAddress.getPort
-                    )
-                  }
-                } else {
-                  None
-                }
-              }
-              voterListenerOverride.getOrElse {
-                // Removing "0.0.0.0" host to avoid validation errors.
-                // This is to be compatible with the old behavior before 3.9.
-                // The null or "" host does a reverse lookup in ListenerInfo#withWildcardHostnamesResolved.
-                if (endpoint.host == "0.0.0.0") {
-                  new Endpoint(endpoint.listener, endpoint.securityProtocol, null, endpoint.port)
-                } else {
-                  endpoint
-                }
-              }
-            }
-        }
-    }
-
-    controllerListenerNames.asScala.toList match {
-      case Nil => Nil
-      case head :: tail => nameToEndpoint(head, true).toList ++ tail.flatMap(nameToEndpoint(_, false))
-    }
-  }
-
-  def effectiveAdvertisedBrokerListeners: Seq[Endpoint] = {
-    // Use advertised listeners if defined, fallback to listeners otherwise
-    val advertisedListenersProp = getList(SocketServerConfigs.ADVERTISED_LISTENERS_CONFIG)
-    val advertisedListeners = if (advertisedListenersProp != null) {
-      AbstractKafkaConfig.listenerListToEndPoints(advertisedListenersProp, effectiveListenerSecurityProtocolMap, false).asScala
-    } else {
-      listeners
-    }
-    // Only expose broker listeners
-    advertisedListeners.filterNot(l => controllerListenerNames.contains(l.listener))
   }
 
   def validateCordonedLogDirs(): Unit = {
@@ -323,7 +242,7 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
         s"Please increase ${KRaftConfigs.BROKER_SESSION_TIMEOUT_MS_CONFIG} or decrease ${KRaftConfigs.BROKER_HEARTBEAT_INTERVAL_MS_CONFIG}.")
     }
 
-    val advertisedBrokerListenerNames = effectiveAdvertisedBrokerListeners.map(l => ListenerName.normalised(l.listener)).toSet
+    val advertisedBrokerListenerNames = effectiveAdvertisedBrokerListeners.asScala.map(l => ListenerName.normalised(l.listener)).toSet
 
     // validate KRaft-related configs
     val voterIds = QuorumConfig.parseVoterIds(quorumConfig.voters)
@@ -342,11 +261,11 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
         s"If ${KRaftConfigs.PROCESS_ROLES_CONFIG} contains the 'controller' role, the node id $nodeId must be included in the set of voters ${QuorumConfig.QUORUM_VOTERS_CONFIG}=${voterIds.asScala.toSet}")
     }
     def validateAdvertisedControllerListenersNonEmptyForKRaftController(): Unit = {
-      require(effectiveAdvertisedControllerListeners.nonEmpty,
+      require(!effectiveAdvertisedControllerListeners.isEmpty,
         s"${KRaftConfigs.CONTROLLER_LISTENER_NAMES_CONFIG} must contain at least one value appearing in the '${SocketServerConfigs.LISTENERS_CONFIG}' configuration when running the KRaft controller role")
     }
     def validateControllerListenerNamesMustAppearInListenersForKRaftController(): Unit = {
-      val listenerNameValues = listeners.map(_.listener).toSet
+      val listenerNameValues = listeners.asScala.map(_.listener).toSet
       require(controllerListenerNames.stream().allMatch(cln => listenerNameValues.contains(cln)),
         s"${KRaftConfigs.CONTROLLER_LISTENER_NAMES_CONFIG} must only contain values appearing in the '${SocketServerConfigs.LISTENERS_CONFIG}' configuration when running the KRaft controller role")
     }
@@ -420,7 +339,7 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
       validateControllerListenerNamesMustAppearInListenersForKRaftController()
     }
 
-    val listenerNames = listeners.map(l => ListenerName.normalised(l.listener)).toSet
+    val listenerNames = listeners.asScala.map(l => ListenerName.normalised(l.listener)).toSet
     if (processRoles.contains(ProcessRole.BrokerRole)) {
       validateAdvertisedBrokerListenersNonEmptyForBroker()
       require(advertisedBrokerListenerNames.contains(interBrokerListenerName),
@@ -437,11 +356,11 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
       validateCordonedLogDirs()
     }
 
-    require(!effectiveAdvertisedBrokerListeners.exists(endpoint => endpoint.host=="0.0.0.0"),
+    require(!effectiveAdvertisedBrokerListeners.asScala.exists(endpoint => endpoint.host=="0.0.0.0"),
       s"${SocketServerConfigs.ADVERTISED_LISTENERS_CONFIG} cannot use the nonroutable meta-address 0.0.0.0. "+
       s"Use a routable IP address.")
 
-    require(!effectiveAdvertisedControllerListeners.exists(endpoint => endpoint.host=="0.0.0.0"),
+    require(!effectiveAdvertisedControllerListeners.asScala.exists(endpoint => endpoint.host=="0.0.0.0"),
       s"${SocketServerConfigs.ADVERTISED_LISTENERS_CONFIG} cannot use the nonroutable meta-address 0.0.0.0. "+
       s"Use a routable IP address.")
 

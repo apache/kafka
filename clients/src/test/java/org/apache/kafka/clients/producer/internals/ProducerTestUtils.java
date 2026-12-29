@@ -16,8 +16,10 @@
  */
 package org.apache.kafka.clients.producer.internals;
 
+import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.record.internal.BaseRecords;
 import org.apache.kafka.common.record.internal.MemoryRecords;
+import org.apache.kafka.common.utils.Time;
 
 import java.util.function.Supplier;
 
@@ -56,5 +58,19 @@ public class ProducerTestUtils {
             return ((CompositeMemoryRecords) records).flatten();
         }
         return (MemoryRecords) records;
+    }
+
+    /**
+     * A chunked stream over {@code chunkCount} chunks of {@code chunkSize} bytes, taken from a new pool
+     * that holds exactly those chunks.
+     */
+    static ChunkedByteBufferOutputStream chunkedStream(int chunkSize, int chunkCount, boolean growable) {
+        BufferPool pool = new BufferPool((long) chunkSize * chunkCount, chunkSize, new Metrics(), Time.SYSTEM,
+                "producer-metrics", BufferPool.AllocationMode.INCREMENTAL);
+        try {
+            return new ChunkedByteBufferOutputStream(pool.allocateChunks(chunkSize * chunkCount, 0), pool, growable);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }

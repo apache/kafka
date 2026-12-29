@@ -32,11 +32,15 @@
   // Version 8 adds the Reason field (KIP-800).
   //
   // Version 9 is the same as version 8.
-  "validVersions": "0-9",
+  //
+  // Version 10 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-10",
   "flexibleVersions": "6+",
   "headerVersions": {
     "0-5": "1",
-    "6+": "2"
+    "6-9": "2",
+    "10+": "3"
   },
   "fields": [
     { "name": "GroupId", "type": "string", "versions": "0+", "entityType": "groupId",

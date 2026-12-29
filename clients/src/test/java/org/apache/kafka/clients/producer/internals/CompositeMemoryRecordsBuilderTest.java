@@ -18,6 +18,7 @@ package org.apache.kafka.clients.producer.internals;
 
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.record.TimestampType;
+import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.MemoryRecordsBuilder;
 import org.apache.kafka.common.record.internal.Record;
@@ -28,7 +29,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.ByteBuffer;
-import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -78,24 +78,25 @@ public class CompositeMemoryRecordsBuilderTest {
             new Rec(103L, "k4".getBytes(), new byte[80]));
 
     /** Reference batch built the normal (single contiguous buffer) way. */
-    private MemoryRecords reference() {
+    private MemoryRecordsBuilder referenceBuilder(Compression compression) {
         MemoryRecordsBuilder builder = MemoryRecords.builder(ByteBuffer.allocate(1024),
-                RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE, TimestampType.CREATE_TIME, BASE_OFFSET,
+                RecordBatch.CURRENT_MAGIC_VALUE, compression, TimestampType.CREATE_TIME, BASE_OFFSET,
                 RecordBatch.NO_TIMESTAMP);
         for (Rec r : RECORDS) {
             builder.append(r.timestamp(), r.key(), r.value());
         }
-        return builder.build();
+        return builder;
     }
 
     private CompositeMemoryRecordsBuilder chunkedBuilder(int chunkSize, int chunkCount) {
-        List<ByteBuffer> chunks = new ArrayList<>(chunkCount);
-        for (int i = 0; i < chunkCount; i++) {
-            chunks.add(ByteBuffer.allocate(chunkSize));
-        }
-        // pool == null: nothing is returned to a pool in this unit test.
-        ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks, chunkSize, null);
-        return new CompositeMemoryRecordsBuilder(stream, RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE,
+        return chunkedBuilder(chunkSize, chunkCount, Compression.NONE);
+    }
+
+    /** A builder over a stream that, as in the producer, can grow on its own only when it is compressed. */
+    private CompositeMemoryRecordsBuilder chunkedBuilder(int chunkSize, int chunkCount, Compression compression) {
+        ChunkedByteBufferOutputStream stream = ProducerTestUtils.chunkedStream(chunkSize, chunkCount,
+                compression.type() != CompressionType.NONE);
+        return new CompositeMemoryRecordsBuilder(stream, RecordBatch.CURRENT_MAGIC_VALUE, compression,
                 TimestampType.CREATE_TIME, BASE_OFFSET, RecordBatch.NO_TIMESTAMP, RecordBatch.NO_PRODUCER_ID,
                 RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,
                 RecordBatch.NO_PARTITION_LEADER_EPOCH, /* writeLimit */ 8192);
@@ -104,7 +105,7 @@ public class CompositeMemoryRecordsBuilderTest {
     @ParameterizedTest
     @ValueSource(ints = {64, 96, 128, 4096})
     public void testCompositeBatchIsByteIdenticalToSingleBuffer(int chunkSize) {
-        MemoryRecords expected = reference();
+        MemoryRecords expected = referenceBuilder(Compression.NONE).build();
 
         // Enough chunks to hold the whole batch (the stream does not grow on its own).
         int chunkCount = expected.sizeInBytes() / chunkSize + 2;
@@ -117,6 +118,30 @@ public class CompositeMemoryRecordsBuilderTest {
         // Byte identity => identical header and identical cross-chunk CRC.
         assertEquals(expected, composite.flatten());
         composite.flatten().batches().iterator().next().ensureValid();
+    }
+
+    /**
+     * A compressed batch is byte-for-byte what the single-buffer builder writes too, and reports the same
+     * compression ratio. The stream starts with one small chunk, so the compressor's output grows it.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"gzip", "snappy", "lz4", "zstd"})
+    public void testCompressedCompositeBatchIsByteIdenticalToSingleBuffer(String codec) {
+        Compression compression = Compression.of(CompressionType.forName(codec)).build();
+        MemoryRecordsBuilder reference = referenceBuilder(compression);
+        MemoryRecords expected = reference.build();
+
+        for (int chunkSize : new int[] {64, 96, 4096}) {
+            CompositeMemoryRecordsBuilder builder = chunkedBuilder(chunkSize, 1, compression);
+            for (Rec r : RECORDS) {
+                builder.append(r.timestamp(), r.key(), r.value(), Record.EMPTY_HEADERS);
+            }
+            CompositeMemoryRecords composite = builder.build();
+
+            assertEquals(expected, composite.flatten(), "chunkSize=" + chunkSize);
+            composite.flatten().batches().iterator().next().ensureValid();
+            assertEquals(reference.compressionRatio(), builder.compressionRatio(), "chunkSize=" + chunkSize);
+        }
     }
 
     @Test
@@ -149,12 +174,10 @@ public class CompositeMemoryRecordsBuilderTest {
     }
 
     @Test
-    public void testRejectsCompression() {
-        List<ByteBuffer> chunks = new ArrayList<>();
-        chunks.add(ByteBuffer.allocate(256));
-        ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks, 256, null);
+    public void testRejectsOldMagic() {
+        ChunkedByteBufferOutputStream stream = ProducerTestUtils.chunkedStream(256, 1, false);
         assertThrows(IllegalArgumentException.class, () ->
-                new CompositeMemoryRecordsBuilder(stream, RecordBatch.CURRENT_MAGIC_VALUE, Compression.gzip().build(),
+                new CompositeMemoryRecordsBuilder(stream, RecordBatch.MAGIC_VALUE_V1, Compression.NONE,
                         TimestampType.CREATE_TIME, BASE_OFFSET, RecordBatch.NO_TIMESTAMP, RecordBatch.NO_PRODUCER_ID,
                         RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,
                         RecordBatch.NO_PARTITION_LEADER_EPOCH, 8192));
@@ -164,9 +187,7 @@ public class CompositeMemoryRecordsBuilderTest {
 
     @Test
     public void testRejectsStreamNotAtPositionZero() {
-        List<ByteBuffer> chunks = new ArrayList<>();
-        chunks.add(ByteBuffer.allocate(256));
-        ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks, 256, null);
+        ChunkedByteBufferOutputStream stream = ProducerTestUtils.chunkedStream(256, 1, false);
         stream.position(10);
         assertThrows(IllegalArgumentException.class, () ->
                 new CompositeMemoryRecordsBuilder(stream, RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE,

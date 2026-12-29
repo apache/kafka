@@ -163,12 +163,7 @@ public class ProducerBatchTest {
     @Test
     public void testSplitChunkedBatch() {
         // Small chunks so the batch spans several of them; enough chunks to fill the write limit.
-        int chunkSize = 128;
-        List<ByteBuffer> chunks = new ArrayList<>();
-        for (int i = 0; i < 16; i++) {
-            chunks.add(ByteBuffer.allocate(chunkSize));
-        }
-        ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks, chunkSize, null);
+        ChunkedByteBufferOutputStream stream = ProducerTestUtils.chunkedStream(128, 16, false);
         CompositeMemoryRecordsBuilder builder = new CompositeMemoryRecordsBuilder(stream, MAGIC_VALUE_V2,
                 Compression.NONE, TimestampType.CREATE_TIME, 0L, RecordBatch.NO_TIMESTAMP, RecordBatch.NO_PRODUCER_ID,
                 RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,

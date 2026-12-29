@@ -19,7 +19,6 @@ package org.apache.kafka.clients.producer.internals;
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.AbstractRecordsBuilder;
-import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.utils.internals.Crc32C;
@@ -54,7 +53,7 @@ public class CompositeMemoryRecordsBuilder extends AbstractRecordsBuilder {
                                          boolean isControlBatch,
                                          int partitionLeaderEpoch,
                                          int writeLimit) {
-        super(validated(bufferStream, magic, compression), magic, compression, timestampType, baseOffset, logAppendTime,
+        super(validated(bufferStream, magic), magic, compression, timestampType, baseOffset, logAppendTime,
                 producerId, producerEpoch, baseSequence, isTransactional, isControlBatch, partitionLeaderEpoch, writeLimit,
                 RecordBatch.NO_TIMESTAMP);
         this.stream = bufferStream;
@@ -65,12 +64,10 @@ public class CompositeMemoryRecordsBuilder extends AbstractRecordsBuilder {
      * wraps the stream for compression. The records are built from the start of the first chunk, so the
      * stream must not have been written to yet.
      */
-    private static ChunkedByteBufferOutputStream validated(ChunkedByteBufferOutputStream bufferStream,
-                                                           byte magic,
-                                                           Compression compression) {
-        if (magic < RecordBatch.MAGIC_VALUE_V2 || compression.type() != CompressionType.NONE) {
-            throw new IllegalArgumentException("CompositeMemoryRecordsBuilder supports only uncompressed magic v2 "
-                    + "batches, but got magic " + magic + " and compression " + compression.type());
+    private static ChunkedByteBufferOutputStream validated(ChunkedByteBufferOutputStream bufferStream, byte magic) {
+        if (magic < RecordBatch.MAGIC_VALUE_V2) {
+            throw new IllegalArgumentException("CompositeMemoryRecordsBuilder supports only magic v2 batches, "
+                    + "but got magic " + magic);
         }
         if (bufferStream.position() != 0) {
             throw new IllegalArgumentException("CompositeMemoryRecordsBuilder requires a stream at position 0, but got "
@@ -131,7 +128,7 @@ public class CompositeMemoryRecordsBuilder extends AbstractRecordsBuilder {
         ByteBuffer[] chunks = stream.flippedChunks();
         writeDefaultBatchHeader(chunks[0], totalSize);
 
-        // Uncompressed: the written size equals the uncompressed record bytes, so the ratio is ~1.
+        // The bytes written after the batch header over the uncompressed record bytes, as in MemoryRecordsBuilder.
         if (uncompressedRecordsSizeInBytes > 0) {
             actualCompressionRatio = (float) (totalSize - batchHeaderSizeInBytes) / uncompressedRecordsSizeInBytes;
         }

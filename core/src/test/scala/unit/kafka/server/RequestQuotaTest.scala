@@ -470,7 +470,8 @@ class RequestQuotaTest extends BaseRequestTest {
           )
 
         case ApiKeys.WRITE_TXN_MARKERS =>
-          new WriteTxnMarkersRequest.Builder(java.util.List.of[WriteTxnMarkersRequest.TxnMarkerEntry])
+          new WriteTxnMarkersRequest.Builder(java.util.List.of[WriteTxnMarkersRequest.TxnMarkerEntry],
+            ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion))
 
         case ApiKeys.TXN_OFFSET_COMMIT =>
           TxnOffsetCommitRequest.Builder.forTopicNames(
@@ -617,14 +618,14 @@ class RequestQuotaTest extends BaseRequestTest {
           new AlterUserScramCredentialsRequest.Builder(new AlterUserScramCredentialsRequestData())
 
         case ApiKeys.VOTE =>
-          new VoteRequest.Builder(VoteRequest.singletonRequest(tp, null, 1, 2, 0, 10, true))
+          new VoteRequest.Builder(VoteRequest.singletonRequest(tp, null, 1, 2, 0, 10, true), true)
 
         case ApiKeys.BEGIN_QUORUM_EPOCH =>
-          new BeginQuorumEpochRequest.Builder(BeginQuorumEpochRequest.singletonRequest(tp, null, 2, 5))
+          new BeginQuorumEpochRequest.Builder(BeginQuorumEpochRequest.singletonRequest(tp, null, 2, 5), true)
 
         case ApiKeys.END_QUORUM_EPOCH =>
           new EndQuorumEpochRequest.Builder(EndQuorumEpochRequest.singletonRequest(
-            tp, 10, 5, util.List.of(3)))
+            tp, 10, 5, util.List.of(3)), true)
 
         case ApiKeys.DESCRIBE_QUORUM =>
           new DescribeQuorumRequest.Builder(DescribeQuorumRequest.singletonRequest(
@@ -658,10 +659,10 @@ class RequestQuotaTest extends BaseRequestTest {
               .setPartitionIndexes(util.List.of[Integer](1, 2, 3))))))
 
         case ApiKeys.BROKER_REGISTRATION =>
-          new BrokerRegistrationRequest.Builder(new BrokerRegistrationRequestData())
+          new BrokerRegistrationRequest.Builder(new BrokerRegistrationRequestData(), true)
 
         case ApiKeys.BROKER_HEARTBEAT =>
-          new BrokerHeartbeatRequest.Builder(new BrokerHeartbeatRequestData())
+          new BrokerHeartbeatRequest.Builder(new BrokerHeartbeatRequestData(), true)
 
         case ApiKeys.UNREGISTER_BROKER =>
           new UnregisterBrokerRequest.Builder(new UnregisterBrokerRequestData())
@@ -733,13 +734,13 @@ class RequestQuotaTest extends BaseRequestTest {
               .setMemberId(Uuid.randomUuid().toString))
 
         case ApiKeys.ADD_RAFT_VOTER =>
-          new AddRaftVoterRequest.Builder(new AddRaftVoterRequestData())
+          new AddRaftVoterRequest.Builder(new AddRaftVoterRequestData(), true)
 
         case ApiKeys.REMOVE_RAFT_VOTER =>
-          new RemoveRaftVoterRequest.Builder(new RemoveRaftVoterRequestData())
+          new RemoveRaftVoterRequest.Builder(new RemoveRaftVoterRequestData(), true)
 
         case ApiKeys.UPDATE_RAFT_VOTER =>
-          new UpdateRaftVoterRequest.Builder(new UpdateRaftVoterRequestData())
+          new UpdateRaftVoterRequest.Builder(new UpdateRaftVoterRequestData(), true)
 
         case ApiKeys.INITIALIZE_SHARE_GROUP_STATE =>
           new InitializeShareGroupStateRequest.Builder(new InitializeShareGroupStateRequestData(), ApiKeys.INITIALIZE_SHARE_GROUP_STATE.requestHeaderVersion(ApiKeys.INITIALIZE_SHARE_GROUP_STATE.latestVersion))

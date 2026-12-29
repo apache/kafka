@@ -1609,6 +1609,22 @@ public class KafkaConsumerTest {
         assertEquals(Set.of(tp0), consumer.assignment());
     }
 
+    @ParameterizedTest
+    @EnumSource(GroupProtocol.class)
+    public void testSubscribeToPatternWithoutListenerKeepsListenerFromSetter(GroupProtocol groupProtocol) {
+        var metadata = createMetadata(subscription);
+        var client = new MockClient(time, metadata);
+        initMetadata(client, Map.of(topic, 1));
+        consumer = newConsumer(groupProtocol, time, client, subscription, metadata, assignor, true, groupInstanceId);
+
+        var listener = mock(RebalanceListener.class);
+        consumer.setRebalanceListener(listener);
+        consumer.subscribe(Pattern.compile(topic));
+
+        subscription.onPartitionsAssigned(Set.of(tp0));
+        verify(listener).onPartitionsAssigned(any(), any());
+    }
+
     // NOTE: the assertion path is specific to the CLASSIC consumer.
     @ParameterizedTest
     @EnumSource(value = GroupProtocol.class, names = "CLASSIC")

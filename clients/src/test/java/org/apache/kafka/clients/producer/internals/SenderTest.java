@@ -100,6 +100,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 
 import java.nio.ByteBuffer;
@@ -122,6 +123,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
@@ -714,10 +716,91 @@ public class SenderTest {
         sender.runOnce();
         assertNotNull(transactionManager.coordinator(CoordinatorType.TRANSACTION), "Coordinator not found");
 
-        client.throttle(node, REQUEST_TIMEOUT + 20);
+        // The mock clock advances on every read, so the throttle outlasts the request timeout by a margin
+        client.throttle(node, REQUEST_TIMEOUT + 100);
         prepareFindCoordinatorResponse(Errors.NONE, "Coordinator not found");
         prepareInitProducerResponse(Errors.NONE, producerIdAndEpoch.producerId, producerIdAndEpoch.epoch);
         waitForProducerId(transactionManager, producerIdAndEpoch);
+    }
+
+    /**
+     * A force close while the sender waits for the transaction coordinator connection must stop the wait and must not
+     * send the pending InitProducerId.
+     */
+    @Test
+    public void testNoInitProducerIdSentAfterForceCloseWhileAwaitingCoordinator() {
+        time = new MockTime(10);
+        AtomicReference<Runnable> onPoll = new AtomicReference<>(() -> { });
+        client = new MockClient(time, metadata) {
+            @Override
+            public List<ClientResponse> poll(long timeoutMs, long now) {
+                if (timeoutMs > 0) {
+                    onPoll.get().run();
+                }
+                return super.poll(timeoutMs, now);
+            }
+        };
+        TransactionManager transactionManager = new TransactionManager(logContext,
+            "testNoInitProducerIdSentAfterForceCloseWhileAwaitingCoordinator", 60000, RETRY_BACKOFF_MS,
+            apiVersions, metadata, false);
+        setupWithTransactionState(transactionManager);
+        TransactionalRequestResult initResult = transactionManager.initializeTransactions(false);
+        Node coordinator = awaitTransactionCoordinator(transactionManager);
+
+        // the coordinator connection stays not ready for a while, but shorter than the request timeout
+        long notReadyMs = REQUEST_TIMEOUT / 2;
+        client.throttle(coordinator, notReadyMs);
+        AtomicLong forceCloseTimeMs = new AtomicLong(-1);
+        onPoll.set(() -> {
+            if (sender.isRunning()) {
+                sender.forceClose();
+                forceCloseTimeMs.set(time.milliseconds());
+            }
+        });
+
+        sender.runOnce();
+        assertNotEquals(-1, forceCloseTimeMs.get(), "force close was not requested");
+        assertTrue(time.milliseconds() - forceCloseTimeMs.get() < notReadyMs,
+            "the sender kept waiting for the coordinator after force close");
+
+        sender.run();
+
+        assertEquals(0, countRequests(ApiKeys.INIT_PRODUCER_ID), "InitProducerId sent after force close");
+        assertTrue(initResult.isCompleted());
+        assertInstanceOf(KafkaException.class, initResult.error());
+    }
+
+    /**
+     * A force close during the retry backoff of a transactional request must not send the request afterwards.
+     */
+    @Test
+    public void testNoInitProducerIdRetrySentAfterForceCloseDuringRetryBackoff() {
+        TransactionManager transactionManager = new TransactionManager(logContext,
+            "testNoInitProducerIdRetrySentAfterForceCloseDuringRetryBackoff", 60000, RETRY_BACKOFF_MS,
+            apiVersions, metadata, false);
+        setupWithTransactionState(transactionManager);
+        TransactionalRequestResult initResult = transactionManager.initializeTransactions(false);
+        awaitTransactionCoordinator(transactionManager);
+
+        // the first InitProducerId gets a retriable error and is re-enqueued as a retry
+        prepareInitProducerResponse(Errors.COORDINATOR_LOAD_IN_PROGRESS, -1L, (short) -1);
+        sender.runOnce();
+        assertEquals(0, countRequests(ApiKeys.INIT_PRODUCER_ID), "first InitProducerId was not answered");
+        assertFalse(initResult.isCompleted());
+
+        // the next time update is the retry backoff sleep before the retried InitProducerId is sent
+        time.addListener(() -> {
+            if (sender.isRunning()) {
+                sender.forceClose();
+            }
+        });
+        sender.runOnce();
+        assertFalse(sender.isRunning(), "force close was not requested during the retry backoff");
+        sender.run();
+
+        assertEquals(0, countRequests(ApiKeys.INIT_PRODUCER_ID), "InitProducerId retry sent after force close");
+        assertTrue(initResult.isCompleted());
+        assertInstanceOf(KafkaException.class, initResult.error());
     }
 
     @Test
@@ -3289,6 +3372,28 @@ public class SenderTest {
         }
     }
 
+    @ParameterizedTest(name = "commitBeforeClose={0}")
+    @ValueSource(booleans = {true, false})
+    public void testEmptyTransactionShutdownDoesNotBlock(boolean commitBeforeClose) {
+        TransactionManager txnManager = new TransactionManager(logContext, "testEmptyTransactionShutdownDoesNotBlock", 6000, 100, apiVersions, metadata, false);
+
+        setupWithTransactionState(txnManager);
+        doInitTransactions(txnManager, new ProducerIdAndEpoch(123456L, (short) 0));
+
+        txnManager.beginTransaction();
+        TransactionalRequestResult result = commitBeforeClose ? txnManager.beginCommit() : null;
+        client.advanceTimeDuringPoll(true);
+        long startMs = time.milliseconds();
+        sender.initiateClose();
+        sender.run();
+
+        if (commitBeforeClose)
+            assertTrue(result.isCompleted());
+        assertFalse(txnManager.hasOngoingTransaction());
+        assertTrue(time.milliseconds() - startMs < REQUEST_TIMEOUT,
+            "Sender shutdown took " + (time.milliseconds() - startMs) + " ms with an empty transaction");
+    }
+
     @Timeout(10L)
     @Test
     public void testForceShutdownWithIncompleteTransaction() {
@@ -4276,6 +4381,20 @@ public class SenderTest {
                 .setProducerId(producerId)
                 .setThrottleTimeMs(0);
         return new InitProducerIdResponse(responseData);
+    }
+
+    private Node awaitTransactionCoordinator(TransactionManager transactionManager) {
+        prepareFindCoordinatorResponse(Errors.NONE, transactionManager.transactionalId());
+        sender.runOnce();
+        sender.runOnce();
+        Node coordinator = transactionManager.coordinator(CoordinatorType.TRANSACTION);
+        assertNotNull(coordinator, "Coordinator not found");
+        assertEquals(0, countRequests(ApiKeys.INIT_PRODUCER_ID), "InitProducerId sent before the test step");
+        return coordinator;
+    }
+
+    private long countRequests(ApiKeys apiKey) {
+        return client.requests().stream().filter(request -> request.apiKey() == apiKey).count();
     }
 
     private void doInitTransactions(TransactionManager transactionManager, ProducerIdAndEpoch producerIdAndEpoch) {

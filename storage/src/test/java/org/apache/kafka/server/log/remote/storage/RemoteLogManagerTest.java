@@ -25,6 +25,7 @@ import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.config.AbstractConfig;
 import org.apache.kafka.common.config.TopicConfig;
+import org.apache.kafka.common.errors.CorruptRecordException;
 import org.apache.kafka.common.errors.ReplicaNotAvailableException;
 import org.apache.kafka.common.metrics.KafkaMetric;
 import org.apache.kafka.common.metrics.Metrics;
@@ -37,11 +38,13 @@ import org.apache.kafka.common.record.internal.RemoteLogInputStream;
 import org.apache.kafka.common.record.internal.SimpleRecord;
 import org.apache.kafka.common.requests.FetchRequest;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
+import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.server.common.OffsetAndEpoch;
 import org.apache.kafka.server.common.StopPartition;
 import org.apache.kafka.server.log.remote.TopicPartitionLog;
+import org.apache.kafka.server.log.remote.metadata.storage.ClassLoaderAwareRemoteLogMetadataManager;
 import org.apache.kafka.server.log.remote.quota.RLMQuotaManager;
 import org.apache.kafka.server.log.remote.quota.RLMQuotaManagerConfig;
 import org.apache.kafka.server.log.remote.storage.RemoteLogSegmentMetadata.CustomMetadata;
@@ -99,6 +102,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -1419,7 +1423,8 @@ public class RemoteLogManagerTest {
 
     @Test
     void testGetClassLoaderAwareRemoteStorageManager() throws Exception {
-        ClassLoaderAwareRemoteStorageManager rsmManager = mock(ClassLoaderAwareRemoteStorageManager.class);
+        ClassLoaderAwareRemoteStorageManager rsmManager =
+                new ClassLoaderAwareRemoteStorageManager(mock(RemoteStorageManager.class), getClass().getClassLoader());
         try (RemoteLogManager remoteLogManager =
             new RemoteLogManager(config, brokerId, logDir, clusterId, time,
                     t -> Optional.empty(),
@@ -3689,7 +3694,7 @@ public class RemoteLogManagerTest {
     @Test
     public void testReadForMissingFirstBatchInRemote() throws RemoteStorageException, IOException {
         FileInputStream fileInputStream = mock(FileInputStream.class);
-        ClassLoaderAwareRemoteStorageManager rsmManager = mock(ClassLoaderAwareRemoteStorageManager.class);
+        RemoteStorageManager rsmManager = mock(RemoteStorageManager.class);
         RemoteLogSegmentMetadata segmentMetadata = mock(RemoteLogSegmentMetadata.class);
         LeaderEpochFileCache cache = mock(LeaderEpochFileCache.class);
         when(cache.epochForOffset(anyLong())).thenReturn(OptionalInt.of(1));
@@ -3766,7 +3771,7 @@ public class RemoteLogManagerTest {
     @ValueSource(booleans = {true, false})
     public void testReadForFirstBatchMoreThanMaxFetchBytes(boolean minOneMessage) throws RemoteStorageException, IOException {
         FileInputStream fileInputStream = mock(FileInputStream.class);
-        ClassLoaderAwareRemoteStorageManager rsmManager = mock(ClassLoaderAwareRemoteStorageManager.class);
+        RemoteStorageManager rsmManager = mock(RemoteStorageManager.class);
         RemoteLogSegmentMetadata segmentMetadata = mock(RemoteLogSegmentMetadata.class);
         LeaderEpochFileCache cache = mock(LeaderEpochFileCache.class);
         when(cache.epochForOffset(anyLong())).thenReturn(OptionalInt.of(1));
@@ -3846,7 +3851,7 @@ public class RemoteLogManagerTest {
     public void testReadForFirstBatchInLogCompaction() throws RemoteStorageException, IOException {
         FileInputStream fileInputStream = mock(FileInputStream.class);
         RemoteLogInputStream remoteLogInputStream = mock(RemoteLogInputStream.class);
-        ClassLoaderAwareRemoteStorageManager rsmManager = mock(ClassLoaderAwareRemoteStorageManager.class);
+        RemoteStorageManager rsmManager = mock(RemoteStorageManager.class);
         RemoteLogSegmentMetadata segmentMetadata = mock(RemoteLogSegmentMetadata.class);
         LeaderEpochFileCache cache = mock(LeaderEpochFileCache.class);
         when(cache.epochForOffset(anyLong())).thenReturn(OptionalInt.of(1));
@@ -3918,6 +3923,72 @@ public class RemoteLogManagerTest {
             // Verify that the byte buffer has capacity equal to the size of the first batch
             assertEquals(recordBatchSizeInBytes, capture.getValue().capacity());
 
+        }
+    }
+
+    @Test
+    public void testReadClosesRemoteSegmentInputStreamWhenReadingBatchFails() throws RemoteStorageException, IOException {
+        FileInputStream fileInputStream = mock(FileInputStream.class);
+        RemoteLogInputStream remoteLogInputStream = mock(RemoteLogInputStream.class);
+        RemoteStorageManager rsmManager = mock(RemoteStorageManager.class);
+        RemoteLogSegmentMetadata segmentMetadata = mock(RemoteLogSegmentMetadata.class);
+        LeaderEpochFileCache cache = mock(LeaderEpochFileCache.class);
+        when(cache.epochForOffset(anyLong())).thenReturn(OptionalInt.of(1));
+        when(mockLog.leaderEpochCache()).thenReturn(cache);
+
+        int fetchOffset = 0;
+        int fetchMaxBytes = 10;
+
+        FetchRequest.PartitionData partitionData = new FetchRequest.PartitionData(
+                Uuid.randomUuid(), fetchOffset, 0, fetchMaxBytes, Optional.empty()
+        );
+
+        when(rsmManager.fetchLogSegment(any(), anyInt())).thenReturn(fileInputStream);
+        when(segmentMetadata.topicIdPartition()).thenReturn(new TopicIdPartition(Uuid.randomUuid(), tp));
+        // Reading the batch fails, as it would for a corrupted remote segment or when the remote
+        // storage plugin hits an I/O error part-way through the segment.
+        when(remoteLogInputStream.nextBatch()).thenThrow(new CorruptRecordException("Simulated corrupt batch"));
+
+        RemoteStorageFetchInfo fetchInfo = new RemoteStorageFetchInfo(
+                0, true, tpId, partitionData, FetchIsolation.HIGH_WATERMARK
+        );
+
+        try (RemoteLogManager remoteLogManager = new RemoteLogManager(
+                config,
+                brokerId,
+                logDir,
+                clusterId,
+                time,
+                tp -> Optional.of(mockLog),
+                (topicPartition, offset) -> {
+                },
+                brokerTopicStats,
+                metrics,
+                endPoint) {
+            @Override
+            public RemoteStorageManager createRemoteStorageManager() {
+                return rsmManager;
+            }
+            @Override
+            public RemoteLogMetadataManager createRemoteLogMetadataManager() {
+                return remoteLogMetadataManager;
+            }
+            @Override
+            public Optional<RemoteLogSegmentMetadata> fetchRemoteLogSegmentMetadata(TopicPartition topicPartition, int epochForOffset, long offset) {
+                return Optional.of(segmentMetadata);
+            }
+            @Override
+            public RemoteLogInputStream getRemoteLogInputStream(InputStream in) {
+                return remoteLogInputStream;
+            }
+            @Override
+            int lookupPositionForOffset(RemoteLogSegmentMetadata remoteLogSegmentMetadata, long offset) {
+                return 1;
+            }
+        }) {
+            assertThrows(CorruptRecordException.class, () -> remoteLogManager.read(fetchInfo));
+            // The segment stream must be closed even though no batch was successfully read from it.
+            verify(fileInputStream).close();
         }
     }
 
@@ -4451,11 +4522,65 @@ public class RemoteLogManagerTest {
                 brokerTopicStats,
                 metrics,
                 endPoint)) {
-            assertInstanceOf(MonitorableNoOpRemoteStorageManager.class, remoteLogManager.storageManager());
-            assertInstanceOf(MonitorableNoOpRemoteLogMetadataManager.class, remoteLogManager.remoteLogMetadataManager());
+            MonitorableNoOpRemoteStorageManager rsm =
+                    assertInstanceOf(MonitorableNoOpRemoteStorageManager.class, remoteLogManager.storageManager());
+            MonitorableNoOpRemoteLogMetadataManager rlmm =
+                    assertInstanceOf(MonitorableNoOpRemoteLogMetadataManager.class, remoteLogManager.remoteLogMetadataManager());
 
-            assertTrue(((MonitorableNoOpRemoteStorageManager) remoteLogManager.storageManager()).pluginMetrics);
-            assertTrue(((MonitorableNoOpRemoteLogMetadataManager) remoteLogManager.remoteLogMetadataManager()).pluginMetrics);
+            assertTrue(rsm.pluginMetrics);
+            assertTrue(rlmm.pluginMetrics);
+
+            assertEquals(Map.of(
+                    "config", RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_NAME_PROP,
+                    "class", MonitorableNoOpRemoteStorageManager.class.getSimpleName()), rsm.tags);
+            assertEquals(Map.of(
+                    "config", RemoteLogManagerConfig.REMOTE_LOG_METADATA_MANAGER_CLASS_NAME_PROP,
+                    "class", MonitorableNoOpRemoteLogMetadataManager.class.getSimpleName()), rlmm.tags);
+        }
+    }
+
+    @Test
+    public void testMonitorableRemoteLogStorageManagerWithClassPath() throws Exception {
+        // The directory is empty, so the plugin classes are still loaded through the parent class loader
+        String classPath = TestUtils.tempDirectory().getAbsolutePath();
+        Properties props = new Properties();
+        appendRLMConfig(props);
+        props.put(RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_NAME_PROP, MonitorableNoOpRemoteStorageManager.class.getName());
+        props.put(RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_PATH_PROP, classPath);
+        props.put(RemoteLogManagerConfig.REMOTE_LOG_METADATA_MANAGER_CLASS_NAME_PROP, MonitorableNoOpRemoteLogMetadataManager.class.getName());
+        props.put(RemoteLogManagerConfig.REMOTE_LOG_METADATA_MANAGER_CLASS_PATH_PROP, classPath);
+        config = configs(props);
+
+        try (RemoteLogManager remoteLogManager = new RemoteLogManager(
+                config,
+                brokerId,
+                logDir,
+                clusterId,
+                time,
+                tp -> Optional.of(mockLog),
+                (topicPartition, offset) -> {
+                },
+                brokerTopicStats,
+                metrics,
+                endPoint)) {
+            ClassLoaderAwareRemoteStorageManager rsmWrapper =
+                    assertInstanceOf(ClassLoaderAwareRemoteStorageManager.class, remoteLogManager.storageManager());
+            ClassLoaderAwareRemoteLogMetadataManager rlmmWrapper =
+                    assertInstanceOf(ClassLoaderAwareRemoteLogMetadataManager.class, remoteLogManager.remoteLogMetadataManager());
+            MonitorableNoOpRemoteStorageManager rsm =
+                    assertInstanceOf(MonitorableNoOpRemoteStorageManager.class, rsmWrapper.delegate());
+            MonitorableNoOpRemoteLogMetadataManager rlmm =
+                    assertInstanceOf(MonitorableNoOpRemoteLogMetadataManager.class, rlmmWrapper.delegate());
+
+            assertTrue(rsm.pluginMetrics, "RemoteStorageManager did not receive PluginMetrics");
+            assertTrue(rlmm.pluginMetrics, "RemoteLogMetadataManager did not receive PluginMetrics");
+
+            assertEquals(Map.of(
+                    "config", RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_NAME_PROP,
+                    "class", MonitorableNoOpRemoteStorageManager.class.getSimpleName()), rsm.tags);
+            assertEquals(Map.of(
+                    "config", RemoteLogManagerConfig.REMOTE_LOG_METADATA_MANAGER_CLASS_NAME_PROP,
+                    "class", MonitorableNoOpRemoteLogMetadataManager.class.getSimpleName()), rlmm.tags);
         }
     }
 
@@ -4496,6 +4621,49 @@ public class RemoteLogManagerTest {
         }
     }
 
+    @ParameterizedTest(name = "logStartOffset={0}, localLogStartOffset={1}, earliestEpochEntryStartOffset={2}")
+    @CsvSource(value = {
+        // the cache covers the remote range
+        "10, 100, 10, false",
+        "10, 100, 5, false",
+        // the cache lost the entries of the remote range, fully or partly
+        "10, 100, 100, true",
+        "10, 100, 50, true",
+        "10, 100, -1, true",
+        // no remote range
+        "100, 100, 150, false",
+        "0, 0, -1, false"
+    })
+    public void testIsLeaderEpochCacheMissingRemoteEntries(long logStartOffset,
+                                                          long localLogStartOffset,
+                                                          long earliestEpochEntryStartOffset,
+                                                          boolean expected) {
+        checkpoint.write(earliestEpochEntryStartOffset < 0 ? List.of() : List.of(new EpochEntry(0, earliestEpochEntryStartOffset)));
+        UnifiedLog log = mock(UnifiedLog.class);
+        when(log.logStartOffset()).thenReturn(logStartOffset);
+        when(log.localLogStartOffset()).thenReturn(localLogStartOffset);
+        when(log.leaderEpochCache()).thenReturn(new LeaderEpochFileCache(tp, checkpoint, scheduler));
+
+        assertEquals(expected, RemoteLogManager.isLeaderEpochCacheMissingRemoteEntries(log));
+    }
+
+    @Test
+    public void testWarnOnBecomingLeaderWhenLeaderEpochCacheMissesRemoteRange() {
+        TopicPartitionLog leaderPartition = mockPartition(leaderTopicIdPartition);
+        UnifiedLog log = leaderPartition.unifiedLog().get();
+        checkpoint.write(List.of(new EpochEntry(5, 100L)));
+        when(log.leaderEpochCache()).thenReturn(new LeaderEpochFileCache(tp, checkpoint, scheduler));
+        when(log.topicPartition()).thenReturn(leaderTopicIdPartition.topicPartition());
+        when(log.logStartOffset()).thenReturn(10L);
+        when(log.localLogStartOffset()).thenReturn(100L);
+
+        try (LogCaptureAppender appender = LogCaptureAppender.createAndRegister(RemoteLogManager.class)) {
+            remoteLogManager.onLeadershipChange(Set.of(leaderPartition), Set.of(), topicIds);
+            assertTrue(appender.getEvents().stream().anyMatch(event -> "WARN".equals(event.getLevel())
+                    && event.getMessage().contains("does not cover the remote log range [10, 100)")));
+        }
+    }
+
     private TopicPartitionLog mockPartition(TopicIdPartition topicIdPartition) {
         TopicPartition tp = topicIdPartition.topicPartition();
         TopicPartitionLog partition = mock(TopicPartitionLog.class);
@@ -4523,19 +4691,23 @@ public class RemoteLogManagerTest {
 
     public static class MonitorableNoOpRemoteStorageManager extends NoOpRemoteStorageManager implements Monitorable {
         public boolean pluginMetrics = false;
+        public Map<String, String> tags = Map.of();
 
         @Override
         public void withPluginMetrics(PluginMetrics metrics) {
             pluginMetrics = true;
+            tags = metrics.metricName("test-metric", "", new LinkedHashMap<>()).tags();
         }
     }
 
     public static class MonitorableNoOpRemoteLogMetadataManager extends NoOpRemoteLogMetadataManager implements Monitorable {
         public boolean pluginMetrics = false;
+        public Map<String, String> tags = Map.of();
 
         @Override
         public void withPluginMetrics(PluginMetrics metrics) {
             pluginMetrics = true;
+            tags = metrics.metricName("test-metric", "", new LinkedHashMap<>()).tags();
         }
     }
 

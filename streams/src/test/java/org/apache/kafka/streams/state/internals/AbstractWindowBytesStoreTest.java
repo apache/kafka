@@ -1188,4 +1188,32 @@ public abstract class AbstractWindowBytesStoreTest {
     private ProcessorRecordContext createRecordContext(final long time) {
         return new ProcessorRecordContext(time, 0, 0, "topic", new RecordHeaders());
     }
+
+    @Test
+    public void shouldRegisterStoreBeforeMarkingItOpen() {
+        final Properties streamsConfig = StreamsTestUtils.getStreamsConfig();
+        if (transactional()) {
+            streamsConfig.put(StreamsConfig.TRANSACTIONAL_STATE_STORES_CONFIG, true);
+        }
+        final InternalMockProcessorContext<?, ?> newContext = new InternalMockProcessorContext<>(
+            TestUtils.tempDirectory(),
+            Serdes.String(),
+            Serdes.Integer(),
+            new MockRecordCollector(),
+            new ThreadCache(
+                new LogContext("testCache"),
+                0,
+                new MockStreamsMetrics(new Metrics())),
+            new StreamsConfig(streamsConfig));
+        newContext.setTime(1L);
+
+        final WindowStore<Integer, String> store =
+            buildWindowStore(RETENTION_PERIOD, WINDOW_SIZE, false, Serdes.Integer(), Serdes.String());
+        try {
+            assertFalse(StateStoreInitTestUtils.isOpenWhenRegistered(store, newContext));
+            assertTrue(store.isOpen());
+        } finally {
+            store.close();
+        }
+    }
 }
