@@ -180,8 +180,8 @@ Broker, client, and Connect properties files contain keystore passwords, SASL cr
 
 The components built on top of the Kafka clients have their own security models, covered on separate pages:
 
-- [Kafka Connect](../security-model-connect)
-- [Kafka Streams](../security-model-streams)
+- [Kafka Connect](../security/security-model-connect.md)
+- [Kafka Streams](../security/security-model-streams.md)
 
 ## Development and Test Tooling
 
@@ -216,7 +216,7 @@ The following follow directly from the model above and are not, on their own, se
 - **Changing the cluster's state with write access to an internal topic.** A principal with `WRITE` on an internal topic, including through a wildcard or prefixed ACL, is trusted with the state in that topic. The `__admin_client` client id does not bypass authorization (see Internal Topics above).
 - **Members of a group affecting each other.** Principals with `READ` on the same group are trusted with respect to each other. This includes replacing a static member by joining with its `group.instance.id` (see Groups above).
 - **Findings in development and test tooling.** Issues in `tools`, `bin`, Trogdor, `tests`, and similar are out of scope (see Development and Test Tooling above).
-- **Kafka Streams application-level issues.** Streams runs inside the user's application, so its security boundary is the application's, not the broker's (see the [Kafka Streams security model](../security-model-streams)).
+- **Kafka Streams application-level issues.** Streams runs inside the user's application, so its security boundary is the application's, not the broker's (see the [Kafka Streams security model](../security/security-model-streams.md)).
 
 ## Reporting Security Issues
 
