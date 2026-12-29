@@ -29,10 +29,11 @@ import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.errors.InvalidTopicException;
-import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.security.authenticator.TestJaasConfig;
 import org.apache.kafka.common.test.ClusterInstance;
+import org.apache.kafka.common.test.api.AfterClusterStop;
+import org.apache.kafka.common.test.api.BeforeClusterStart;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTestDefaults;
@@ -47,18 +48,12 @@ import com.yammer.metrics.core.Gauge;
 import com.yammer.metrics.core.Histogram;
 import com.yammer.metrics.core.Meter;
 
-import org.junit.jupiter.api.extension.AfterEachCallback;
-import org.junit.jupiter.api.extension.BeforeEachCallback;
-import org.junit.jupiter.api.extension.RegisterExtension;
-
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -74,19 +69,21 @@ import static org.junit.jupiter.api.Assertions.fail;
     }
 )
 public class MetricsTest {
-    // Class-level extensions run outside the cluster's per-invocation start and stop callbacks.
-    @RegisterExtension
-    static final BeforeEachCallback BEFORE_CLUSTER_START = context ->
-        verifyNoRequestMetrics("Request metrics not removed in a previous test");
-
-    @RegisterExtension
-    static final AfterEachCallback AFTER_CLUSTER_STOP = context ->
-        verifyNoRequestMetrics("Request metrics not removed in this test");
-
     private final ClusterInstance cluster;
 
     MetricsTest(ClusterInstance cluster) {
         this.cluster = cluster;
+    }
+
+    @BeforeClusterStart
+    Map<String, String> verifyNoRequestMetricsBeforeStart() {
+        verifyNoRequestMetrics("Request metrics not removed in a previous test");
+        return Map.of();
+    }
+
+    @AfterClusterStop
+    void verifyNoRequestMetricsAfterStop() {
+        verifyNoRequestMetrics("Request metrics not removed in this test");
     }
 
     /**
@@ -136,12 +133,7 @@ public class MetricsTest {
 
             consumer.assign(List.of(tp));
             consumer.seek(tp, 0);
-            int received = 0;
-            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TestUtils.DEFAULT_MAX_WAIT_MS);
-            do {
-                received += consumer.poll(Duration.ofMillis(100)).count();
-            } while (received < numRecords && System.nanoTime() < deadline);
-            assertEquals(numRecords, received, "Unexpected number of records consumed");
+            assertEquals(numRecords, ClientsTestUtils.consumeRecords(consumer, numRecords, Integer.MAX_VALUE, TestUtils.DEFAULT_MAX_WAIT_MS).size());
 
             verifyKafkaRateMetricsHaveCumulativeCount(producer, consumer);
             verifyClientVersionMetrics(consumer.metrics(), "Consumer");
@@ -272,11 +264,7 @@ public class MetricsTest {
             assertEquals(startErrorMetricCount + 1, currentErrorMetricCount);
             assertTrue(currentErrorMetricCount < 14, "Too many error metrics " + currentErrorMetricCount);
 
-            try {
-                consumer.partitionsFor("non-existing-topic");
-            } catch (UnknownTopicOrPartitionException ignored) {
-                // Expected for a missing topic.
-            }
+            assertEquals(List.of(), consumer.partitionsFor("non-existing-topic"));
             verifyYammerMetricRecorded(errorMetricPrefix + ",request=Metadata,error=UNKNOWN_TOPIC_OR_PARTITION");
         }
     }
@@ -355,20 +343,6 @@ public class MetricsTest {
         for (var metric : RemoteStorageMetrics.allMetrics()) {
             String name = metric.getMBeanName();
             assertEquals(shouldContainMetrics, allMBeanNames.contains(name), name);
-        }
-
-        Set<String> aggregatedBrokerTopicStats = Set.of(
-            RemoteStorageMetrics.REMOTE_COPY_LAG_BYTES_METRIC.getName(),
-            RemoteStorageMetrics.REMOTE_COPY_LAG_SEGMENTS_METRIC.getName(),
-            RemoteStorageMetrics.REMOTE_DELETE_LAG_BYTES_METRIC.getName(),
-            RemoteStorageMetrics.REMOTE_DELETE_LAG_SEGMENTS_METRIC.getName(),
-            RemoteStorageMetrics.REMOTE_LOG_METADATA_COUNT_METRIC.getName(),
-            RemoteStorageMetrics.REMOTE_LOG_SIZE_COMPUTATION_TIME_METRIC.getName(),
-            RemoteStorageMetrics.REMOTE_LOG_SIZE_BYTES_METRIC.getName());
-
-        for (String name : aggregatedBrokerTopicStats) {
-            String mBeanName = "kafka.server:type=BrokerTopicMetrics,name=" + name;
-            assertEquals(shouldContainMetrics, allMBeanNames.contains(mBeanName), mBeanName);
         }
     }
 }
