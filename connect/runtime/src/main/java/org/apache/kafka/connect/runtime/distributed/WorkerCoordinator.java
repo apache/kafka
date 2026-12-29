@@ -20,6 +20,9 @@ import org.apache.kafka.clients.GroupRebalanceConfig;
 import org.apache.kafka.clients.consumer.CloseOptions;
 import org.apache.kafka.clients.consumer.internals.AbstractCoordinator;
 import org.apache.kafka.clients.consumer.internals.ConsumerNetworkClient;
+import org.apache.kafka.clients.consumer.internals.RequestFuture;
+import org.apache.kafka.clients.consumer.internals.RequestFutureListener;
+import org.apache.kafka.common.errors.RebalanceInProgressException;
 import org.apache.kafka.common.metrics.Measurable;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.requests.JoinGroupRequest;
@@ -28,6 +31,7 @@ import org.apache.kafka.common.utils.Timer;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.connect.storage.ClusterConfigState;
 import org.apache.kafka.connect.storage.ConfigBackingStore;
+import org.apache.kafka.connect.util.Callback;
 import org.apache.kafka.connect.util.ConnectorTaskId;
 
 import org.slf4j.Logger;
@@ -71,6 +75,11 @@ public class WorkerCoordinator extends AbstractCoordinator implements Closeable 
     private final ConnectAssignor eagerAssignor;
     private final ConnectAssignor incrementalAssignor;
     private final int coordinatorDiscoveryTimeoutMs;
+
+    // Health checks that are not covered by a heartbeat yet. Guarded by this.
+    private final List<Callback<Void>> pendingHealthChecks = new ArrayList<>();
+    // Whether a heartbeat sent for health checks is still awaiting its response. Guarded by this.
+    private boolean healthCheckInFlight = false;
 
     /**
      * Initialize the coordination manager.
@@ -176,6 +185,51 @@ public class WorkerCoordinator extends AbstractCoordinator implements Closeable 
             elapsed = now - start;
             remaining = timeout - elapsed;
         } while (remaining > 0);
+    }
+
+    /**
+     * Send a heartbeat to the group coordinator without waiting for the next regular one, and complete the callback
+     * once the coordinator has responded to it. This method does not block; the response is handled by a later poll.
+     * <p>
+     * At most one of these heartbeats is in flight at a time. Health checks that arrive in the meantime share the
+     * next one, since the response to a heartbeat that was sent before a health check began proves nothing about it.
+     *
+     * @param callback invoked without an error if the coordinator responded and still knows this worker, which
+     *                 includes the response that the group is rebalancing, and with the error otherwise
+     */
+    public synchronized void healthCheck(Callback<Void> callback) {
+        pendingHealthChecks.add(callback);
+        maybeSendHealthCheckHeartbeat();
+    }
+
+    private synchronized void maybeSendHealthCheckHeartbeat() {
+        if (healthCheckInFlight || pendingHealthChecks.isEmpty())
+            return;
+
+        List<Callback<Void>> healthChecks = List.copyOf(pendingHealthChecks);
+        pendingHealthChecks.clear();
+        healthCheckInFlight = true;
+
+        // A heartbeat is only meaningful for a member of the group
+        boolean canHeartbeat = !coordinatorUnknown() && generationIfStable() != null;
+        RequestFuture<Void> heartbeat = canHeartbeat ? sendHeartbeatRequest() : RequestFuture.coordinatorNotAvailable();
+        heartbeat.addListener(new RequestFutureListener<>() {
+            @Override
+            public void onSuccess(Void value) {
+                completeHealthChecks(healthChecks, null);
+            }
+
+            @Override
+            public void onFailure(RuntimeException e) {
+                completeHealthChecks(healthChecks, e instanceof RebalanceInProgressException ? null : e);
+            }
+        });
+    }
+
+    private synchronized void completeHealthChecks(List<Callback<Void>> healthChecks, RuntimeException error) {
+        healthCheckInFlight = false;
+        healthChecks.forEach(healthCheck -> healthCheck.onCompletion(error, null));
+        maybeSendHealthCheckHeartbeat();
     }
 
     @Override
