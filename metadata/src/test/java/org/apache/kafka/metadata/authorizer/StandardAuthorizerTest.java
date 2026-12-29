@@ -1105,6 +1105,8 @@ public class StandardAuthorizerTest {
         assertFalse(StandardAuthorizerData.matchesPrincipal("User:alic", alice));
         assertFalse(StandardAuthorizerData.matchesPrincipal("User:alice2", alice));
         assertFalse(StandardAuthorizerData.matchesPrincipal("Group:alice", alice));
+        assertFalse(StandardAuthorizerData.matchesPrincipal("User:carol", alice));
+        assertFalse(StandardAuthorizerData.matchesPrincipal("Role:alice", alice));
 
         KafkaPrincipal colonInName = new KafkaPrincipal(KafkaPrincipal.USER_TYPE, "cn=a:b");
         assertTrue(StandardAuthorizerData.matchesPrincipal("User:cn=a:b", colonInName));
