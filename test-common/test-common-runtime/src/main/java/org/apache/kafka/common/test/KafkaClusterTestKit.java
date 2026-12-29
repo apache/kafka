@@ -615,7 +615,8 @@ public class KafkaClusterTestKit implements AutoCloseable {
      * {@link SharedServer}/{@link BrokerServer} pair is created from the previous broker's
      * {@link MetaPropertiesEnsemble} and socket factory, but with a {@link KafkaConfig} derived
      * from the previous one with {@code propOverrides} applied on top. A listener moves to a
-     * different port only if {@code propOverrides} sets a non-zero port for it.
+     * different port only if {@code propOverrides} sets a non-zero port for it. An override of
+     * {@code listeners} replaces the whole value, so it must list every listener of the broker.
      *
      * @param nodeId         The ID of the broker to restart.
      * @param propOverrides  Configs to override in the broker's static configuration.

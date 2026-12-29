@@ -307,7 +307,9 @@ public class ClientRebootstrapTest {
     public void testRebootstrapOnMetadataClusterCheckFail(ClusterInstance clusterInstance) throws ExecutionException, InterruptedException {
         clusterInstance.createTopic(TOPIC, 2, (short) 1);
 
-        try (var producer = clusterInstance.producer()) {
+        // Keep the producer from rebootstrapping by itself while both brokers are down. Otherwise it forgets the
+        // stale node ID, and the broker has nothing to check in the ApiVersions request.
+        try (var producer = clusterInstance.producer(Map.of(ProducerConfig.RECONNECT_BACKOFF_MS_CONFIG, 0L))) {
             var recordMetadata0 = producer.send(new ProducerRecord<>(TOPIC, 0, null, "value 0".getBytes())).get();
             assertEquals(0, recordMetadata0.offset());
             var recordMetadata1 = producer.send(new ProducerRecord<>(TOPIC, 1, null, "value 1".getBytes())).get();
