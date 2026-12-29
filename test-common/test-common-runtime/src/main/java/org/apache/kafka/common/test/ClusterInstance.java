@@ -83,7 +83,11 @@ public interface ClusterInstance {
     Map<Integer, ControllerServer> controllers();
 
     /**
-     * The immutable cluster configuration used to create this cluster.
+     * The immutable cluster configuration used to create this cluster, including the server properties returned by
+     * the {@link org.apache.kafka.common.test.api.BeforeClusterStart} methods.
+     *
+     * @throws IllegalStateException if the cluster has not started yet, for example in the constructor of the test
+     *                               class or in a {@link org.apache.kafka.common.test.api.BeforeClusterStart} method
      */
     ClusterConfig config();
 

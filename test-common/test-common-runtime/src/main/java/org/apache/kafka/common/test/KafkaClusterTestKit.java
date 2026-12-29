@@ -28,6 +28,9 @@ import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.config.AbstractConfig;
+import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.config.ConfigTransformer;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.common.metadata.FeatureLevelRecord;
@@ -51,6 +54,7 @@ import org.apache.kafka.raft.QuorumConfig;
 import org.apache.kafka.server.KafkaRaftManager;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
 import org.apache.kafka.server.common.MetadataVersion;
+import org.apache.kafka.server.config.AbstractKafkaConfig;
 import org.apache.kafka.server.config.ServerConfigs;
 import org.apache.kafka.server.fault.FaultHandler;
 import org.apache.kafka.storage.internals.log.CleanerConfig;
@@ -71,7 +75,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -235,6 +238,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
             if (controllerNode != null) {
                 props.putAll(controllerNode.propertyOverrides());
             }
+            maybeSetPlainJaasConfig(props);
             props.putIfAbsent(ServerConfigs.UNSTABLE_FEATURE_VERSIONS_ENABLE_CONFIG, "true");
             props.putIfAbsent(ServerConfigs.UNSTABLE_API_VERSIONS_ENABLE_CONFIG, "true");
             return new KafkaConfig(props, false);
@@ -278,41 +282,32 @@ public class KafkaClusterTestKit implements AutoCloseable {
             return false;
         }
 
-        private Optional<File> maybeSetupJaasFile() throws Exception {
-            if ((brokerSecurityProtocol.equals(SecurityProtocol.SASL_PLAINTEXT.name) ||
-                    brokerSecurityProtocol.equals(SecurityProtocol.SASL_SSL.name)) &&
-                    isPlainSaslMechanism(configProps)) {
-                File file = JaasUtils.writeJaasContextsToFile(Set.of(
-                    new JaasUtils.JaasSection(JaasUtils.KAFKA_SERVER_CONTEXT_NAME,
-                        List.of(
-                            JaasUtils.plainLoginModule(
-                                JaasUtils.KAFKA_PLAIN_ADMIN,
-                                JaasUtils.KAFKA_PLAIN_ADMIN_PASSWORD,
-                                true,
-                                Map.of(
-                                    JaasUtils.KAFKA_PLAIN_USER1, JaasUtils.KAFKA_PLAIN_USER1_PASSWORD,
-                                    JaasUtils.KAFKA_PLAIN_ADMIN, JaasUtils.KAFKA_PLAIN_ADMIN_PASSWORD)
-                            )
-                        )
-                    )
-                ));
-                JaasUtils.refreshJavaLoginConfigParam(file);
-                return Optional.of(file);
+        private static void maybeSetPlainJaasConfig(Map<String, Object> props) {
+            String key = SocketServerConfigs.LISTENER_SECURITY_PROTOCOL_MAP_CONFIG;
+            String protocols = (String) ConfigDef.parseType(key, props.get(key), ConfigDef.Type.STRING);
+            if (protocols != null && ConfigTransformer.DEFAULT_PATTERN.matcher(protocols).find()) {
+                // Use the same resolved mapping for JAAS defaults and the node's KafkaConfig.
+                var resolved = new AbstractConfig(new ConfigDef(), Map.of(key, protocols), props, false);
+                protocols = resolved.originalsStrings().get(key);
+                props.put(key, protocols);
             }
-            return Optional.empty();
+            // Include listeners used only for outbound connections, such as the controller listener on a broker.
+            AbstractKafkaConfig.getMap(key, protocols).forEach((name, protocol) -> {
+                if (SecurityProtocol.SASL_PLAINTEXT.name.equalsIgnoreCase(protocol) ||
+                    SecurityProtocol.SASL_SSL.name.equalsIgnoreCase(protocol)) {
+                    String prefix = ListenerName.normalised(name).saslMechanismConfigPrefix("PLAIN");
+                    props.putIfAbsent(prefix + SaslConfigs.SASL_JAAS_CONFIG, JaasUtils.PLAIN_SERVER_JAAS_CONFIG);
+                }
+            });
         }
 
         public KafkaClusterTestKit build() throws Exception {
             Map<Integer, ControllerServer> controllers = new HashMap<>();
             Map<Integer, BrokerServer> brokers = new HashMap<>();
             Map<Integer, SharedServer> jointServers = new HashMap<>();
-            Optional<File> jaasFile = maybeSetupJaasFile();
             SslManager sslManager = new SslManager();
             Map<String, Object> sslConfig = sslManager.createSslConfig();
             AutoCloseable cleanup = () -> {
-                if (jaasFile.isPresent()) {
-                    Utils.delete(jaasFile.get());
-                }
                 sslManager.close();
                 nodes.deleteTemporaryBaseDirectory();
             };
@@ -604,6 +599,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
             throw e;
         }
         waitForReadyBrokers();
+        waitForRegisteredControllers();
     }
 
     /**
@@ -693,6 +689,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
             broker.awaitShutdown();
             var props = new HashMap<>(broker.config().originals());
             props.putAll(propOverrides);
+            Builder.maybeSetPlainJaasConfig(props);
             var newConfig = new KafkaConfig(props, false);
             var sharedServer = new SharedServer(
                 newConfig,
@@ -742,6 +739,39 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 liveBrokers.stream().map(BrokerServer::metadataCache)
                     .allMatch(cache -> liveBrokers.stream().map(b -> b.config().brokerId()).allMatch(cache::hasAliveBroker)),
             "Failed to wait for publisher to publish the metadata update to each broker.");
+    }
+
+    /**
+     * Wait until every controller has observed a current registration for all controllers in the
+     * quorum. Controllers register themselves asynchronously after startup, so without this wait
+     * {@link #startup()} could return before those registrations are committed.
+     */
+    private void waitForRegisteredControllers() throws InterruptedException {
+        TestUtils.waitForCondition(
+            () -> controllers.values().stream().allMatch(this::seesAllControllerRegistrations),
+            60_000,
+            "Failed to wait for all controllers to be registered.");
+    }
+
+    private boolean seesAllControllerRegistrations(ControllerServer observer) {
+        // Use the finalized metadata.version rather than the bootstrap one, since the latter is
+        // ignored when the cluster starts from already formatted directories.
+        Optional<MetadataVersion> metadataVersion =
+            observer.metadataCache().currentImage().features().metadataVersion();
+        if (metadataVersion.isEmpty()) {
+            return false;
+        }
+        if (!metadataVersion.get().isControllerRegistrationSupported()) {
+            // Controllers never register themselves with this metadata.version.
+            return true;
+        }
+        var registrations = observer.registrationsPublisher().controllers();
+        return controllers.entrySet().stream().allMatch(entry -> {
+            // Compare the incarnation id to ignore registrations left by previous incarnations.
+            var registration = registrations.get(entry.getKey());
+            return registration != null &&
+                registration.incarnationId().equals(entry.getValue().incarnationId());
+        });
     }
 
     public Admin admin() {

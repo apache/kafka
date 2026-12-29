@@ -507,14 +507,6 @@ public class GetOffsetShellTest {
         assertEquals(1, exitStatus[0]);
     }
 
-    private List<Row> expectedOffsetsWithInternal() {
-        List<Row> consOffsets = IntStream.range(0, 4)
-                .mapToObj(i -> new Row("__consumer_offsets", i, 0L))
-                .toList();
-
-        return Stream.concat(consOffsets.stream(), expectedTestTopicOffsets().stream()).toList();
-    }
-
     private List<Row> expectedTestTopicOffsets() {
         List<Row> offsets = new ArrayList<>(topicCount + 1);
 

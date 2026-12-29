@@ -71,7 +71,19 @@ public class Plugin<T> implements Supplier<T>, AutoCloseable {
      * @return the plugin
      */
     public static <T> Plugin<T> wrapInstance(T instance, Metrics metrics, String key) {
-        return wrapInstance(instance, metrics, () -> tags(key, instance));
+        return wrapInstance(instance, metrics, () -> tags(key, instance.getClass()));
+    }
+
+    /**
+     * Wrap an instance into a Plugin.
+     * @param instance the instance to wrap
+     * @param metrics the metrics
+     * @param key the value for the <code>config</code> tag
+     * @param pluginClass the class to use for the <code>class</code> tag
+     * @return the plugin
+     */
+    public static <T> Plugin<T> wrapInstance(T instance, Metrics metrics, String key, Class<?> pluginClass) {
+        return wrapInstance(instance, metrics, () -> tags(key, pluginClass));
     }
 
     /**
@@ -85,17 +97,17 @@ public class Plugin<T> implements Supplier<T>, AutoCloseable {
      */
     public static <T> Plugin<T> wrapInstance(T instance, Metrics metrics, String key, String name, String value) {
         Supplier<Map<String, String>> tagsSupplier = () -> {
-            Map<String, String> tags = tags(key, instance);
+            Map<String, String> tags = tags(key, instance.getClass());
             tags.put(name, value);
             return tags;
         };
         return wrapInstance(instance, metrics, tagsSupplier);
     }
 
-    private static <T> Map<String, String> tags(String key, T instance) {
+    private static Map<String, String> tags(String key, Class<?> pluginClass) {
         Map<String, String> tags = new LinkedHashMap<>();
         tags.put("config", key);
-        tags.put("class", instance.getClass().getSimpleName());
+        tags.put("class", pluginClass.getSimpleName());
         return tags;
     }
 

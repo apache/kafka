@@ -25,5 +25,11 @@ type: docs
  limitations under the License.
 -->
 
+Configure the same ranges and defaults for group settings on all brokers and controllers, including dedicated controllers.
+The active controller validates group overrides against its own limits. The broker acting as the group coordinator applies its local limits.
 
-Below is the group configuration: {{< include-html file="/static/{version}/generated/group_config.html" >}} 
+For example, the controller may accept a `consumer.session.timeout.ms` override of 45000 even if the coordinator's
+`group.consumer.max.session.timeout.ms` is 30000. The coordinator caps the timeout at 30000 ms and logs a warning,
+while `kafka-configs.sh --describe` still shows the configured value of 45000.
+
+{{< include-html file="/static/{version}/generated/group_config.html" >}}

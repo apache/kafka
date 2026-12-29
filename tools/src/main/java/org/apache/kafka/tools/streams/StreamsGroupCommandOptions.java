@@ -313,6 +313,9 @@ public class StreamsGroupCommandOptions extends CommandDefaultOptions {
     private void checkDeleteInternalTopicsArgs() {
         if (options.has(deleteAllInternalTopicsOpt)) {
             checkDeleteAllInternalTopicsArgs();
+        } else if (options.has(deleteInternalTopicOpt) && options.has(deleteOpt)) {
+            CommandLineUtils.printUsageAndExit(parser,
+                "Option " + deleteInternalTopicOpt + " can't be used with " + deleteOpt + ". Use " + deleteAllInternalTopicsOpt + " instead.");
         } else if (options.has(deleteInternalTopicOpt) && (!options.has(resetOffsetsOpt) || !options.has(executeOpt))) {
             CommandLineUtils.printUsageAndExit(parser,
                 "Option " + deleteInternalTopicOpt + " takes " + resetOffsetsOpt + " when " + executeOpt + " is used.");

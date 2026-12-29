@@ -1291,10 +1291,6 @@ public class DescribeConsumerGroupTest {
         return Arrays.stream(output.trim().split("\\s+")).toList().equals(expectedKeys);
     }
 
-    private boolean checkStateArgsOutput(String output) {
-        return output.contains("COORDINATOR (ID)") && output.contains("ASSIGNMENT-STRATEGY") && output.contains("STATE") && output.contains("#MEMBERS");
-    }
-
     private boolean checkMembersArgsHeaderOutput(String output, boolean verbose) {
         List<String> expectedKeys = verbose ?
             List.of("GROUP", "CONSUMER-ID", "HOST", "CLIENT-ID", "#PARTITIONS", "CURRENT-EPOCH", "CURRENT-ASSIGNMENT", "TARGET-EPOCH", "TARGET-ASSIGNMENT") :

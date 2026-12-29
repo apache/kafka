@@ -41,9 +41,7 @@ import org.apache.kafka.common.internals.UnsupportedProtocolFieldException;
 import org.apache.kafka.common.message.AddOffsetsToTxnRequestData;
 import org.apache.kafka.common.message.AddOffsetsToTxnResponseData;
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTopic;
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTopicCollection;
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTransaction;
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTransactionCollection;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData;
 import org.apache.kafka.common.message.AddRaftVoterRequestData;
 import org.apache.kafka.common.message.AddRaftVoterResponseData;
@@ -348,10 +346,10 @@ public class RequestResponseTest {
         toSkip.put(DESCRIBE_LOG_DIRS, List.of((short) 0, (short) 1, (short) 2));
         // ElectLeaders v0 does not have a top level error field, when accessing it, it defaults to NONE
         toSkip.put(ELECT_LEADERS, List.of((short) 0));
-        // UnregisterBroker v0 contains the error message in the response
-        toSkip.put(UNREGISTER_BROKER, List.of((short) 0));
-        // UnregisterController v0 contains the error message in the response
-        toSkip.put(UNREGISTER_CONTROLLER, List.of((short) 0));
+        // Every UnregisterBroker response contains the error message
+        toSkip.put(UNREGISTER_BROKER, UNREGISTER_BROKER.allVersions());
+        // Every UnregisterController response contains the error message
+        toSkip.put(UNREGISTER_CONTROLLER, UNREGISTER_CONTROLLER.allVersions());
 
         for (ApiKeys apikey : ApiKeys.values()) {
             for (short version : apikey.allVersions()) {
@@ -2957,17 +2955,15 @@ public class RequestResponseTest {
             return AddPartitionsToTxnRequest.Builder.forClient("tid", 21L, (short) 42,
                     singletonList(new TopicPartition("topic", 73))).build(version);
         } else {
-            AddPartitionsToTxnTransactionCollection transactions = new AddPartitionsToTxnTransactionCollection(
+            List<AddPartitionsToTxnTransaction> transactions =
                 singletonList(new AddPartitionsToTxnTransaction()
                     .setTransactionalId("tid")
                     .setProducerId(21L)
                     .setProducerEpoch((short) 42)
                     .setVerifyOnly(false)
-                    .setTopics(new AddPartitionsToTxnTopicCollection(
-                        singletonList(new AddPartitionsToTxnTopic()
-                            .setName("topic")
-                            .setPartitions(Collections.singletonList(73))))))
-                    );
+                    .setTopics(singletonList(new AddPartitionsToTxnTopic()
+                        .setName("topic")
+                        .setPartitions(Collections.singletonList(73)))));
             return AddPartitionsToTxnRequest.Builder.forBroker(transactions, ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version)).build(version);
         }
     }
@@ -2981,7 +2977,7 @@ public class RequestResponseTest {
         if (version < 4) {
             data.setResultsByTopicV3AndBelow(result.topicResults());
         } else {
-            data.setResultsByTransaction(new AddPartitionsToTxnResponseData.AddPartitionsToTxnResultCollection(singletonList(result)));
+            data.setResultsByTransaction(singletonList(result));
         }
         return new AddPartitionsToTxnResponse(data);
     }

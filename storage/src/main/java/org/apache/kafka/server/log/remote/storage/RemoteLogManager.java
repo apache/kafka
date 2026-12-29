@@ -407,7 +407,11 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         rsmProps.put(BROKER_ID, brokerId);
         rsmProps.put(NODE_ID, brokerId);
         rsm.configure(rsmProps);
-        return Plugin.wrapInstance(rsm, metrics, RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_NAME_PROP);
+
+        RemoteStorageManager plugin = rsm instanceof ClassLoaderAwareRemoteStorageManager rsmWrapper ?
+                rsmWrapper.delegate() : rsm;
+
+        return Plugin.wrapInstance(rsm, metrics, RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_NAME_PROP, plugin.getClass());
     }
 
     RemoteLogMetadataManager createRemoteLogMetadataManager() {
@@ -438,7 +442,11 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         rlmmProps.put("cluster.id", clusterId);
 
         rlmm.configure(rlmmProps);
-        return Plugin.wrapInstance(rlmm, metrics, RemoteLogManagerConfig.REMOTE_LOG_METADATA_MANAGER_CLASS_NAME_PROP);
+
+        RemoteLogMetadataManager plugin = rlmm instanceof ClassLoaderAwareRemoteLogMetadataManager rlmmWrapper ?
+                rlmmWrapper.delegate() : rlmm;
+
+        return Plugin.wrapInstance(rlmm, metrics, RemoteLogManagerConfig.REMOTE_LOG_METADATA_MANAGER_CLASS_NAME_PROP, plugin.getClass());
     }
 
     public RemoteLogMetadataManager remoteLogMetadataManager() {
@@ -547,8 +555,8 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
 
     /**
      * Stop the remote-log-manager task for the given partitions. And, calls the
-     * {@link RemoteLogMetadataManager#onStopPartitions(Set)} when {@link StopPartition#deleteLocalLog} is true.
-     * Deletes the partitions from the remote storage when {@link StopPartition#deleteRemoteLog} is true.
+     * {@link RemoteLogMetadataManager#onStopPartitions(Set)} when {@link StopPartition#deleteLocalLog()} is true.
+     * Deletes the partitions from the remote storage when {@link StopPartition#deleteRemoteLog()} is true.
      *
      * @param stopPartitions topic partitions that needs to be stopped.
      * @param errorHandler   callback to handle any errors while stopping the partitions.
@@ -557,7 +565,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
                                BiConsumer<TopicPartition, Throwable> errorHandler) {
         LOGGER.debug("Stop partitions: {}", stopPartitions);
         for (StopPartition stopPartition: stopPartitions) {
-            TopicPartition tp = stopPartition.topicPartition;
+            TopicPartition tp = stopPartition.topicPartition();
             try {
                 if (topicIdByPartitionMap.containsKey(tp)) {
                     TopicIdPartition tpId = new TopicIdPartition(topicIdByPartitionMap.get(tp), tp);
@@ -579,7 +587,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
 
                     removeRemoteTopicPartitionMetrics(tpId);
 
-                    if (stopPartition.deleteRemoteLog) {
+                    if (stopPartition.deleteRemoteLog()) {
                         LOGGER.info("Deleting the remote log segments task for partition: {}", tpId);
                         deleteRemoteLogPartition(tpId);
                     }
@@ -595,8 +603,8 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         // We want to remote topicId map and stopPartition on RLMM for deleteLocalLog or stopRLMM partitions because
         // in both case, they all mean the topic will not be held in this broker anymore.
         Set<TopicIdPartition> pendingActionsPartitions = stopPartitions.stream()
-                .filter(sp -> (sp.stopRemoteLogMetadataManager || sp.deleteLocalLog) && topicIdByPartitionMap.containsKey(sp.topicPartition))
-                .map(sp -> new TopicIdPartition(topicIdByPartitionMap.get(sp.topicPartition), sp.topicPartition))
+                .filter(sp -> (sp.stopRemoteLogMetadataManager() || sp.deleteLocalLog()) && topicIdByPartitionMap.containsKey(sp.topicPartition()))
+                .map(sp -> new TopicIdPartition(topicIdByPartitionMap.get(sp.topicPartition()), sp.topicPartition()))
                 .collect(Collectors.toSet());
 
         if (!pendingActionsPartitions.isEmpty()) {

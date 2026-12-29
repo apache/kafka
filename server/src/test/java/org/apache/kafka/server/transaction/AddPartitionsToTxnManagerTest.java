@@ -26,11 +26,8 @@ import org.apache.kafka.common.errors.SaslAuthenticationException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.internals.Topic;
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTopic;
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTopicCollection;
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTransaction;
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTransactionCollection;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData;
-import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnResultCollection;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AbstractResponse;
@@ -65,6 +62,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -187,9 +185,9 @@ public class AddPartitionsToTxnManagerTest {
         addPartitionsToTxnManager.generateRequests().forEach(requestAndHandler -> {
             if (requestAndHandler.destination.equals(node0)) {
                 assertEquals(time.milliseconds(), requestAndHandler.creationTimeMs);
-                var transactions = new AddPartitionsToTxnTransactionCollection(
-                        List.of(transactionData(transactionalId3, producerId3, (short) 0, !isAddPartition),
-                                transactionData(transactionalId1, producerId1, (short) 1, !isAddPartition)));
+                var transactions = List.of(
+                        transactionData(transactionalId3, producerId3, (short) 0, !isAddPartition),
+                        transactionData(transactionalId1, producerId1, (short) 1, !isAddPartition));
                 assertEquals(
                         AddPartitionsToTxnRequest.Builder.forBroker(transactions, LATEST_REQUEST_HEADER_VERSION).data,
                         ((AddPartitionsToTxnRequest.Builder) requestAndHandler.request).data);
@@ -197,6 +195,30 @@ public class AddPartitionsToTxnManagerTest {
                 verifyRequest(node1, transactionalId2, producerId2, !isAddPartition, requestAndHandler);
             }
         });
+    }
+
+    @Test
+    public void testNamesWithSameHashCode() {
+        when(partitionFor.apply(anyString())).thenReturn(0);
+        mockTransactionStateMetadata(0, 0, Optional.of(node0));
+
+        List<String> names = List.of("");
+        while (names.size() < 2048) {
+            names = names.stream().flatMap(name -> Stream.of(name + "Aa", name + "BB")).toList();
+        }
+        List<TopicPartition> partitions = names.stream().map(name -> new TopicPartition(name, 0)).toList();
+        addPartitionsToTxnManager.addOrVerifyTransaction(transactionalId1, producerId1, (short) 0,
+                partitions, setErrors(new HashMap<>()), TransactionSupportedOperation.ADD_PARTITION);
+        names.forEach(transactionalId -> addPartitionsToTxnManager.addOrVerifyTransaction(transactionalId, producerId2, (short) 0,
+                topicPartitions, setErrors(new HashMap<>()), TransactionSupportedOperation.ADD_PARTITION));
+
+        var requests = addPartitionsToTxnManager.generateRequests();
+        assertEquals(1, requests.size());
+        short version = ApiKeys.ADD_PARTITIONS_TO_TXN.latestVersion();
+        var request = (AddPartitionsToTxnRequest) requests.iterator().next().request.build(version);
+        var partitionsByTransaction = AddPartitionsToTxnRequest.parse(request.serialize(), version).partitionsByTransaction();
+        assertEquals(names.size() + 1, partitionsByTransaction.size());
+        assertEquals(partitions, partitionsByTransaction.get(transactionalId1));
     }
 
     @ParameterizedTest
@@ -419,8 +441,7 @@ public class AddPartitionsToTxnManagerTest {
         var transaction2ErrorResponse = AddPartitionsToTxnResponse.resultForTransaction(
                 transactionalId2, preConvertedTransaction2Errors);
         var mixedErrorsAddPartitionsResponse = new AddPartitionsToTxnResponse(new AddPartitionsToTxnResponseData()
-                .setResultsByTransaction(new AddPartitionsToTxnResultCollection(
-                        List.of(transaction1ErrorResponse, transaction2ErrorResponse))));
+                .setResultsByTransaction(List.of(transaction1ErrorResponse, transaction2ErrorResponse)));
         var mixedErrorsResponse = clientResponse(mixedErrorsAddPartitionsResponse, null, null, false);
 
         addTransactionsToVerify.run();
@@ -439,8 +460,7 @@ public class AddPartitionsToTxnManagerTest {
         var transactionAbortableErrorResponseTxn2 =
                 AddPartitionsToTxnResponse.resultForTransaction(transactionalId2, preConvertedTransactionAbortableErrorsTxn2);
         var mixedErrorsAddPartitionsResponseAbortableError = new AddPartitionsToTxnResponse(new AddPartitionsToTxnResponseData()
-                .setResultsByTransaction(new AddPartitionsToTxnResultCollection(
-                        List.of(transactionAbortableErrorResponseTxn1, transactionAbortableErrorResponseTxn2))));
+                .setResultsByTransaction(List.of(transactionAbortableErrorResponseTxn1, transactionAbortableErrorResponseTxn2)));
         var mixedAbortableErrorsResponse =
                 clientResponse(mixedErrorsAddPartitionsResponseAbortableError, null, null, false);
 
@@ -571,10 +591,9 @@ public class AddPartitionsToTxnManagerTest {
                 .setProducerId(producerId)
                 .setProducerEpoch(producerEpoch)
                 .setVerifyOnly(verifyOnly)
-                .setTopics(new AddPartitionsToTxnTopicCollection(
-                        List.of(new AddPartitionsToTxnTopic()
-                                .setName(topic)
-                                .setPartitions(List.of(1, 2, 3)))));
+                .setTopics(List.of(new AddPartitionsToTxnTopic()
+                        .setName(topic)
+                        .setPartitions(List.of(1, 2, 3))));
     }
 
     private void receiveResponse(ClientResponse response) {
@@ -591,8 +610,7 @@ public class AddPartitionsToTxnManagerTest {
         assertEquals(expectedDestination, requestAndHandler.destination);
         assertEquals(
                 AddPartitionsToTxnRequest.Builder.forBroker(
-                        new AddPartitionsToTxnTransactionCollection(
-                                List.of(transactionData(transactionalId, producerId, (short) 0, verifyOnly))),
+                        List.of(transactionData(transactionalId, producerId, (short) 0, verifyOnly)),
                         LATEST_REQUEST_HEADER_VERSION
                 ).data,
                 ((AddPartitionsToTxnRequest.Builder) requestAndHandler.request).data);
