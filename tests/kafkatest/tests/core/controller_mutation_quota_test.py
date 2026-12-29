@@ -64,7 +64,9 @@ class ControllerMutationQuotaTest(Test):
         self.kafka.stop()
 
     @cluster(num_nodes=2)
-    @matrix(metadata_quorum=quorum.all_kraft)
+    @matrix(metadata_quorum=[quorum.isolated_kraft])
+    @cluster(num_nodes=1)
+    @matrix(metadata_quorum=[quorum.combined_kraft])
     def test_controller_mutation_quota(self, metadata_quorum):
         self.partition_count = 10
         mutation_rate = 3 * self.partition_count / (self.window_num * self.window_size_seconds)

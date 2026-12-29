@@ -390,6 +390,13 @@ public class ConfigCommandTest {
             "--describe"
         ));
         assertThrows(IllegalArgumentException.class, createOpts::checkArgs);
+
+        createOpts = new ConfigCommand.ConfigCommandOptions(toArray("--bootstrap-server", "localhost:9092",
+            "--entity-default",
+            "--entity-type", "cluster-mirrors",
+            "--describe"
+        ));
+        assertThrows(IllegalArgumentException.class, createOpts::checkArgs);
     }
 
     @Test
@@ -434,6 +441,7 @@ public class ConfigCommandTest {
         testExpectedEntityTypeNames(List.of("ips"), List.of("1.2.3.4"), connectOpts, "--entity-name", "1.2.3.4", "--entity-type", "ips");
         testExpectedEntityTypeNames(List.of("client-metrics"), List.of("A"), connectOpts, "--entity-type", "client-metrics", "--entity-name", "A");
         testExpectedEntityTypeNames(List.of("groups"), List.of("A"), connectOpts, "--entity-type", "groups", "--entity-name", "A");
+        testExpectedEntityTypeNames(List.of("cluster-mirrors"), List.of("A"), connectOpts, "--entity-type", "cluster-mirrors", "--entity-name", "A");
         testExpectedEntityTypeNames(List.of("users", "clients"), List.of("A", ""), connectOpts,
             "--entity-type", "users", "--entity-type", "clients", "--entity-name", "A", "--entity-default");
         testExpectedEntityTypeNames(List.of("users", "clients"), List.of("", "B"), connectOpts,
@@ -441,6 +449,7 @@ public class ConfigCommandTest {
         testExpectedEntityTypeNames(List.of("topics"), List.of("A"), connectOpts, "--topic", "A");
         testExpectedEntityTypeNames(List.of("ips"), List.of("1.2.3.4"), connectOpts, "--ip", "1.2.3.4");
         testExpectedEntityTypeNames(List.of("groups"), List.of("A"), connectOpts, "--group", "A");
+        testExpectedEntityTypeNames(List.of("cluster-mirrors"), List.of("A"), connectOpts, "--cluster-mirror", "A");
         testExpectedEntityTypeNames(List.of("clients", "users"), List.of("B", "A"), connectOpts, "--client", "B", "--user", "A");
         testExpectedEntityTypeNames(List.of("clients", "users"), List.of("B", ""), connectOpts, "--client", "B", "--user-defaults");
         testExpectedEntityTypeNames(List.of("clients", "users"), List.of("A"), connectOpts,
@@ -814,6 +823,7 @@ public class ConfigCommandTest {
                 Map.Entry<ConfigResource, Collection<AlterConfigOp>> entry = configs.entrySet().iterator().next();
                 Collection<AlterConfigOp> alterConfigOps = entry.getValue();
                 assertEquals(ConfigResource.Type.TOPIC, entry.getKey().type());
+                assertEquals(resourceName, entry.getKey().name());
                 assertEquals(3, alterConfigOps.size());
 
                 Set<AlterConfigOp> expectedConfigOps = Set.of(
@@ -962,16 +972,16 @@ public class ConfigCommandTest {
     @Test
     public void shouldAddDefaultBrokerDynamicConfig() throws Exception {
         Node node = new Node(1, "localhost", 9092);
-        verifyAlterBrokerConfig(node, List.of("--entity-default"));
+        verifyAlterBrokerConfig(node, "", List.of("--entity-default"));
     }
 
     @Test
     public void shouldAddBrokerDynamicConfig() throws Exception {
         Node node = new Node(1, "localhost", 9092);
-        verifyAlterBrokerConfig(node, List.of("--entity-name", "1"));
+        verifyAlterBrokerConfig(node, "1", List.of("--entity-name", "1"));
     }
 
-    public void verifyAlterBrokerConfig(Node node, List<String> resourceOpts) throws Exception {
+    public void verifyAlterBrokerConfig(Node node, String resourceName, List<String> resourceOpts) throws Exception {
         String[] optsList = toArray(List.of("--bootstrap-server", "localhost:9092",
             "--entity-type", "brokers",
             "--alter",
@@ -993,6 +1003,8 @@ public class ConfigCommandTest {
                 ConfigResource res = entry.getKey();
                 Collection<AlterConfigOp> config = entry.getValue();
                 assertEquals(ConfigResource.Type.BROKER, res.type());
+                assertEquals(resourceName, res.name());
+                config.forEach(e -> assertEquals(AlterConfigOp.OpType.SET, e.opType()));
                 config.forEach(e -> brokerConfigs.put(e.configEntry().name(), e.configEntry().value()));
                 return alterResult;
             }
@@ -1079,6 +1091,7 @@ public class ConfigCommandTest {
                 ConfigResource res = entry.getKey();
                 Collection<AlterConfigOp> alterConfigOps = entry.getValue();
                 assertEquals(ConfigResource.Type.BROKER_LOGGER, res.type());
+                assertEquals(resourceName, res.name());
                 assertEquals(3, alterConfigOps.size());
 
                 List<AlterConfigOp> expectedConfigOps = List.of(
@@ -1148,6 +1161,10 @@ public class ConfigCommandTest {
         MockAdminClient mockAdminClient = new MockAdminClient(List.of(node), node) {
             @Override
             public synchronized AlterConfigsResult incrementalAlterConfigs(Map<ConfigResource, Collection<AlterConfigOp>> configs, AlterConfigsOptions options) {
+                assertEquals(Map.of(new ConfigResource(ConfigResource.Type.TOPIC, resourceName), List.of(
+                    new AlterConfigOp(new ConfigEntry("missing_config1", ""), AlterConfigOp.OpType.DELETE),
+                    new AlterConfigOp(new ConfigEntry("missing_config2", ""), AlterConfigOp.OpType.DELETE)
+                )), configs);
                 return alterResult;
             }
         };
@@ -1187,6 +1204,7 @@ public class ConfigCommandTest {
                 ConfigResource res = entry.getKey();
                 Collection<AlterConfigOp> alterConfigOps = entry.getValue();
                 assertEquals(ConfigResource.Type.CLIENT_METRICS, res.type());
+                assertEquals(resourceName, res.name());
                 assertEquals(3, alterConfigOps.size());
 
                 List<AlterConfigOp> expectedConfigOps = List.of(
@@ -1277,6 +1295,7 @@ public class ConfigCommandTest {
                 ConfigResource res = entry.getKey();
                 Collection<AlterConfigOp> alterConfigOps = entry.getValue();
                 assertEquals(ConfigResource.Type.GROUP, res.type());
+                assertEquals(resourceName, res.name());
                 assertEquals(2, alterConfigOps.size());
 
                 List<AlterConfigOp> expectedConfigOps = List.of(
@@ -1293,6 +1312,132 @@ public class ConfigCommandTest {
         };
         ConfigCommand.alterConfig(mockAdminClient, alterOpts);
         verify(alterResult).all();
+    }
+
+    @Test
+    public void shouldAlterClusterMirrorConfig() throws Exception {
+        ConfigCommand.ConfigCommandOptions alterOpts = new ConfigCommand.ConfigCommandOptions(toArray("--bootstrap-server", "localhost:9092",
+            "--entity-type", "cluster-mirrors",
+            "--entity-name", "mirror",
+            "--alter",
+            "--delete-config", "a",
+            "--add-config", "b=c"));
+        alterOpts.checkArgs();
+
+        KafkaFutureImpl<Void> alterFuture = new KafkaFutureImpl<>();
+        alterFuture.complete(null);
+        AlterConfigsResult alterResult = mock(AlterConfigsResult.class);
+        when(alterResult.all()).thenReturn(alterFuture);
+
+        Node node = new Node(1, "localhost", 9092);
+        MockAdminClient mockAdminClient = new MockAdminClient(List.of(node), node) {
+            @Override
+            public synchronized AlterConfigsResult incrementalAlterConfigs(Map<ConfigResource, Collection<AlterConfigOp>> configs, AlterConfigsOptions options) {
+                assertEquals(Map.of(new ConfigResource(ConfigResource.Type.CLUSTER_MIRROR, "mirror"), List.of(
+                    new AlterConfigOp(new ConfigEntry("a", ""), AlterConfigOp.OpType.DELETE),
+                    new AlterConfigOp(new ConfigEntry("b", "c"), AlterConfigOp.OpType.SET)
+                )), configs);
+                return alterResult;
+            }
+        };
+        ConfigCommand.alterConfig(mockAdminClient, alterOpts);
+        verify(alterResult).all();
+    }
+
+    @Test
+    public void shouldPropagateUnsupportedVersionWhenAlteringClusterMirrorConfig() {
+        ConfigCommand.ConfigCommandOptions alterOpts = new ConfigCommand.ConfigCommandOptions(toArray("--bootstrap-server", "localhost:9092",
+            "--entity-type", "cluster-mirrors",
+            "--entity-name", "mirror",
+            "--alter",
+            "--add-config", "b=c"));
+
+        KafkaFutureImpl<Void> alterFuture = new KafkaFutureImpl<>();
+        alterFuture.completeExceptionally(new UnsupportedVersionException("Cluster mirror configs are not supported yet."));
+        AlterConfigsResult alterResult = mock(AlterConfigsResult.class);
+        when(alterResult.all()).thenReturn(alterFuture);
+
+        Node node = new Node(1, "localhost", 9092);
+        MockAdminClient mockAdminClient = new MockAdminClient(List.of(node), node) {
+            @Override
+            public synchronized AlterConfigsResult incrementalAlterConfigs(Map<ConfigResource, Collection<AlterConfigOp>> configs, AlterConfigsOptions options) {
+                return alterResult;
+            }
+        };
+        UnsupportedVersionException exception = assertThrows(UnsupportedVersionException.class,
+            () -> ConfigCommand.alterConfig(mockAdminClient, alterOpts));
+        assertEquals("Cluster mirror configs are not supported yet.", exception.getMessage());
+    }
+
+    @Test
+    public void shouldDescribeClusterMirrorConfig() {
+        ConfigCommand.ConfigCommandOptions describeOpts = new ConfigCommand.ConfigCommandOptions(toArray("--bootstrap-server", "localhost:9092",
+            "--entity-type", "cluster-mirrors",
+            "--entity-name", "mirror",
+            "--describe"));
+        describeOpts.checkArgs();
+
+        ConfigResource resource = new ConfigResource(ConfigResource.Type.CLUSTER_MIRROR, "mirror");
+        KafkaFutureImpl<Config> future = new KafkaFutureImpl<>();
+        future.complete(new Config(List.of(
+            new ConfigEntry("a", "b", ConfigEntry.ConfigSource.DYNAMIC_CLUSTER_MIRROR_CONFIG, false, false, List.of(), ConfigEntry.ConfigType.STRING, null),
+            new ConfigEntry("c", "d", ConfigEntry.ConfigSource.DEFAULT_CONFIG, false, false, List.of(), ConfigEntry.ConfigType.STRING, null))));
+        DescribeConfigsResult describeResult = mock(DescribeConfigsResult.class);
+        when(describeResult.values()).thenReturn(Map.of(resource, future));
+
+        Node node = new Node(1, "localhost", 9092);
+        MockAdminClient mockAdminClient = new MockAdminClient(List.of(node), node) {
+            @Override
+            public synchronized DescribeConfigsResult describeConfigs(Collection<ConfigResource> resources, DescribeConfigsOptions options) {
+                assertEquals(List.of(resource), List.copyOf(resources));
+                return describeResult;
+            }
+        };
+        String output = ToolsTestUtils.captureStandardOut(() -> {
+            try {
+                ConfigCommand.describeConfig(mockAdminClient, describeOpts);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        assertTrue(output.contains("WARNING: Cannot check whether the cluster-mirror 'mirror' exists, since cluster mirrors cannot be listed yet."), output);
+        assertTrue(output.contains("Dynamic configs for cluster-mirror mirror are:"), output);
+        assertTrue(output.contains("a=b"), output);
+        // without --all, only dynamic cluster mirror configs are shown
+        assertFalse(output.contains("c=d"), output);
+    }
+
+    @Test
+    public void shouldNotDescribeClusterMirrorConfigWithoutEntityName() {
+        ConfigCommand.ConfigCommandOptions describeOpts = new ConfigCommand.ConfigCommandOptions(toArray("--bootstrap-server", "localhost:9092",
+            "--entity-type", "cluster-mirrors",
+            "--describe"));
+
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, describeOpts::checkArgs);
+        assertEquals("An entity name must be specified with --describe of cluster-mirrors", exception.getMessage());
+    }
+
+    @Test
+    public void shouldNotAlterClusterMirrorConfigWithoutEntityName() {
+        ConfigCommand.ConfigCommandOptions alterOpts = new ConfigCommand.ConfigCommandOptions(toArray("--bootstrap-server", "localhost:9092",
+            "--entity-type", "cluster-mirrors",
+            "--alter",
+            "--add-config", "a=b"));
+
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, alterOpts::checkArgs);
+        assertEquals("An entity name must be specified with --alter of cluster-mirrors", exception.getMessage());
+    }
+
+    @Test
+    public void shouldNotAlterClusterMirrorConfigWithEntityDefault() {
+        ConfigCommand.ConfigCommandOptions alterOpts = new ConfigCommand.ConfigCommandOptions(toArray("--bootstrap-server", "localhost:9092",
+            "--entity-type", "cluster-mirrors",
+            "--entity-default",
+            "--alter",
+            "--add-config", "a=b"));
+
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, alterOpts::checkArgs);
+        assertEquals("An entity name must be specified with --alter of cluster-mirrors", exception.getMessage());
     }
 
     @Test

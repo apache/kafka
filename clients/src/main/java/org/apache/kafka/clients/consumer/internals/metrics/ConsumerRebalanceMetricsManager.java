@@ -92,7 +92,7 @@ public final class ConsumerRebalanceMetricsManager extends RebalanceMetricsManag
             if (lastRebalanceEndMs == -1L)
                 return -1d;
             else
-                return TimeUnit.SECONDS.convert(now - lastRebalanceEndMs, TimeUnit.MILLISECONDS);
+                return TimeUnit.MILLISECONDS.toSeconds(now - lastRebalanceEndMs);
         };
         lastRebalanceSecondsAgo = createMetric(
                 "last-rebalance-seconds-ago",
@@ -100,21 +100,25 @@ public final class ConsumerRebalanceMetricsManager extends RebalanceMetricsManag
         metrics.addMetric(lastRebalanceSecondsAgo, lastRebalance);
     }
 
+    @Override
     public void recordRebalanceStarted(long nowMs) {
         lastRebalanceStartMs = nowMs;
     }
 
+    @Override
     public void recordRebalanceEnded(long nowMs) {
         lastRebalanceEndMs = nowMs;
         successfulRebalanceSensor.record(nowMs - lastRebalanceStartMs);
     }
 
+    @Override
     public void maybeRecordRebalanceFailed() {
         if (lastRebalanceStartMs <= lastRebalanceEndMs)
             return;
         failedRebalanceSensor.record();
     }
 
+    @Override
     public boolean rebalanceStarted() {
         return lastRebalanceStartMs > lastRebalanceEndMs;
     }

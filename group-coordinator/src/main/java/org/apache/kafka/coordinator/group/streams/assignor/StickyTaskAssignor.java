@@ -54,17 +54,37 @@ public class StickyTaskAssignor implements TaskAssignor {
      * Members that currently hold the task as a standby or warm-up rank ahead of members only known to hold state
      * through their reported offsets; within each group, the most caught-up state comes first.
      */
-    private static final Comparator<StandbyCandidate> STANDBY_CANDIDATE_ORDER =
-        Comparator.comparingInt((StandbyCandidate candidate) -> candidate.isPrevStandby() ? 0 : 1)
-            .thenComparing(Comparator.comparingLong(StandbyCandidate::offsetSum).reversed());
+    private static final Comparator<StandbyCandidate> STANDBY_CANDIDATE_ORDER = (candidate1, candidate2) -> {
+        if (candidate1.isPrevStandby() != candidate2.isPrevStandby()) {
+            return candidate1.isPrevStandby() ? -1 : 1;
+        }
+        return Long.compare(candidate2.offsetSum(), candidate1.offsetSum());
+    };
 
     /**
      * Least loaded process first; among equally loaded processes, the one with the fewest stateless active tasks, so
-     * that a stateless task fills up a process heavy on stateful ones. Written as one lambda to keep heap operations cheap.
+     * that a stateless task fills up a process heavy on stateful ones; then by process id, so the order is deterministic.
+     * Written as one lambda to keep heap operations cheap.
      */
     private static final Comparator<ProcessState> PROCESS_BY_LOAD = (process1, process2) -> {
         final int byLoad = Double.compare(process1.load(), process2.load());
-        return byLoad != 0 ? byLoad : Double.compare(process1.statelessActiveLoad(), process2.statelessActiveLoad());
+        if (byLoad != 0) {
+            return byLoad;
+        }
+        final int byStatelessActiveLoad = Double.compare(process1.statelessActiveLoad(), process2.statelessActiveLoad());
+        return byStatelessActiveLoad != 0 ? byStatelessActiveLoad : process1.processId().compareTo(process2.processId());
+    };
+
+    /** By partition, then by subtopology. Written as one lambda to keep sorting cheap. */
+    private static final Comparator<TaskId> TASK_PARTITION_FIRST = (task1, task2) -> {
+        final int byPartition = Integer.compare(task1.partition(), task2.partition());
+        return byPartition != 0 ? byPartition : task1.subtopologyId().compareTo(task2.subtopologyId());
+    };
+
+    /** By subtopology, then by partition. Written as one lambda to keep sorting cheap. */
+    private static final Comparator<TaskId> TASK_SUBTOPOLOGY_FIRST = (task1, task2) -> {
+        final int bySubtopology = task1.subtopologyId().compareTo(task2.subtopologyId());
+        return bySubtopology != 0 ? bySubtopology : Integer.compare(task1.partition(), task2.partition());
     };
 
     @Override
@@ -319,7 +339,7 @@ public class StickyTaskAssignor implements TaskAssignor {
     private static void assignActive(final LocalState localState, final LinkedList<TaskId> activeTasks, final boolean stateful) {
 
         // Assuming our current assignment pairs same partitions (range-based), we want to sort by partition first
-        activeTasks.sort(Comparator.comparing(TaskId::partition).thenComparing(TaskId::subtopologyId));
+        activeTasks.sort(TASK_PARTITION_FIRST);
 
         // 1. re-assigning existing active tasks to clients that previously had the same active tasks
         for (final Iterator<TaskId> it = activeTasks.iterator(); it.hasNext();) {
@@ -338,18 +358,25 @@ public class StickyTaskAssignor implements TaskAssignor {
         for (final Iterator<TaskId> it = activeTasks.iterator(); it.hasNext();) {
             final TaskId task = it.next();
             final ArrayList<Member> prevMembers = localState.standbyTaskToPrevMember.get(task);
-            final Member prevMember = findPrevMemberWithLeastLoad(localState, prevMembers, Optional.empty(), member -> true);
+            final Member prevMember = findPrevMemberWithLeastLoad(
+                localState,
+                prevMembers,
+                Optional.empty(),
+                member -> hasUnfulfilledActiveTaskQuota(
+                    localState,
+                    localState.processIdToState.get(member.processId),
+                    member,
+                    stateful
+                ));
             if (prevMember != null) {
                 final ProcessState processState = localState.processIdToState.get(prevMember.processId);
-                if (hasUnfulfilledActiveTaskQuota(localState, processState, prevMember, stateful)) {
-                    addActiveTask(localState, processState, prevMember, task, stateful);
-                    it.remove();
-                }
+                addActiveTask(localState, processState, prevMember, task, stateful);
+                it.remove();
             }
         }
 
         // To achieve an initially range-based assignment, sort by subtopology
-        activeTasks.sort(Comparator.comparing(TaskId::subtopologyId).thenComparing(TaskId::partition));
+        activeTasks.sort(TASK_SUBTOPOLOGY_FIRST);
 
         // 3. assign any remaining unassigned tasks
         final PriorityQueue<ProcessState> processByLoad = new PriorityQueue<>(PROCESS_BY_LOAD);
@@ -523,11 +550,15 @@ public class StickyTaskAssignor implements TaskAssignor {
         }
 
         // prev standby tasks
-        final Member prevStandbyMember = findPrevMemberWithLeastLoad(localState, localState.standbyTaskToPrevMember.get(task), Optional.of(task), eligible);
-        if (prevStandbyMember != null && hasUnfulfilledTaskQuota(localState, localState.processIdToState.get(prevStandbyMember.processId), prevStandbyMember)) {
-            return prevStandbyMember;
-        }
-        return null;
+        return findPrevMemberWithLeastLoad(
+            localState,
+            localState.standbyTaskToPrevMember.get(task),
+            Optional.of(task),
+            member -> eligible.test(member) && hasUnfulfilledTaskQuota(
+                localState,
+                localState.processIdToState.get(member.processId),
+                member
+            ));
     }
 
     /**
@@ -540,7 +571,7 @@ public class StickyTaskAssignor implements TaskAssignor {
      */
     private static void assignStandby(final LocalState localState, final LinkedList<TaskId> standbyTasks) {
         // Assuming our current assignment is range-based, we want to sort by partition first.
-        standbyTasks.sort(Comparator.comparing(TaskId::partition).thenComparing(TaskId::subtopologyId).reversed());
+        standbyTasks.sort((task1, task2) -> TASK_PARTITION_FIRST.compare(task2, task1));
 
         // 1. and 2. assigning the standby tasks that make their task more rack-diverse
         final Map<TaskId, List<ProcessState>> rackAwareStandbys = localState.rackAwareAssignmentTags.isEmpty()
@@ -564,8 +595,7 @@ public class StickyTaskAssignor implements TaskAssignor {
         }
 
         // To achieve a range-based assignment, sort by subtopology
-        toLeastLoaded.sort(Comparator.<StandbyToAssign, String>comparing(x -> x.taskId.subtopologyId())
-            .thenComparing(x -> x.taskId.partition()).reversed());
+        toLeastLoaded.sort((standby1, standby2) -> TASK_SUBTOPOLOGY_FIRST.compare(standby2.taskId, standby1.taskId));
 
         // 4. assigning any remaining standby tasks to the least loaded client
         final PriorityQueue<ProcessState> processByLoad = new PriorityQueue<>(Comparator.comparingDouble(ProcessState::load));

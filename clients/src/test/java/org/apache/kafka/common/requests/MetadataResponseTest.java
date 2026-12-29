@@ -24,6 +24,8 @@ import org.apache.kafka.common.protocol.Errors;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Optional;
+
 import static java.util.Collections.emptyList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -63,5 +65,20 @@ public class MetadataResponseTest {
         assertNull(cluster.topicName(Uuid.ZERO_UUID));
         assertNull(cluster.topicName(zeroUuid));
         assertEquals("topic3", cluster.topicName(randomUuid));
+    }
+
+    @Test
+    void testTopicAuthorizedOperations() {
+        MetadataResponseData data = new MetadataResponseData();
+        data.topics().add(new MetadataResponseData.MetadataResponseTopic()
+            .setName("foo").setTopicId(Uuid.randomUuid()).setTopicAuthorizedOperations(1));
+        data.topics().add(new MetadataResponseData.MetadataResponseTopic()
+            .setName("bar").setTopicId(Uuid.randomUuid()).setTopicAuthorizedOperations(2));
+        data.topics().add(new MetadataResponseData.MetadataResponseTopic()
+            .setName(null).setTopicId(Uuid.randomUuid()).setErrorCode(Errors.UNKNOWN_TOPIC_ID.code()));
+        MetadataResponse response = new MetadataResponse(data, ApiKeys.METADATA.latestVersion());
+        assertEquals(Optional.of(1), response.topicAuthorizedOperations("foo"));
+        assertEquals(Optional.of(2), response.topicAuthorizedOperations("bar"));
+        assertEquals(Optional.empty(), response.topicAuthorizedOperations("baz"));
     }
 }

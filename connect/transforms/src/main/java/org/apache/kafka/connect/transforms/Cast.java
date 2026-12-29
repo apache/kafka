@@ -79,7 +79,7 @@ public abstract class Cast<R extends ConnectRecord<R>> implements Transformation
                         }
                         parseFieldTypes(value);
                     },
-                    () -> "list of colon-delimited pairs, e.g. <code>foo:bar,abc:xyz</code>"),
+                    () -> "list of colon-delimited field:type pairs, e.g. <code>foo:int32,bar:string</code>, or a single type, e.g. <code>int64</code>"),
             ConfigDef.Importance.HIGH,
             "List of fields and the type to cast them to of the form field1:type,field2:type to cast fields of "
                     + "Maps or Structs. A single type to cast the entire value. Valid types are int8, int16, int32, "
@@ -387,7 +387,8 @@ public abstract class Cast<R extends ConnectRecord<R>> implements Transformation
         for (String mapping : mappings) {
             final String[] parts = mapping.split(":");
             if (parts.length > 2) {
-                throw new ConfigException(ReplaceField.ConfigName.RENAMES, mappings, "Invalid rename mapping: " + mapping);
+                throw new ConfigException(SPEC_CONFIG, mapping,
+                        "Each mapping in the casting spec must be a single type or a field:type pair");
             }
             if (parts.length == 1) {
                 Schema.Type targetType;

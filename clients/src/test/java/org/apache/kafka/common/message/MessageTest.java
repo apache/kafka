@@ -21,8 +21,6 @@ import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTopic;
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTopicCollection;
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTransactionCollection;
 import org.apache.kafka.common.message.DescribeClusterResponseData.DescribeClusterBroker;
 import org.apache.kafka.common.message.DescribeClusterResponseData.DescribeClusterBrokerCollection;
 import org.apache.kafka.common.message.DescribeGroupsResponseData.DescribedGroup;
@@ -105,20 +103,20 @@ public final class MessageTest {
                 setV3AndBelowTransactionalId("blah").
                 setV3AndBelowProducerId(0xbadcafebadcafeL).
                 setV3AndBelowProducerEpoch((short) 30000).
-                setV3AndBelowTopics(new AddPartitionsToTxnTopicCollection(singletonList(
+                setV3AndBelowTopics(singletonList(
                         new AddPartitionsToTxnTopic().
                                 setName("Topic").
-                                setPartitions(singletonList(1)))));
+                                setPartitions(singletonList(1))));
         testDuplication(v3AndBelowData);
         testAllMessageRoundTripsUntilVersion((short) 3, v3AndBelowData);
 
         AddPartitionsToTxnRequestData data = new AddPartitionsToTxnRequestData().
-                setTransactions(new AddPartitionsToTxnTransactionCollection(singletonList(
+                setTransactions(singletonList(
                        new AddPartitionsToTxnRequestData.AddPartitionsToTxnTransaction().
                               setTransactionalId("blah").
                               setProducerId(0xbadcafebadcafeL).
                               setProducerEpoch((short) 30000).
-                              setTopics(v3AndBelowData.v3AndBelowTopics()))));
+                              setTopics(v3AndBelowData.v3AndBelowTopics())));
         testDuplication(data);
         testAllMessageRoundTripsFromVersion((short) 4, data);
     }

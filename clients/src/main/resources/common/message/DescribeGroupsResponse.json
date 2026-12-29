@@ -28,7 +28,9 @@
   // Version 5 is the first flexible version.
   //
   // Version 6 returns error code GROUP_ID_NOT_FOUND if the group ID is not found (KIP-1043).
-  "validVersions": "0-6",
+  //
+  // Version 7 is the same as version 6 (KIP-1313).
+  "validVersions": "0-7",
   "flexibleVersions": "5+",
   "headerVersions": {
     "0-4": "0",

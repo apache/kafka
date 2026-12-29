@@ -19,6 +19,7 @@ package org.apache.kafka.server.share.dlq;
 
 import org.apache.kafka.clients.KafkaClient;
 import org.apache.kafka.clients.MockClient;
+import org.apache.kafka.clients.NodeApiVersions;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.common.Uuid;
@@ -31,6 +32,7 @@ import org.apache.kafka.common.message.CreateTopicsRequestData;
 import org.apache.kafka.common.message.CreateTopicsResponseData;
 import org.apache.kafka.common.message.ProduceRequestData;
 import org.apache.kafka.common.message.ProduceResponseData;
+import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.Record;
@@ -41,6 +43,7 @@ import org.apache.kafka.common.requests.ProduceRequest;
 import org.apache.kafka.common.requests.ProduceResponse;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.share.LogReader;
 import org.apache.kafka.server.share.dlq.ShareGroupDLQMetadataCacheHelper.TopicPartitionData;
 import org.apache.kafka.server.share.metrics.ShareGroupMetrics;
@@ -57,6 +60,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatcher;
 import org.mockito.Mockito;
 
@@ -83,6 +87,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import static org.apache.kafka.server.share.dlq.ShareGroupDLQRecordHelper.HEADER_DLQ_ERRORS_DELIVERY_COUNT;
@@ -127,6 +132,13 @@ class ShareGroupDLQStateManagerTest {
     private static final Node DEFAULT_LEADER = new Node(0, HOST, PORT);
     private static final LogReader MOCK_LOG_READER = mock(LogReader.class);
     private static final int DEFAULT_MAX_MESSAGE_BYTES = 1024 * 1024;
+    private static final short OLDEST_REQUEST_HEADER_VERSION = MetadataVersion.MINIMUM_VERSION.produceRequestHeaderVersion();
+    private static final short LATEST_REQUEST_HEADER_VERSION =
+        ApiKeys.PRODUCE.requestHeaderVersion(ApiKeys.PRODUCE.latestVersion());
+    private static final short OLDEST_CREATE_TOPICS_REQUEST_HEADER_VERSION =
+        MetadataVersion.MINIMUM_VERSION.createTopicsRequestHeaderVersion();
+    private static final short LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION =
+        ApiKeys.CREATE_TOPICS.requestHeaderVersion(ApiKeys.CREATE_TOPICS.latestVersion());
 
     private final MockTimer mockTimer = new MockTimer(MOCK_TIME);
     private final ShareGroupMetrics mockMetrics = mock(ShareGroupMetrics.class);
@@ -236,6 +248,8 @@ class ShareGroupDLQStateManagerTest {
         ));
         when(helper.isShareGroupDlqCopyRecordEnabled(GROUP_ID)).thenReturn(false);
         when(helper.dlqTopicMaxMessageBytes(anyString())).thenReturn(DEFAULT_MAX_MESSAGE_BYTES);
+        when(helper.produceRequestHeaderVersion()).thenReturn(LATEST_REQUEST_HEADER_VERSION);
+        when(helper.createTopicsRequestHeaderVersion()).thenReturn(LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
         return helper;
     }
 
@@ -284,7 +298,7 @@ class ShareGroupDLQStateManagerTest {
 
             long expectedOffset = expected.firstOffset();
             int recordCount = 0;
-            for (Record record : records.records()) {
+            for (Record record : TestUtils.records(records)) {
                 Map<String, String> actualHeaders = new HashMap<>();
                 for (Header h : record.headers()) {
                     actualHeaders.put(h.key(), new String(h.value(), StandardCharsets.UTF_8));
@@ -618,6 +632,102 @@ class ShareGroupDLQStateManagerTest {
         verify(mockMetrics, never()).recordDLQProduceFailed(any());
     }
 
+    @ParameterizedTest
+    @ValueSource(shorts = {2, 3})
+    public void testDlqProduceRequestVersionFollowsRequestHeaderVersion(short requestHeaderVersion) throws Exception {
+        ShareGroupDLQMetadataCacheHelper cacheHelper = cacheHelper(DEFAULT_LEADER);
+        when(cacheHelper.produceRequestHeaderVersion()).thenReturn(requestHeaderVersion);
+        MockClient client = new MockClient(MOCK_TIME);
+        List<ProduceRequest> capturedProduces = new ArrayList<>();
+        client.prepareResponseFrom(captureProduce(capturedProduces), successfulProduceResponse(0), DEFAULT_LEADER);
+
+        stateManager = builder().withClient(client).withCacheHelper(cacheHelper).build();
+        stateManager.start();
+        assertNull(stateManager.dlq(param()).get(10, TimeUnit.SECONDS));
+
+        assertEquals(1, capturedProduces.size());
+        assertProduceRequestVersion(capturedProduces.get(0), requestHeaderVersion);
+    }
+
+    @Test
+    public void testDlqProduceRequestVersionFollowsRequestHeaderVersionChange() throws Exception {
+        AtomicInteger requestHeaderVersion = new AtomicInteger(OLDEST_REQUEST_HEADER_VERSION);
+        ShareGroupDLQMetadataCacheHelper cacheHelper = cacheHelper(DEFAULT_LEADER);
+        when(cacheHelper.produceRequestHeaderVersion()).thenAnswer(invocation -> (short) requestHeaderVersion.get());
+        MockClient client = new MockClient(MOCK_TIME);
+        List<ProduceRequest> capturedProduces = new ArrayList<>();
+        client.prepareResponseFrom(captureProduce(capturedProduces), successfulProduceResponse(0), DEFAULT_LEADER);
+        client.prepareResponseFrom(captureProduce(capturedProduces), successfulProduceResponse(0), DEFAULT_LEADER);
+
+        stateManager = builder().withClient(client).withCacheHelper(cacheHelper).build();
+        stateManager.start();
+        assertNull(stateManager.dlq(param()).get(10, TimeUnit.SECONDS));
+        requestHeaderVersion.set(LATEST_REQUEST_HEADER_VERSION);
+        assertNull(stateManager.dlq(param()).get(10, TimeUnit.SECONDS));
+
+        assertEquals(2, capturedProduces.size());
+        assertProduceRequestVersion(capturedProduces.get(0), OLDEST_REQUEST_HEADER_VERSION);
+        assertProduceRequestVersion(capturedProduces.get(1), LATEST_REQUEST_HEADER_VERSION);
+    }
+
+    @Test
+    public void testDlqProduceUsesLatestVersionSupportedByLeader() throws Exception {
+        short leaderLatestVersion = ApiKeys.PRODUCE.latestVersionForRequestHeader(OLDEST_REQUEST_HEADER_VERSION);
+        MockClient client = new MockClient(MOCK_TIME);
+        client.setNodeApiVersions(NodeApiVersions.create(ApiKeys.PRODUCE.id, ApiKeys.PRODUCE.oldestVersion(), leaderLatestVersion));
+        List<ProduceRequest> capturedProduces = new ArrayList<>();
+        client.prepareResponseFrom(captureProduce(capturedProduces), successfulProduceResponse(0), DEFAULT_LEADER);
+
+        stateManager = builder().withClient(client).build();
+        stateManager.start();
+        assertNull(stateManager.dlq(param()).get(10, TimeUnit.SECONDS));
+
+        assertEquals(1, capturedProduces.size());
+        assertEquals(leaderLatestVersion, capturedProduces.get(0).version());
+        verify(mockMetrics).recordDLQRecordWrite(GROUP_ID, 3);
+    }
+
+    @Test
+    public void testDlqCreateTopicsRequestVersionFollowsRequestHeaderVersionChange() throws Exception {
+        AtomicInteger requestHeaderVersion = new AtomicInteger(OLDEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
+        ShareGroupDLQMetadataCacheHelper cacheHelper = cacheHelper(DEFAULT_LEADER);
+        when(cacheHelper.containsTopic(DLQ_TOPIC)).thenReturn(false);
+        when(cacheHelper.createTopicsRequestHeaderVersion()).thenAnswer(invocation -> (short) requestHeaderVersion.get());
+        MockClient client = new MockClient(MOCK_TIME);
+        List<CreateTopicsRequest> capturedCreateTopics = new ArrayList<>();
+        MockClient.RequestMatcher captureCreateTopics = body -> {
+            if (body instanceof CreateTopicsRequest request) {
+                capturedCreateTopics.add(request);
+                return true;
+            }
+            return false;
+        };
+        client.prepareResponseFrom(captureCreateTopics, successfulCreateTopicsResponse(), DEFAULT_LEADER);
+        client.prepareResponseFrom(body -> body instanceof ProduceRequest, successfulProduceResponse(0), DEFAULT_LEADER);
+        client.prepareResponseFrom(captureCreateTopics, successfulCreateTopicsResponse(), DEFAULT_LEADER);
+        client.prepareResponseFrom(body -> body instanceof ProduceRequest, successfulProduceResponse(0), DEFAULT_LEADER);
+
+        stateManager = builder().withClient(client).withCacheHelper(cacheHelper).build();
+        stateManager.start();
+        assertNull(stateManager.dlq(param()).get(10, TimeUnit.SECONDS));
+        requestHeaderVersion.set(LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
+        assertNull(stateManager.dlq(param()).get(10, TimeUnit.SECONDS));
+
+        assertEquals(2, capturedCreateTopics.size());
+        assertCreateTopicsRequestVersion(capturedCreateTopics.get(0), OLDEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
+        assertCreateTopicsRequestVersion(capturedCreateTopics.get(1), LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
+    }
+
+    private static void assertCreateTopicsRequestVersion(CreateTopicsRequest request, short requestHeaderVersion) {
+        assertEquals(ApiKeys.CREATE_TOPICS.latestVersionForRequestHeader(requestHeaderVersion), request.version());
+        assertEquals(requestHeaderVersion, ApiKeys.CREATE_TOPICS.requestHeaderVersion(request.version()));
+    }
+
+    private static void assertProduceRequestVersion(ProduceRequest request, short requestHeaderVersion) {
+        assertEquals(ApiKeys.PRODUCE.latestVersionForRequestHeader(requestHeaderVersion), request.version());
+        assertEquals(requestHeaderVersion, ApiKeys.PRODUCE.requestHeaderVersion(request.version()));
+    }
+
     /**
      * Asserts every record in the captured produce request carries wall-clock (epoch) time as its
      * timestamp, matching {@link #MOCK_TIME}'s {@link org.apache.kafka.common.utils.Time#milliseconds()}.
@@ -628,7 +738,7 @@ class ShareGroupDLQStateManagerTest {
         long expectedTimestampMs = MOCK_TIME.milliseconds();
         for (ProduceRequestData.TopicProduceData topic : request.data().topicData()) {
             for (ProduceRequestData.PartitionProduceData partition : topic.partitionData()) {
-                for (Record record : ((MemoryRecords) partition.records()).records()) {
+                for (Record record : TestUtils.records(((MemoryRecords) partition.records()))) {
                     assertEquals(expectedTimestampMs, record.timestamp(),
                         "DLQ record timestamp should be wall-clock time, not an arbitrary-origin clock");
                 }
@@ -639,6 +749,7 @@ class ShareGroupDLQStateManagerTest {
     @Test
     public void testDlqTopicPrefixEmptyStringSkipsPrefixCheck() throws Exception {
         ShareGroupDLQMetadataCacheHelper cacheHelper = mock(ShareGroupDLQMetadataCacheHelper.class);
+        when(cacheHelper.produceRequestHeaderVersion()).thenReturn(LATEST_REQUEST_HEADER_VERSION);
         when(cacheHelper.shareGroupDlqTopic(GROUP_ID)).thenReturn(Optional.of(DLQ_TOPIC));
         when(cacheHelper.shareGroupDlqTopicPrefix()).thenReturn(Optional.of(""));
         when(cacheHelper.containsTopic(DLQ_TOPIC)).thenReturn(true);
@@ -693,6 +804,8 @@ class ShareGroupDLQStateManagerTest {
     @Test
     public void testDlqCreateTopicThenProduceSucceeds() throws Exception {
         ShareGroupDLQMetadataCacheHelper cacheHelper = mock(ShareGroupDLQMetadataCacheHelper.class);
+        when(cacheHelper.createTopicsRequestHeaderVersion()).thenReturn(LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
+        when(cacheHelper.produceRequestHeaderVersion()).thenReturn(LATEST_REQUEST_HEADER_VERSION);
         when(cacheHelper.shareGroupDlqTopic(GROUP_ID)).thenReturn(Optional.of(DLQ_TOPIC));
         when(cacheHelper.shareGroupDlqTopicPrefix()).thenReturn(Optional.empty());
         when(cacheHelper.isDlqEnabledOnTopic(DLQ_TOPIC)).thenReturn(true);
@@ -772,6 +885,7 @@ class ShareGroupDLQStateManagerTest {
     @Test
     public void testDlqCreateTopicFatalErrorFailsFuture() throws Exception {
         ShareGroupDLQMetadataCacheHelper cacheHelper = mock(ShareGroupDLQMetadataCacheHelper.class);
+        when(cacheHelper.createTopicsRequestHeaderVersion()).thenReturn(LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
         when(cacheHelper.shareGroupDlqTopic(GROUP_ID)).thenReturn(Optional.of(DLQ_TOPIC));
         when(cacheHelper.shareGroupDlqTopicPrefix()).thenReturn(Optional.empty());
         when(cacheHelper.isDlqAutoTopicCreateEnabled()).thenReturn(true);
@@ -820,6 +934,7 @@ class ShareGroupDLQStateManagerTest {
         int maxAttempts = 3;
         // Force the create-topic path: configured DLQ topic does not yet exist in metadata.
         ShareGroupDLQMetadataCacheHelper cacheHelper = mock(ShareGroupDLQMetadataCacheHelper.class);
+        when(cacheHelper.createTopicsRequestHeaderVersion()).thenReturn(LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
         when(cacheHelper.shareGroupDlqTopic(GROUP_ID)).thenReturn(Optional.of(DLQ_TOPIC));
         when(cacheHelper.shareGroupDlqTopicPrefix()).thenReturn(Optional.empty());
         when(cacheHelper.isDlqAutoTopicCreateEnabled()).thenReturn(true);
@@ -861,6 +976,8 @@ class ShareGroupDLQStateManagerTest {
     public void testDlqCreateTopicPartialFailuresThenSucceeds() throws Exception {
         int maxAttempts = 3;
         ShareGroupDLQMetadataCacheHelper cacheHelper = mock(ShareGroupDLQMetadataCacheHelper.class);
+        when(cacheHelper.createTopicsRequestHeaderVersion()).thenReturn(LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
+        when(cacheHelper.produceRequestHeaderVersion()).thenReturn(LATEST_REQUEST_HEADER_VERSION);
         when(cacheHelper.shareGroupDlqTopic(GROUP_ID)).thenReturn(Optional.of(DLQ_TOPIC));
         when(cacheHelper.shareGroupDlqTopicPrefix()).thenReturn(Optional.empty());
         when(cacheHelper.isDlqEnabledOnTopic(DLQ_TOPIC)).thenReturn(true);
@@ -1183,6 +1300,7 @@ class ShareGroupDLQStateManagerTest {
     @Test
     public void testDlqTwoEnqueuedRecordsBothComplete() throws Exception {
         ShareGroupDLQMetadataCacheHelper cacheHelper = mock(ShareGroupDLQMetadataCacheHelper.class);
+        when(cacheHelper.produceRequestHeaderVersion()).thenReturn(LATEST_REQUEST_HEADER_VERSION);
         when(cacheHelper.shareGroupDlqTopic(GROUP_ID)).thenReturn(Optional.of(DLQ_TOPIC));
         when(cacheHelper.shareGroupDlqTopicPrefix()).thenReturn(Optional.empty());
         when(cacheHelper.containsTopic(DLQ_TOPIC)).thenReturn(true);
@@ -1341,6 +1459,7 @@ class ShareGroupDLQStateManagerTest {
         // partition 0 -> group-a, partition 1 -> group-b, partition 2 -> group-c (via the
         // sourcePartition % numPartitions mapping in populateDLQTopicData).
         ShareGroupDLQMetadataCacheHelper cacheHelper = mock(ShareGroupDLQMetadataCacheHelper.class);
+        when(cacheHelper.produceRequestHeaderVersion()).thenReturn(LATEST_REQUEST_HEADER_VERSION);
         when(cacheHelper.shareGroupDlqTopic(anyString())).thenReturn(Optional.of(DLQ_TOPIC));
         when(cacheHelper.shareGroupDlqTopicPrefix()).thenReturn(Optional.empty());
         when(cacheHelper.containsTopic(DLQ_TOPIC)).thenReturn(true);
@@ -1491,11 +1610,21 @@ class ShareGroupDLQStateManagerTest {
     @Test
     public void testCoalesceProduceRequestsWithEmptyHandlerListProducesEmptyRequest() {
         ShareGroupDLQStateManager.CoalesceResults result =
-            ShareGroupDLQStateManager.coalesceProduceRequests(List.of());
+            ShareGroupDLQStateManager.coalesceProduceRequests(List.of(), LATEST_REQUEST_HEADER_VERSION);
 
         assertTrue(result.liveHandlers().isEmpty());
         ProduceRequest request = ((ProduceRequest.Builder) result.request()).build();
         assertTrue(request.data().topicData().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(shorts = {2, 3})
+    public void testCoalesceProduceRequestsBuildsTopicIdVersionForRequestHeaderVersion(short requestHeaderVersion) {
+        ProduceRequest.Builder builder = (ProduceRequest.Builder)
+            ShareGroupDLQStateManager.coalesceProduceRequests(List.of(), requestHeaderVersion).request();
+
+        assertEquals(ProduceRequest.MINIMUM_VERSION_WITH_TOPIC_IDS, builder.oldestAllowedVersion());
+        assertProduceRequestVersion(builder.build(), requestHeaderVersion);
     }
 
     @Test
@@ -1506,7 +1635,7 @@ class ShareGroupDLQStateManagerTest {
         handler.populateDLQTopicData();
 
         ShareGroupDLQStateManager.CoalesceResults result =
-            ShareGroupDLQStateManager.coalesceProduceRequests(List.of(handler));
+            ShareGroupDLQStateManager.coalesceProduceRequests(List.of(handler), LATEST_REQUEST_HEADER_VERSION);
 
         assertEquals(List.of(handler), result.liveHandlers());
 
@@ -1547,7 +1676,7 @@ class ShareGroupDLQStateManagerTest {
         h1.populateDLQTopicData();
 
         ShareGroupDLQStateManager.CoalesceResults result =
-            ShareGroupDLQStateManager.coalesceProduceRequests(List.of(h0, h1));
+            ShareGroupDLQStateManager.coalesceProduceRequests(List.of(h0, h1), LATEST_REQUEST_HEADER_VERSION);
 
         assertEquals(List.of(h0, h1), result.liveHandlers());
 
@@ -1590,7 +1719,7 @@ class ShareGroupDLQStateManagerTest {
         }
 
         ShareGroupDLQStateManager.CoalesceResults result =
-            ShareGroupDLQStateManager.coalesceProduceRequests(handlers);
+            ShareGroupDLQStateManager.coalesceProduceRequests(handlers, LATEST_REQUEST_HEADER_VERSION);
 
         assertEquals(handlers, result.liveHandlers());
 
@@ -1608,7 +1737,7 @@ class ShareGroupDLQStateManagerTest {
         MemoryRecords records = (MemoryRecords) partition.records();
         assertEquals(sources.size(), recordCount(records));
         Set<String> headers = new HashSet<>();
-        for (Record record : records.records()) {
+        for (Record record : TestUtils.records(records)) {
             headers.add(headerValue(record, HEADER_DLQ_ERRORS_TOPIC)
                 + "-" + headerValue(record, HEADER_DLQ_ERRORS_PARTITION));
         }
@@ -1621,7 +1750,7 @@ class ShareGroupDLQStateManagerTest {
 
     private static int recordCount(MemoryRecords records) {
         int count = 0;
-        Iterator<Record> iterator = records.records().iterator();
+        Iterator<Record> iterator = TestUtils.records(records).iterator();
         while (iterator.hasNext()) {
             count++;
             iterator.next();
@@ -1669,7 +1798,7 @@ class ShareGroupDLQStateManagerTest {
         hB.populateDLQTopicData();
 
         ShareGroupDLQStateManager.CoalesceResults result =
-            ShareGroupDLQStateManager.coalesceProduceRequests(List.of(hA, hB));
+            ShareGroupDLQStateManager.coalesceProduceRequests(List.of(hA, hB), LATEST_REQUEST_HEADER_VERSION);
 
         assertEquals(List.of(hA, hB), result.liveHandlers());
 
@@ -1716,7 +1845,7 @@ class ShareGroupDLQStateManagerTest {
             3);
 
         ShareGroupDLQStateManager.CoalesceResults result =
-            ShareGroupDLQStateManager.coalesceProduceRequests(List.of(good, broken));
+            ShareGroupDLQStateManager.coalesceProduceRequests(List.of(good, broken), LATEST_REQUEST_HEADER_VERSION);
 
         assertEquals(List.of(good), result.liveHandlers(),
             "Only the handler whose topicProduceData() succeeded should appear in liveHandlers");
@@ -1750,7 +1879,7 @@ class ShareGroupDLQStateManagerTest {
         h2.populateDLQTopicData();
 
         ShareGroupDLQStateManager.CoalesceResults round1 =
-            ShareGroupDLQStateManager.coalesceProduceRequests(List.of(h0, h1, h2));
+            ShareGroupDLQStateManager.coalesceProduceRequests(List.of(h0, h1, h2), LATEST_REQUEST_HEADER_VERSION);
 
         assertEquals(List.of(h0), round1.liveHandlers(),
             "Only the first handler for the partition should be admitted within the byte budget");
@@ -1769,7 +1898,7 @@ class ShareGroupDLQStateManagerTest {
         // re-enqueues deferredHandlers via addRequestToNodeMap) and get coalesced again on their own.
         // h1 now gets the free first-handler pass; h2 is deferred a second time.
         ShareGroupDLQStateManager.CoalesceResults round2 =
-            ShareGroupDLQStateManager.coalesceProduceRequests(List.of(h1, h2));
+            ShareGroupDLQStateManager.coalesceProduceRequests(List.of(h1, h2), LATEST_REQUEST_HEADER_VERSION);
         assertEquals(List.of(h1), round2.liveHandlers());
         assertEquals(List.of(h2), round2.deferredHandlers());
         // h2 has now been deferred twice (round1 and round2) without ever being admitted - its
@@ -1778,7 +1907,7 @@ class ShareGroupDLQStateManagerTest {
 
         // Round 3: h2 is alone and finally gets admitted.
         ShareGroupDLQStateManager.CoalesceResults round3 =
-            ShareGroupDLQStateManager.coalesceProduceRequests(List.of(h2));
+            ShareGroupDLQStateManager.coalesceProduceRequests(List.of(h2), LATEST_REQUEST_HEADER_VERSION);
         assertEquals(List.of(h2), round3.liveHandlers());
         assertEquals(List.of(), round3.deferredHandlers());
         // Exactly one recordDLQProduce per handler, total - not once per deferral re-evaluation.
@@ -1849,7 +1978,7 @@ class ShareGroupDLQStateManagerTest {
         // total-failure case - not just a single, floored offset.
         ProduceRequestData.TopicProduceData topicData = handler.topicProduceData();
         List<Record> records = new ArrayList<>();
-        ((MemoryRecords) topicData.partitionData().get(0).records()).records().forEach(records::add);
+        records.addAll(TestUtils.records((MemoryRecords) topicData.partitionData().get(0).records()));
         assertEquals(3, records.size(),
             "The whole 3-offset range must be given up on in this one round, not just a single floored offset");
         for (Record record : records) {
@@ -1868,7 +1997,7 @@ class ShareGroupDLQStateManagerTest {
     // hardcoded, so a test can size dlqTopicMaxMessageBytes precisely against a record's own raw size.
     private static int recordSizeInBytes(SimpleRecord simpleRecord) {
         MemoryRecords batch = MemoryRecords.withRecords(Compression.NONE, simpleRecord);
-        return batch.batches().iterator().next().iterator().next().sizeInBytes();
+        return TestUtils.records(batch).iterator().next().sizeInBytes();
     }
 
     // A read result carrying the given data and error. Other read metadata is irrelevant to the fetcher.
@@ -2110,7 +2239,7 @@ class ShareGroupDLQStateManagerTest {
         // Confirm directly on the raw header array that there is exactly one, never two.
         ProduceRequestData.TopicProduceData topic = capturedProduces.get(0).data().topicData().iterator().next();
         MemoryRecords dlqRecords = (MemoryRecords) topic.partitionData().iterator().next().records();
-        for (Record record : dlqRecords.records()) {
+        for (Record record : TestUtils.records(dlqRecords)) {
             long matchingHeaderCount = 0;
             for (Header h : record.headers()) {
                 if (h.key().equals(headerKey)) {
@@ -2213,7 +2342,7 @@ class ShareGroupDLQStateManagerTest {
         ProduceRequestData.TopicProduceData topic = capturedProduces.get(0).data().topicData().iterator().next();
         MemoryRecords dlqRecords = (MemoryRecords) topic.partitionData().iterator().next().records();
         List<Map<String, String>> actualHeadersByOffset = new ArrayList<>();
-        for (Record record : dlqRecords.records()) {
+        for (Record record : TestUtils.records(dlqRecords)) {
             Map<String, String> headerMap = new HashMap<>();
             for (Header h : record.headers()) {
                 headerMap.put(h.key(), new String(h.value(), StandardCharsets.UTF_8));
@@ -2610,7 +2739,7 @@ class ShareGroupDLQStateManagerTest {
         ProduceRequestData.TopicProduceData topic = capturedProduces.get(0).data().topicData().iterator().next();
         MemoryRecords dlqRecords = (MemoryRecords) topic.partitionData().iterator().next().records();
         int recordCount = 0;
-        for (Record record : dlqRecords.records()) {
+        for (Record record : TestUtils.records(dlqRecords)) {
             recordCount++;
             assertFalse(record.hasKey());
             assertFalse(record.hasValue());
