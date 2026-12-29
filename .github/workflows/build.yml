@@ -127,9 +127,13 @@ jobs:
       - name: Check Python dependency conflicts
         shell: bash
         run: pip install --dry-run ./tests
-      - name: Test release contributors script
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Lint and test release scripts
         working-directory: release
-        run: python -m unittest test_contributors -v
+        run: |
+          uv run --locked ruff check --no-cache
+          uv run --locked python -m unittest test_contributors -v
       - name: Setup Gradle
         uses: ./.github/actions/setup-gradle
         with:
