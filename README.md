@@ -330,7 +330,7 @@ includes method-local optimizations. `inline-kafka` adds inlining of methods wit
 includes inlining of methods within the scala library (which avoids lambda allocations for methods like `Option.exists`). `inline-scala` is
 only safe if the Scala library version is the same at compile time and runtime. Since we cannot guarantee this for all cases (for example, users
 may depend on the kafka jar for integration tests where they may include a scala library with a different version), we don't enable it by
-default.
+default. See https://docs.scala-lang.org/overviews/compiler-options/optimizer.html for more details.
 
 ### Upgrading Gradle version
 
