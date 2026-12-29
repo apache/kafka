@@ -1019,8 +1019,7 @@ public class KafkaStreams implements AutoCloseable {
 
         streamsMetadataState = new StreamsMetadataState(
             this.topologyMetadata,
-            parseHostInfo(applicationConfigs.getString(StreamsConfig.APPLICATION_SERVER_CONFIG)),
-            logContext
+            parseHostInfo(applicationConfigs.getString(StreamsConfig.APPLICATION_SERVER_CONFIG))
         );
         streamsUncaughtExceptionHandler = throwable -> handleStreamsUncaughtException(throwable, t -> SHUTDOWN_CLIENT);
         delegatingStateRestoreListener = new DelegatingStateRestoreListener();

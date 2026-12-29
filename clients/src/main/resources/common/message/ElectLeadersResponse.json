@@ -20,7 +20,9 @@
   // Version 1 adds a top-level error code.
   //
   // Version 2 is the first flexible version.
-  "validVersions": "0-2",
+  //
+  // Version 3 is the same as version 2 (KIP-1313).
+  "validVersions": "0-3",
   "flexibleVersions": "2+",
   "headerVersions": {
     "0-1": "0",

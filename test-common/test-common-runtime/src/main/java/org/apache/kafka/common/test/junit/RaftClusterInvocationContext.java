@@ -222,6 +222,9 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
 
         @Override
         public ClusterConfig config() {
+            if (clusterTestKit == null) {
+                throw new IllegalStateException("The cluster config is not final until the cluster starts");
+            }
             return clusterConfig;
         }
 
