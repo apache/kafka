@@ -690,8 +690,8 @@ public class Metadata implements Closeable {
 
     /**
      * Clear a recorded fatal error if it is an {@link AuthenticationException}. Other fatal errors are kept.
-     * Used after a successful metadata update, which shows that the client can fetch metadata from some broker. It
-     * does not show that the broker which rejected the client now accepts it.
+     * This is used by the producer after a successful metadata update, which shows that the client can fetch metadata
+     * from some broker. It does not show that the broker which rejected the client now accepts it.
      */
     protected synchronized void clearFatalAuthenticationException() {
         if (fatalException instanceof AuthenticationException) {

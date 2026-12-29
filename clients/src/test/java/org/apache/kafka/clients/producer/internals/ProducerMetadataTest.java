@@ -470,7 +470,7 @@ public class ProducerMetadataTest {
     private String completeMetadataUpdate(NetworkClient client, MockSelector selector, Time time,
                                           MetadataResponse response) throws InterruptedException {
         int updateVersion = metadata.updateVersion();
-        time.sleep(2 * refreshBackoffMaxMs);
+        time.sleep(2 * refreshBackoffMs);
         TestUtils.waitForCondition(() -> {
             client.poll(0, time.milliseconds());
             return !selector.completedSends().isEmpty();
