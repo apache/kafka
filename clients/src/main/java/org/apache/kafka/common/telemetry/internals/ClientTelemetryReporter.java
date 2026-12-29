@@ -51,7 +51,6 @@ import java.util.Set;
 import java.util.StringJoiner;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Predicate;
@@ -277,7 +276,6 @@ public class ClientTelemetryReporter implements MetricsReporter {
 
         private final Set<CompressionType> unsupportedCompressionTypes = ConcurrentHashMap.newKeySet();
         private final ReadWriteLock lock = new ReentrantReadWriteLock();
-        private final Condition subscriptionLoaded = lock.writeLock().newCondition();
         /*
          Initial state should be subscription needed which should allow issuing first telemetry
          request of get telemetry subscription.
@@ -733,9 +731,6 @@ public class ClientTelemetryReporter implements MetricsReporter {
         /**
          * Updates the {@link ClientTelemetrySubscription}, {@link #intervalMs}, and
          * {@link #lastRequestMs}.
-         * <p>
-         * After the update, the {@link #subscriptionLoaded} condition is signaled so any threads
-         * waiting on the subscription can be unblocked.
          *
          * @param subscription Updated subscription that will replace any current subscription
          * @param timeMs       Time in milliseconds representing the current time
@@ -760,7 +755,6 @@ public class ClientTelemetryReporter implements MetricsReporter {
 
                 log.debug("Updating subscription - subscription: {}; intervalMs: {}, lastRequestMs: {}",
                     subscription, intervalMs, lastRequestMs);
-                subscriptionLoaded.signalAll();
             } finally {
                 lock.writeLock().unlock();
             }

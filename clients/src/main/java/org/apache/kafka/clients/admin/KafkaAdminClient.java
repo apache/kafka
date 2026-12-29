@@ -422,11 +422,6 @@ public class KafkaAdminClient extends AdminClient {
     private final Optional<ClientTelemetryReporter> clientTelemetryReporter;
 
     /**
-     * The telemetry requests client instance id.
-     */
-    private Uuid clientInstanceId;
-
-    /**
      * Get or create a list value from a map.
      *
      * @param map The map to get or create the element from.
@@ -5254,32 +5249,16 @@ public class KafkaAdminClient extends AdminClient {
             throw new IllegalArgumentException("The timeout cannot be negative.");
         }
 
-        if (clientTelemetryReporter.isEmpty()) {
-            throw new IllegalStateException("Telemetry is not enabled. Set config `" + AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG + "` to `true`.");
-
-        }
-
-        if (clientInstanceId != null) {
-            return clientInstanceId;
-        }
-
-        clientInstanceId = ClientTelemetryUtils.fetchClientInstanceId(clientTelemetryReporter.get());
-        return clientInstanceId;
+        return clientInstanceId();
     }
 
     @Override
     public Uuid clientInstanceId() {
         if (clientTelemetryReporter.isEmpty()) {
             throw new IllegalStateException("Telemetry is not enabled. Set config `" + AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG + "` to `true`.");
-
         }
 
-        if (clientInstanceId != null) {
-            return clientInstanceId;
-        }
-
-        clientInstanceId = ClientTelemetryUtils.fetchClientInstanceId(clientTelemetryReporter.get());
-        return clientInstanceId;
+        return ClientTelemetryUtils.fetchClientInstanceId(clientTelemetryReporter.get());
     }
 
     private <K, V> void invokeDriver(
