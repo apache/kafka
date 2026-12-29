@@ -65,35 +65,35 @@ public class SensorBuilder {
 
     public SensorBuilder withAvg(MetricNameTemplate name) {
         if (!preexisting)
-            sensor.add(metrics.sensorMetricInstance(name, tags), new Avg());
+            sensor.add(metrics.metricInstance(name, tags), new Avg());
 
         return this;
     }
 
     public SensorBuilder withMin(MetricNameTemplate name) {
         if (!preexisting)
-            sensor.add(metrics.sensorMetricInstance(name, tags), new Min());
+            sensor.add(metrics.metricInstance(name, tags), new Min());
 
         return this;
     }
 
     public SensorBuilder withMax(MetricNameTemplate name) {
         if (!preexisting)
-            sensor.add(metrics.sensorMetricInstance(name, tags), new Max());
+            sensor.add(metrics.metricInstance(name, tags), new Max());
 
         return this;
     }
 
     public SensorBuilder withValue(MetricNameTemplate name) {
         if (!preexisting)
-            sensor.add(metrics.sensorMetricInstance(name, tags), new Value());
+            sensor.add(metrics.metricInstance(name, tags), new Value());
 
         return this;
     }
 
     public SensorBuilder withMeter(MetricNameTemplate rateName, MetricNameTemplate totalName) {
         if (!preexisting) {
-            sensor.add(new Meter(metrics.sensorMetricInstance(rateName, tags), metrics.sensorMetricInstance(totalName, tags)));
+            sensor.add(new Meter(metrics.metricInstance(rateName, tags), metrics.metricInstance(totalName, tags)));
         }
 
         return this;
@@ -101,7 +101,7 @@ public class SensorBuilder {
 
     public SensorBuilder withMeter(SampledStat sampledStat, MetricNameTemplate rateName, MetricNameTemplate totalName) {
         if (!preexisting) {
-            sensor.add(new Meter(sampledStat, metrics.sensorMetricInstance(rateName, tags), metrics.sensorMetricInstance(totalName, tags)));
+            sensor.add(new Meter(sampledStat, metrics.metricInstance(rateName, tags), metrics.metricInstance(totalName, tags)));
         }
 
         return this;

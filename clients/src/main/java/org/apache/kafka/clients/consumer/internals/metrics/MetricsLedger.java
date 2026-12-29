@@ -43,6 +43,7 @@ import java.util.Set;
 public class MetricsLedger implements AutoCloseable {
 
     private final Metrics metrics;
+    // Only metrics added directly are tracked here, not those owned by a sensor; removing a sensor removes its metrics.
     private final Set<MetricName> metricNames;
     private final Set<Sensor> sensors;
 
@@ -53,25 +54,10 @@ public class MetricsLedger implements AutoCloseable {
     }
 
     public MetricName metricName(String name, String metricGroupName, String description) {
-        MetricName metricName = metrics.metricName(name, metricGroupName, description);
-        metricNames.add(metricName);
-        return metricName;
+        return metrics.metricName(name, metricGroupName, description);
     }
 
     public MetricName metricInstance(MetricNameTemplate template, Map<String, String> tags) {
-        MetricName metricName = metrics.metricInstance(template, tags);
-        metricNames.add(metricName);
-        return metricName;
-    }
-
-    /**
-     * Creates the {@link MetricName} for a metric that is added to a {@link Sensor} obtained from this ledger.
-     * Unlike {@link #metricInstance(MetricNameTemplate, Map)}, the name is <em>not</em> recorded: removing the
-     * sensor, whether via {@link #removeSensor(String)} or {@link #close()}, also removes the sensor's metrics
-     * from the underlying {@link Metrics}, so there is nothing left for the ledger to clean up. Recording the name
-     * would only leak it in a long-lived consumer that keeps creating and removing per-partition sensors.
-     */
-    public MetricName sensorMetricInstance(MetricNameTemplate template, Map<String, String> tags) {
         return metrics.metricInstance(template, tags);
     }
 
@@ -109,11 +95,6 @@ public class MetricsLedger implements AutoCloseable {
         Sensor s = getSensor(name);
         metrics.removeSensor(name);
         sensors.remove(s);
-    }
-
-    // Visible for testing
-    int trackedMetricNameCount() {
-        return metricNames.size();
     }
 
     @Override
