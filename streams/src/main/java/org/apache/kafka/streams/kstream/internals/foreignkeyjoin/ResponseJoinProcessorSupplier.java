@@ -17,6 +17,7 @@
 package org.apache.kafka.streams.kstream.internals.foreignkeyjoin;
 
 import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.metrics.Sensor;
 import org.apache.kafka.common.serialization.Serializer;
 import org.apache.kafka.streams.kstream.ValueJoiner;
@@ -110,7 +111,11 @@ public class ResponseJoinProcessorSupplier<KLeft, VLeft, VRight, VOut>
 
                 final long[] currentHash = currentValueWithTimestamp == null ?
                     null :
-                    Murmur3.hash128(runtimeValueSerializer.serialize(valueHashSerdePseudoTopic, record.headers(), currentValueWithTimestamp.value()));
+                    Murmur3.hash128(runtimeValueSerializer.serialize(
+                        valueHashSerdePseudoTopic,
+                        new RecordHeaders(currentValueWithTimestamp.headers()),
+                        currentValueWithTimestamp.value()
+                    ));
 
                 final long[] messageHash = record.value().originalValueHash();
 
