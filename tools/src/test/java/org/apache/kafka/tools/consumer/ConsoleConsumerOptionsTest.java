@@ -276,21 +276,13 @@ public class ConsoleConsumerOptionsTest {
 
     @Test
     public void shouldExitOnInvalidConfigWithAutoOffsetResetAndConflictingFromBeginningDeprecated() {
-        Exit.setExitProcedure((code, message) -> {
-            throw new IllegalArgumentException(message);
-        });
-
         String[] args = new String[]{
             "--bootstrap-server", "localhost:9092",
             "--topic", "test",
             "--consumer-property", "auto.offset.reset=latest",
             "--from-beginning"
         };
-        try {
-            assertThrows(IllegalArgumentException.class, () -> new ConsoleConsumerOptions(args));
-        } finally {
-            Exit.resetExitProcedure();
-        }
+        assertThrows(IllegalArgumentException.class, () -> new ConsoleConsumerOptions(args));
     }
 
     @Test
@@ -808,21 +800,13 @@ public class ConsoleConsumerOptionsTest {
 
     @Test
     public void shouldExitOnInvalidConfigWithAutoOffsetResetAndConflictingFromBeginningUsingCommandProperty() {
-        Exit.setExitProcedure((code, message) -> {
-            throw new IllegalArgumentException(message);
-        });
-
         String[] args = new String[]{
             "--bootstrap-server", "localhost:9092",
             "--topic", "test",
             "--command-property", "auto.offset.reset=latest",
             "--from-beginning"
         };
-        try {
-            assertThrows(IllegalArgumentException.class, () -> new ConsoleConsumerOptions(args));
-        } finally {
-            Exit.resetExitProcedure();
-        }
+        assertThrows(IllegalArgumentException.class, () -> new ConsoleConsumerOptions(args));
     }
 
     @Test

@@ -101,13 +101,10 @@ public class ShareGroupCommand {
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
             return 1;
-        } catch (Throwable e) {
-            printError("Executing share group command failed due to " + e.getMessage(), Optional.of(e));
-            return 1;
         }
     }
 
-    static void run(ShareGroupCommandOptions opts) throws Exception {
+    public static void run(ShareGroupCommandOptions opts) {
         try (ShareGroupService shareGroupService = new ShareGroupService(opts, Map.of())) {
             if (opts.options.has(opts.listOpt)) {
                 shareGroupService.listGroups();
@@ -126,6 +123,11 @@ public class ShareGroupCommand {
             } else if (opts.options.has(opts.deleteOffsetsOpt)) {
                 shareGroupService.deleteOffsets();
             }
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Throwable e) {
+            // A failed request is only reported. It does not change the exit code.
+            printError("Executing share group command failed due to " + e.getMessage(), Optional.of(e));
         }
     }
 
@@ -461,7 +463,7 @@ public class ShareGroupCommand {
                         result.put(groupId, offsetsToReset);
                     }
                 } else if (cause instanceof KafkaException) {
-                    throw (KafkaException) cause;
+                    throw new IllegalArgumentException(cause.getMessage(), cause);
                 } else {
                     throw new RuntimeException(cause);
                 }

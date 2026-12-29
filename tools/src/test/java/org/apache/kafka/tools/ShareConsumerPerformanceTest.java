@@ -25,10 +25,8 @@ import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Utils;
-import org.apache.kafka.common.utils.internals.Exit;
+import org.apache.kafka.common.utils.internals.AppInfoParser;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -58,21 +56,10 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ShareConsumerPerformanceTest {
-    private final ToolsTestUtils.MockExitProcedure exitProcedure = new ToolsTestUtils.MockExitProcedure();
     private final SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss:SSS");
 
     @TempDir
     static Path tempDir;
-
-    @BeforeEach
-    public void beforeEach() {
-        Exit.setExitProcedure(exitProcedure);
-    }
-
-    @AfterEach
-    public void afterEach() {
-        Exit.resetExitProcedure();
-    }
 
     @Test
     public void testHeaderMatchBody() {
@@ -270,8 +257,26 @@ public class ShareConsumerPerformanceTest {
 
         Function<Properties, ShareConsumer<byte[], byte[]>> shareConsumerCreator = properties -> new MockShareConsumer<>();
 
-        String err = ToolsTestUtils.captureStandardErr(() -> ShareConsumerPerformance.run(args, shareConsumerCreator));
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(0, ShareConsumerPerformance.mainNoExit(args, shareConsumerCreator)));
         assertTrue(Utils.isBlank(err), "Should be no stderr message, but was \"" + err + "\"");
+    }
+
+    @Test
+    public void testHelpReturnsZero() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(0, ShareConsumerPerformance.mainNoExit(new String[]{"--help"}, properties -> null)));
+        assertTrue(err.contains("This tool is used to verify the share consumer performance."), err);
+    }
+
+    @Test
+    public void testVersionReturnsZero() {
+        String out = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, ShareConsumerPerformance.mainNoExit(new String[]{"--version"}, properties -> null)));
+        assertEquals(AppInfoParser.getVersion(), out);
+    }
+
+    @Test
+    public void testInvalidArgsReturnOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ShareConsumerPerformance.mainNoExit(new String[]{"--topic", "test"}, properties -> null)));
+        assertTrue(err.contains("Missing required argument"), err);
     }
 
     @Test
@@ -305,7 +310,8 @@ public class ShareConsumerPerformanceTest {
         };
 
         String err = ToolsTestUtils.captureStandardErr(() -> {
-            String out = ToolsTestUtils.captureStandardOut(() -> ShareConsumerPerformance.run(args, shareConsumerCreator, time));
+            String out = ToolsTestUtils.captureStandardOut(() ->
+                assertEquals(0, ShareConsumerPerformance.mainNoExit(args, shareConsumerCreator, time)));
             String[] lines = out.split("\n");
             assertEquals(2, lines.length, "Expected header and stats line, but was \"" + out + "\"");
             assertEquals("30", lines[1].split(",\\s")[5]);
@@ -335,7 +341,7 @@ public class ShareConsumerPerformanceTest {
                 try {
                     releaseHealthyConsumers.await();
                 } catch (InterruptedException e) {
-                    // Delay the stop so that the test fails if run() does not wait for this consumer.
+                    // Delay the stop so that the test fails if mainNoExit() does not wait for this consumer.
                     Utils.sleep(500);
                     healthyConsumersStopped.incrementAndGet();
                     throw new InterruptException(e);
@@ -360,13 +366,12 @@ public class ShareConsumerPerformanceTest {
 
         try {
             String err = ToolsTestUtils.captureStandardErr(() -> assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
-                ShareConsumerPerformance.run(args, properties -> shareConsumers.next());
-                assertEquals(healthyConsumers, healthyConsumersStopped.get(), "run() returned before all healthy share consumers stopped");
+                assertEquals(1, ShareConsumerPerformance.mainNoExit(args, properties -> shareConsumers.next()));
+                assertEquals(healthyConsumers, healthyConsumersStopped.get(), "mainNoExit() returned before all healthy share consumers stopped");
             }));
-            assertEquals(1, exitProcedure.statusCode());
             assertTrue(err.contains("last share consumer failed"), "Expected the failure of the last share consumer, but was \"" + err + "\"");
         } finally {
-            // If run() did not interrupt the healthy share consumers, end their poll() here so that no thread is left.
+            // If mainNoExit() did not interrupt the healthy share consumers, end their poll() here so that no thread is left.
             releaseHealthyConsumers.countDown();
             // Release failingConsumer too, in case it is still waiting for the healthy share consumers.
             countDownToZero(healthyConsumersPolling);
@@ -401,8 +406,9 @@ public class ShareConsumerPerformanceTest {
         };
 
         AtomicBoolean interruptFlagRestored = new AtomicBoolean(false);
+        AtomicInteger exitCode = new AtomicInteger(-1);
         Thread toolThread = new Thread(() -> {
-            ToolsTestUtils.captureStandardErr(() -> ShareConsumerPerformance.run(args, properties -> healthyConsumer.get()));
+            ToolsTestUtils.captureStandardErr(() -> exitCode.set(ShareConsumerPerformance.mainNoExit(args, properties -> healthyConsumer.get())));
             interruptFlagRestored.set(Thread.currentThread().isInterrupted());
         });
         try {
@@ -414,14 +420,13 @@ public class ShareConsumerPerformanceTest {
                 assertFalse(healthyConsumerThread.isAlive(), "Healthy share consumer thread is still running");
             }
             toolThread.join(10_000);
-            assertFalse(toolThread.isAlive(), "run() did not return after the interrupt");
-            assertTrue(interruptFlagRestored.get(), "run() did not restore the interrupt flag");
-            assertEquals(1, exitProcedure.statusCode());
+            assertFalse(toolThread.isAlive(), "mainNoExit() did not return after the interrupt");
+            assertTrue(interruptFlagRestored.get(), "mainNoExit() did not restore the interrupt flag");
+            assertEquals(1, exitCode.get());
         } finally {
-            // If the test failed early, make the next poll() fail and interrupt run() so that no thread is left.
+            // If the test failed early, make the next poll() fail and interrupt mainNoExit() so that no thread is left.
             stopLeftoverConsumers.set(true);
             toolThread.interrupt();
-            // Wait for run() before afterEach() resets the exit procedure.
             toolThread.join(10_000);
             for (Thread healthyConsumerThread : healthyConsumerThreads)
                 healthyConsumerThread.join(10_000);

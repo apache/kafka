@@ -63,14 +63,16 @@ public class ShareConsumerPerformance {
     private static final Logger LOG = LoggerFactory.getLogger(ShareConsumerPerformance.class);
 
     public static void main(String[] args) {
-        run(args, KafkaShareConsumer::new);
+        Exit.exit(mainNoExit(args, KafkaShareConsumer::new));
     }
 
-    static void run(String[] args, Function<Properties, ShareConsumer<byte[], byte[]>> shareConsumerCreator) {
-        run(args, shareConsumerCreator, Time.SYSTEM);
+    // Visible for testing
+    static int mainNoExit(String[] args, Function<Properties, ShareConsumer<byte[], byte[]>> shareConsumerCreator) {
+        return mainNoExit(args, shareConsumerCreator, Time.SYSTEM);
     }
 
-    static void run(String[] args, Function<Properties, ShareConsumer<byte[], byte[]>> shareConsumerCreator, Time time) {
+    // Visible for testing
+    static int mainNoExit(String[] args, Function<Properties, ShareConsumer<byte[], byte[]>> shareConsumerCreator, Time time) {
         try {
             LOG.info("Starting share consumer/consumers...");
             ShareConsumerPerfOptions options = new ShareConsumerPerfOptions(args);
@@ -116,20 +118,22 @@ public class ShareConsumerPerformance {
             shareConsumersMetrics.forEach(ToolsUtils::printMetrics);
 
             shareConsumers.forEach(shareConsumer -> shareConsumer.close(Duration.ofMillis(500)));
+            return 0;
         } catch (CommandLineUtils.HelpOrVersionException e) {
             if (e.getMessage() != null) {
                 System.err.println(e.getMessage());
             }
+            return 0;
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
-            Exit.exit(1);
+            return 1;
         } catch (Throwable e) {
             System.err.println(e.getMessage());
             System.err.println(Utils.stackTrace(e));
             // Throwing InterruptedException cleared the flag.
             if (e instanceof InterruptedException)
                 Thread.currentThread().interrupt();
-            Exit.exit(1);
+            return 1;
         }
     }
 

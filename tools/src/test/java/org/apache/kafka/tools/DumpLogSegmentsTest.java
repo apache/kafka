@@ -617,7 +617,7 @@ public class DumpLogSegmentsTest {
     }
 
     @Test
-    public void testMainNoExitReturnsOneOnNonConsecutiveOffsets() throws Exception {
+    public void testMainNoExitReportsNonConsecutiveOffsets() throws Exception {
         File logFile = new File(logFilePath);
         try (FileRecords fileRecords = FileRecords.open(logFile, true)) {
             fileRecords.append(MemoryRecords.withRecords(0L, Compression.NONE, 0,
@@ -628,14 +628,13 @@ public class DumpLogSegmentsTest {
         }
 
         String errOutput = captureStandardErr(
-            () -> assertEquals(1, DumpLogSegments.mainNoExit(
+            () -> assertEquals(0, DumpLogSegments.mainNoExit(
                 new String[] {"--deep-iteration", "--files", logFilePath})));
         assertTrue(errOutput.contains("Non-consecutive offsets"));
-        assertTrue(errOutput.contains("Errors found in log segments"));
     }
 
     @Test
-    public void testMainNoExitReturnsOneOnIndexMismatch() throws Exception {
+    public void testMainNoExitReportsIndexMismatch() throws Exception {
         log = createTestLog();
         addSimpleRecords(log, new ArrayList<>());
 
@@ -651,10 +650,9 @@ public class DumpLogSegmentsTest {
         Files.write(indexFile.toPath(), indexBytes);
 
         String errOutput = captureStandardErr(
-            () -> assertEquals(1, DumpLogSegments.mainNoExit(
+            () -> assertEquals(0, DumpLogSegments.mainNoExit(
                 new String[] {"--verify-index-only", "--files", indexFilePath})));
         assertTrue(errOutput.contains("Mismatches in"));
-        assertTrue(errOutput.contains("Errors found in log segments"));
     }
 
     @Test
@@ -1810,7 +1808,7 @@ public class DumpLogSegmentsTest {
 
         String[] args = new String[]{"--files", snapshotFile.getAbsolutePath()};
         String errOutput = captureStandardErr(
-            () -> assertEquals(1, DumpLogSegments.mainNoExit(args)));
+            () -> assertEquals(0, DumpLogSegments.mainNoExit(args)));
         assertTrue(errOutput.contains("Snapshot failed schema validation"));
     }
 

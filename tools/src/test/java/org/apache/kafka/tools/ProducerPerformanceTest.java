@@ -264,6 +264,34 @@ public class ProducerPerformanceTest {
     }
 
     @Test
+    public void testHelpReturnsZero() {
+        String out = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, mainNoExit("--help")));
+        assertTrue(out.contains("show this help message and exit"), out);
+    }
+
+    @Test
+    public void testNoArgsPrintsHelpAndReturnsZero() {
+        String out = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, mainNoExit()));
+        assertTrue(out.contains("show this help message and exit"), out);
+    }
+
+    @Test
+    public void testInvalidArgsReturnOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, mainNoExit(
+            "--topic", "Hello-Kafka",
+            "--num-records", "0",
+            "--throughput", "100",
+            "--record-size", "100",
+            "--bootstrap-server", "localhost:9000")));
+        // The parser wraps and justifies the message, so compare it without the extra whitespace.
+        assertTrue(err.replaceAll("\\s+", " ").contains("--num-records should be greater than zero."), err);
+    }
+
+    private static int mainNoExit(String... args) {
+        return assertDoesNotThrow(() -> ProducerPerformance.mainNoExit(args));
+    }
+
+    @Test
     public void testMutuallyExclusiveGroup() {
         String[] args1 = new String[] {
             "--topic", "Hello-Kafka",

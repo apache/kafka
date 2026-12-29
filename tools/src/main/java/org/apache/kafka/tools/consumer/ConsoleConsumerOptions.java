@@ -20,7 +20,6 @@ import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.common.MessageFormatter;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
 import org.apache.kafka.common.utils.Utils;
-import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.server.util.CommandDefaultOptions;
 import org.apache.kafka.server.util.CommandLineUtils;
 
@@ -318,9 +317,8 @@ public final class ConsoleConsumerOptions extends CommandDefaultOptions {
             String autoResetOption = props.getProperty(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG);
             if (fromBeginning() && !earliestConfigValue.equals(autoResetOption)) {
                 // conflicting options - latest und earliest, throw an error
-                System.err.println("Can't simultaneously specify --from-beginning and 'auto.offset.reset=" + autoResetOption + "', " +
+                throw new IllegalArgumentException("Can't simultaneously specify --from-beginning and 'auto.offset.reset=" + autoResetOption + "', " +
                         "please remove one option");
-                Exit.exit(1);
             }
             // nothing to do, checking for valid parameter values happens later and the specified
             // value was already copied during .putall operation

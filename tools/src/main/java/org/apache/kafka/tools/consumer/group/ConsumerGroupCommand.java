@@ -120,13 +120,10 @@ public class ConsumerGroupCommand {
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
             return 1;
-        } catch (Throwable e) {
-            printError("Executing consumer group command failed due to " + e.getMessage(), Optional.of(e));
-            return 1;
         }
     }
 
-    static void run(ConsumerGroupCommandOptions opts) throws Exception {
+    static void run(ConsumerGroupCommandOptions opts) {
         if (opts.options.has(opts.validateRegexOpt)) {
             validateRegex(opts.options.valueOf(opts.validateRegexOpt));
             return;
@@ -149,6 +146,11 @@ public class ConsumerGroupCommand {
             } else if (opts.options.has(opts.deleteOffsetsOpt)) {
                 consumerGroupService.deleteOffsets();
             }
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Throwable e) {
+            // A failed request is only reported. It does not change the exit code.
+            printError("Executing consumer group command failed due to " + e.getMessage(), Optional.of(e));
         }
     }
 

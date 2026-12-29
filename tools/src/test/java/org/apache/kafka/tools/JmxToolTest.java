@@ -120,10 +120,10 @@ public class JmxToolTest {
             "--jmx-ssl-enable", "--jmx-url", "--object-name", "--one-time",
             "--report-format", "--reporting-interval", "--version", "--wait"
         };
-        String out = executeAndGetOut("--help");
+        String err = executeAndGetErr("--help");
         assertNormalExit();
         for (String option : expectedOptions) {
-            assertTrue(out.contains(option), option);
+            assertTrue(err.contains(option), option);
         }
     }
 

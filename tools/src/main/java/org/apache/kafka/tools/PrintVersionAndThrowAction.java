@@ -17,7 +17,7 @@
 package org.apache.kafka.tools;
 
 import org.apache.kafka.common.utils.internals.AppInfoParser;
-import org.apache.kafka.common.utils.internals.Exit;
+import org.apache.kafka.server.util.CommandLineUtils.HelpOrVersionException;
 
 import net.sourceforge.argparse4j.inf.Argument;
 import net.sourceforge.argparse4j.inf.ArgumentAction;
@@ -25,7 +25,11 @@ import net.sourceforge.argparse4j.inf.ArgumentParser;
 
 import java.util.Map;
 
-class PrintVersionAndExitAction implements ArgumentAction {
+/**
+ * Prints the version and throws {@link HelpOrVersionException}. Callers (typically {@code main})
+ * are responsible for translating the exception into a zero exit code.
+ */
+class PrintVersionAndThrowAction implements ArgumentAction {
 
     // Deprecated in argparse4j 0.9.0 but still abstract, so it must be implemented.
     // The interface's default run(..., valueSetter), which argparse4j invokes, delegates here.
@@ -41,7 +45,7 @@ class PrintVersionAndExitAction implements ArgumentAction {
         String version = AppInfoParser.getVersion();
         String commitId = AppInfoParser.getCommitId();
         System.out.println(version + " (Commit:" + commitId + ")");
-        Exit.exit(0);
+        throw new HelpOrVersionException();
     }
 
     @Override

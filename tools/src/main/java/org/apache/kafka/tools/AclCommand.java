@@ -91,7 +91,7 @@ public class AclCommand {
             return 0;
         } catch (CommandLineUtils.HelpOrVersionException e) {
             if (e.getMessage() != null) {
-                System.out.println(e.getMessage());
+                System.err.println(e.getMessage());
             }
             return 0;
         } catch (IllegalArgumentException e) {

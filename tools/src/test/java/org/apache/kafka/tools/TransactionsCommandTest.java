@@ -38,13 +38,12 @@ import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
+import org.apache.kafka.common.errors.ClusterAuthorizationException;
 import org.apache.kafka.common.errors.TransactionalIdNotFoundException;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
 import org.apache.kafka.common.utils.MockTime;
-import org.apache.kafka.common.utils.internals.Exit;
+import org.apache.kafka.common.utils.internals.AppInfoParser;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -69,26 +68,16 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.apache.kafka.common.KafkaFuture.completedFuture;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class TransactionsCommandTest {
 
-    private final ToolsTestUtils.MockExitProcedure exitProcedure = new ToolsTestUtils.MockExitProcedure();
     private final ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
     private final PrintStream out = new PrintStream(outputStream);
     private final MockTime time = new MockTime();
     private final Admin admin = Mockito.mock(Admin.class);
-
-    @BeforeEach
-    public void setupExitProcedure() {
-        Exit.setExitProcedure(exitProcedure);
-    }
-
-    @AfterEach
-    public void resetExitProcedure() {
-        Exit.resetExitProcedure();
-    }
 
     @Test
     public void testDescribeProducersTopicRequired() throws Exception {
@@ -166,8 +155,7 @@ public class TransactionsCommandTest {
         Mockito.when(describeResult.partitionResult(topicPartition)).thenReturn(describeFuture);
         Mockito.when(admin.describeProducers(Set.of(topicPartition), expectedOptions)).thenReturn(describeResult);
 
-        execute(args);
-        assertNormalExit();
+        assertCommandSuccess(args);
 
         List<List<String>> table = readOutputAsTable();
         assertEquals(3, table.size());
@@ -216,8 +204,7 @@ public class TransactionsCommandTest {
             expectListTransactions(transactions);
         }
 
-        execute(args);
-        assertNormalExit();
+        assertCommandSuccess(args);
 
         List<List<String>> table = readOutputAsTable();
         assertEquals(4, table.size());
@@ -258,8 +245,7 @@ public class TransactionsCommandTest {
         ));
         expectListTransactions(transactions);
 
-        execute(args);
-        assertNormalExit();
+        assertCommandSuccess(args);
 
         List<List<String>> table = readOutputAsTable();
         assertEquals(4, table.size());
@@ -290,8 +276,7 @@ public class TransactionsCommandTest {
         Mockito.when(terminateTransactionResult.result()).thenReturn(future);
         Mockito.when(admin.forceTerminateTransaction(transactionalId)).thenReturn(terminateTransactionResult);
 
-        execute(args);
-        assertNormalExit();
+        assertCommandSuccess(args);
     }
 
     @Test
@@ -345,8 +330,7 @@ public class TransactionsCommandTest {
         // Add a little time so that we can see a positive transaction duration in the output
         time.sleep(5000);
 
-        execute(args);
-        assertNormalExit();
+        assertCommandSuccess(args);
 
         List<List<String>> table = readOutputAsTable();
         assertEquals(2, table.size());
@@ -388,8 +372,7 @@ public class TransactionsCommandTest {
 
         expectListTransactions(new ListTransactionsOptions().filterOnTransactionalIdPattern("ba.*"), transactions);
 
-        execute(args);
-        assertNormalExit();
+        assertCommandSuccess(args);
 
         List<List<String>> table = readOutputAsTable();
         assertEquals(3, table.size());
@@ -513,8 +496,7 @@ public class TransactionsCommandTest {
         Mockito.when(abortTransactionResult.all()).thenReturn(abortFuture);
         Mockito.when(admin.abortTransaction(expectedAbortSpec)).thenReturn(abortTransactionResult);
 
-        execute(args);
-        assertNormalExit();
+        assertCommandSuccess(args);
     }
 
     @ParameterizedTest
@@ -550,8 +532,7 @@ public class TransactionsCommandTest {
         Mockito.when(abortTransactionResult.all()).thenReturn(abortFuture);
         Mockito.when(admin.abortTransaction(expectedAbortSpec)).thenReturn(abortTransactionResult);
 
-        execute(args);
-        assertNormalExit();
+        assertCommandSuccess(args);
     }
 
     @Test
@@ -702,8 +683,7 @@ public class TransactionsCommandTest {
             new DescribeProducersOptions().brokerId(brokerId)
         )).thenReturn(result);
 
-        execute(args);
-        assertNormalExit();
+        assertCommandSuccess(args);
         assertNoHangingTransactions();
     }
 
@@ -754,8 +734,7 @@ public class TransactionsCommandTest {
             new DescribeProducersOptions().brokerId(brokerId)
         )).thenReturn(result);
 
-        execute(args);
-        assertNormalExit();
+        assertCommandSuccess(args);
         assertNoHangingTransactions();
     }
 
@@ -803,8 +782,7 @@ public class TransactionsCommandTest {
             new DescribeProducersOptions()
         )).thenReturn(result);
 
-        execute(args);
-        assertNormalExit();
+        assertCommandSuccess(args);
         assertNoHangingTransactions();
     }
 
@@ -845,8 +823,7 @@ public class TransactionsCommandTest {
             txnStartOffset
         );
 
-        execute(args);
-        assertNormalExit();
+        assertCommandSuccess(args);
 
         List<List<String>> table = readOutputAsTable();
         assertEquals(1, table.size());
@@ -891,8 +868,7 @@ public class TransactionsCommandTest {
 
         expectDescribeTransactions(Map.of());
 
-        execute(args);
-        assertNormalExit();
+        assertCommandSuccess(args);
 
         assertHangingTransaction(
             topicPartition,
@@ -950,8 +926,7 @@ public class TransactionsCommandTest {
             .thenReturn(failedFuture(new TransactionalIdNotFoundException(transactionalId + " not found")));
         Mockito.when(admin.describeTransactions(Set.of(transactionalId))).thenReturn(result);
 
-        execute(args);
-        assertNormalExit();
+        assertCommandSuccess(args);
 
         assertHangingTransaction(
             topicPartition,
@@ -1025,8 +1000,7 @@ public class TransactionsCommandTest {
 
         expectDescribeTransactions(Map.of(transactionalId, description));
 
-        execute(args);
-        assertNormalExit();
+        assertCommandSuccess(args);
 
         assertHangingTransaction(
             topicPartition,
@@ -1123,13 +1097,88 @@ public class TransactionsCommandTest {
 
         expectDescribeTransactions(Map.of(transactionalId, description));
 
-        execute(args);
-        assertNormalExit();
+        assertCommandSuccess(args);
         assertNoHangingTransactions();
     }
 
-    private void execute(String[] args) throws Exception {
-        TransactionsCommand.execute(args, ns -> admin, out, time);
+    @Test
+    public void testHelpReturnsZero() {
+        String help = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, mainNoExit("--help")));
+        assertTrue(help.contains("usage: kafka-transactions.sh"), help);
+        Mockito.verifyNoInteractions(admin);
+    }
+
+    @Test
+    public void testCommandHelpReturnsZero() {
+        String help = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, mainNoExit("abort", "--help")));
+        assertTrue(help.contains("--start-offset"), help);
+        Mockito.verifyNoInteractions(admin);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"-v", "--version"})
+    public void testVersionReturnsZero(String versionArg) {
+        String version = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, mainNoExit(versionArg)));
+        assertEquals(AppInfoParser.getVersion() + " (Commit:" + AppInfoParser.getCommitId() + ")", version);
+        Mockito.verifyNoInteractions(admin);
+    }
+
+    @Test
+    public void testUnknownCommandReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, mainNoExit(
+            "--bootstrap-server", "localhost:9092", "unknown")));
+        assertTrue(err.contains("unknown"), err);
+        Mockito.verifyNoInteractions(admin);
+    }
+
+    @Test
+    public void testUsageErrorPrintsMessageAndReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, mainNoExit(
+            "--bootstrap-server", "localhost:9092", "find-hanging", "--partition", "0", "--broker-id", "1")));
+        assertEquals("The --partition argument requires --topic to be provided", err);
+        Mockito.verifyNoInteractions(admin);
+    }
+
+    @Test
+    public void testRequestFailurePrintsMessageAndReturnsOne() {
+        KafkaFutureImpl<Map<Integer, Collection<TransactionListing>>> future = new KafkaFutureImpl<>();
+        future.completeExceptionally(new ClusterAuthorizationException("Not authorized"));
+        ListTransactionsResult listResult = Mockito.mock(ListTransactionsResult.class);
+        Mockito.when(listResult.allByBrokerId()).thenReturn(future);
+        Mockito.when(admin.listTransactions(new ListTransactionsOptions())).thenReturn(listResult);
+
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, mainNoExit(
+            "--bootstrap-server", "localhost:9092", "list")));
+        assertEquals("Failed to list transactions: Not authorized. Enable debug logging for additional detail.", err);
+        assertEquals("", outputStream.toString());
+    }
+
+    @Test
+    public void testAbortDoesNotSendRequestIfTransactionIsNotFound() {
+        TopicPartition topicPartition = new TopicPartition("foo", 5);
+        DescribeProducersResult describeResult = Mockito.mock(DescribeProducersResult.class);
+        Mockito.when(describeResult.partitionResult(topicPartition))
+            .thenReturn(completedFuture(new PartitionProducerState(List.of())));
+        Mockito.when(admin.describeProducers(Set.of(topicPartition))).thenReturn(describeResult);
+
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, mainNoExit(
+            "--bootstrap-server", "localhost:9092",
+            "abort", "--topic", "foo", "--partition", "5", "--start-offset", "990")));
+        assertEquals("Could not find any open transactions starting at offset 990 on partition foo-5", err);
+        Mockito.verify(admin, Mockito.never()).abortTransaction(Mockito.any());
+    }
+
+    @Test
+    public void testMissingCommandConfigFileReturnsOne() {
+        String[] args = {
+            "--bootstrap-server", "localhost:9092", "--command-config", "/no/such/file.properties", "list"};
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, assertDoesNotThrow(() ->
+            TransactionsCommand.mainNoExit(args, TransactionsCommand::buildAdminClient, out, time))));
+        assertTrue(err.startsWith("Failed to load admin client properties: "), err);
+    }
+
+    private int mainNoExit(String... args) {
+        return assertDoesNotThrow(() -> TransactionsCommand.mainNoExit(args, ns -> admin, out, time));
     }
 
     private List<List<String>> readOutputAsTable() throws IOException {
@@ -1156,14 +1205,12 @@ public class TransactionsCommandTest {
         }
     }
 
-    private void assertNormalExit() {
-        assertTrue(exitProcedure.hasExited());
-        assertEquals(0, exitProcedure.statusCode());
+    private void assertCommandSuccess(String[] args) {
+        assertEquals(0, mainNoExit(args));
     }
 
-    private void assertCommandFailure(String[] args) throws Exception {
-        execute(args);
-        assertTrue(exitProcedure.hasExited());
-        assertEquals(1, exitProcedure.statusCode());
+    private void assertCommandFailure(String[] args) {
+        assertEquals(1, mainNoExit(args));
+        Mockito.verifyNoInteractions(admin);
     }
 }

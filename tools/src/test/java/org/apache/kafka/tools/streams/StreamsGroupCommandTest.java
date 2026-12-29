@@ -267,14 +267,13 @@ public class StreamsGroupCommandTest {
     public void testResetRejectsConflictingInputSelectorsBeforeCreatingAdmin() {
         try (MockedStatic<Exit> exit = mockStatic(Exit.class);
              MockedStatic<Admin> factory = mockStatic(Admin.class)) {
-            exit.when(() -> Exit.exit(eq(1), anyString())).thenThrow(new IllegalArgumentException("Invalid option combination"));
             String[] args = {"--bootstrap-server", BOOTSTRAP_SERVERS, "--reset-offsets", "--group", "streams-group",
                 "--all-input-topics", "--input-topic", "input:0", "--to-earliest", "--execute", "--export"};
             Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
                 assertEquals(1, StreamsGroupCommand.execute(args)));
             assertTrue(output.getKey().isBlank());
             assertTrue(output.getValue().contains("Option \"[all-input-topics]\" can't be used with option \"[input-topic]\""));
-            exit.verify(() -> Exit.exit(eq(1), anyString()));
+            exit.verifyNoInteractions();
             factory.verifyNoInteractions();
         }
     }

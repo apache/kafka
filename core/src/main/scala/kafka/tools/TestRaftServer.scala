@@ -466,7 +466,16 @@ object TestRaftServer extends Logging {
       CommandLineUtils.maybePrintHelpOrVersion(opts,
         "Standalone raft server for performance testing")
       opts.checkArgs()
+    } catch {
+      case e: CommandLineUtils.HelpOrVersionException =>
+        if (e.getMessage != null) System.err.println(e.getMessage)
+        Exit.exit(0)
+      case e: IllegalArgumentException =>
+        System.err.println(e.getMessage)
+        Exit.exit(1)
+    }
 
+    try {
       val configFile = opts.options.valueOf(opts.configOpt)
       val directoryIdAsString = opts.options.valueOf(opts.directoryId)
 

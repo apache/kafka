@@ -32,6 +32,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ConsumerGroupCommandTest {
     private static final String DUMMY_BOOTSTRAP_SERVERS = "localhost:9092";
@@ -64,6 +65,20 @@ public class ConsumerGroupCommandTest {
             "The regular expression `[foo.*` is invalid: missing closing ].\n",
             output
         );
+    }
+
+    @Test
+    public void testUsageErrorReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ConsumerGroupCommand.mainNoExit(
+            new String[]{"--bootstrap-server", DUMMY_BOOTSTRAP_SERVERS})));
+        assertTrue(err.contains("Command must include exactly one action"), err);
+    }
+
+    @Test
+    public void testCommandFailureIsReportedAndReturnsZero() {
+        String out = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, ConsumerGroupCommand.mainNoExit(
+            new String[]{"--bootstrap-server", DUMMY_BOOTSTRAP_SERVERS, "--command-config", "/no/such/file", "--list"})));
+        assertTrue(out.contains("Error: Executing consumer group command failed due to"), out);
     }
 
     @Test

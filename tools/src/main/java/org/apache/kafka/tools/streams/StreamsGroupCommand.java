@@ -111,7 +111,7 @@ public class StreamsGroupCommand {
                 CommandLineUtils.printUsageAndThrow(opts.parser,
                     "Command must include exactly one action: --list, --describe, --delete, --reset-offsets, or --delete-offsets.");
 
-            run(opts);
+            exitCode = run(opts);
         } catch (CommandLineUtils.HelpOrVersionException e) {
             if (e.getMessage() != null) {
                 System.err.println(e.getMessage());

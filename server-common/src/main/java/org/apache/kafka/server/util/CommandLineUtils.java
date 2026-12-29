@@ -162,19 +162,19 @@ public class CommandLineUtils {
     }
 
     /**
-     * Prints the parser usage to {@code System.out}. Callers are responsible for
+     * Prints the parser usage to {@code System.err}. Callers are responsible for
      * printing any accompanying error message.
      */
     public static void printUsage(OptionParser parser) {
         try {
-            parser.printHelpOn(System.out);
+            parser.printHelpOn(System.err);
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
     }
 
     /**
-     * Prints the parser usage to {@code System.out}, then throws
+     * Prints the parser usage to {@code System.err}, then throws
      * {@link IllegalArgumentException} with the given message. The exception's message is
      * intended to be rendered by the caller (typically {@code main}) when translating the
      * exception into a non-zero exit code.

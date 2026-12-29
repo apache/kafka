@@ -27,6 +27,7 @@ import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.server.util.ThroughputThrottler;
 
 import net.sourceforge.argparse4j.ArgumentParsers;
+import net.sourceforge.argparse4j.helper.HelpScreenException;
 import net.sourceforge.argparse4j.inf.ArgumentParser;
 import net.sourceforge.argparse4j.inf.ArgumentParserException;
 import net.sourceforge.argparse4j.inf.MutuallyExclusiveGroup;
@@ -63,11 +64,15 @@ public class ProducerPerformance {
     }
 
     public static void main(String[] args) throws Exception {
-        ProducerPerformance perf = new ProducerPerformance();
-        perf.start(args);
+        Exit.exit(mainNoExit(args));
     }
 
-    void start(String[] args) throws IOException {
+    // Visible for testing
+    static int mainNoExit(String[] args) throws IOException {
+        return new ProducerPerformance().start(args);
+    }
+
+    int start(String[] args) throws IOException {
         ArgumentParser parser = argParser();
 
         try {
@@ -157,16 +162,18 @@ public class ProducerPerformance {
                 ToolsUtils.printMetrics(producer.metrics());
                 producer.close();
             }
+            return 0;
+        } catch (HelpScreenException e) {
+            // The parser has already printed the help.
+            return 0;
         } catch (ArgumentParserException e) {
             if (args.length == 0) {
                 parser.printHelp();
-                Exit.exit(0);
-            } else {
-                parser.handleError(e);
-                Exit.exit(1);
+                return 0;
             }
+            parser.handleError(e);
+            return 1;
         }
-
     }
 
     KafkaProducer<byte[], byte[]> createKafkaProducer(Properties props) {

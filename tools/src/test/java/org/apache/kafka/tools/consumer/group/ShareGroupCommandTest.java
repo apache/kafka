@@ -49,6 +49,7 @@ import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
+import org.apache.kafka.common.errors.GroupAuthorizationException;
 import org.apache.kafka.common.errors.GroupIdNotFoundException;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
 import org.apache.kafka.common.protocol.Errors;
@@ -1397,6 +1398,36 @@ public class ShareGroupCommandTest {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
             () -> getShareGroupService(cgcArgs, adminClient).resetOffsets());
         assertTrue(e.getMessage().contains("Share group 'share-group' is not empty."));
+    }
+
+    @Test
+    public void testResetOffsetsFailureWithDescribeError() {
+        String group = "share-group";
+        String[] cgcArgs = new String[]{"--bootstrap-server", "localhost:9092", "--reset-offsets", "--to-earliest", "--execute", "--topic", "topic", "--group", group};
+        Admin adminClient = mock(KafkaAdminClient.class);
+        KafkaFutureImpl<ShareGroupDescription> future = new KafkaFutureImpl<>();
+        future.completeExceptionally(new GroupAuthorizationException("Not authorized to access the group."));
+        DescribeShareGroupsResult describeShareGroupsResult = mock(DescribeShareGroupsResult.class);
+        when(describeShareGroupsResult.describedGroups()).thenReturn(Map.of(group, future));
+        when(adminClient.describeShareGroups(ArgumentMatchers.anyCollection(), any(DescribeShareGroupsOptions.class))).thenReturn(describeShareGroupsResult);
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+            () -> getShareGroupService(cgcArgs, adminClient).resetOffsets());
+        assertEquals("Not authorized to access the group.", e.getMessage());
+    }
+
+    @Test
+    public void testUsageErrorReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ShareGroupCommand.mainNoExit(
+            new String[]{"--bootstrap-server", "localhost:9092"})));
+        assertTrue(err.contains("Command must include exactly one action"), err);
+    }
+
+    @Test
+    public void testCommandFailureIsReportedAndReturnsZero() {
+        String out = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, ShareGroupCommand.mainNoExit(
+            new String[]{"--bootstrap-server", "localhost:9092", "--command-config", "/no/such/file", "--list"})));
+        assertTrue(out.contains("Error: Executing share group command failed due to"), out);
     }
 
     @Test

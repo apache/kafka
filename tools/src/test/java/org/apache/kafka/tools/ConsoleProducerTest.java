@@ -19,6 +19,7 @@ package org.apache.kafka.tools;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.utils.internals.AppInfoParser;
 import org.apache.kafka.test.TestUtils;
 import org.apache.kafka.tools.ConsoleProducer.ConsoleProducerOptions;
 import org.apache.kafka.tools.api.RecordReader;
@@ -257,6 +258,24 @@ public class ConsoleProducerTest {
 
         assertEquals(1, reader.configureCount());
         assertEquals(1, reader.closeCount());
+    }
+
+    @Test
+    public void testHelpReturnsZero() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(0, ConsoleProducer.mainNoExit(new String[]{"--help"})));
+        assertTrue(err.contains("This tool helps to read data from standard input and publish it to Kafka."), err);
+    }
+
+    @Test
+    public void testVersionReturnsZero() {
+        String out = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, ConsoleProducer.mainNoExit(new String[]{"--version"})));
+        assertEquals(AppInfoParser.getVersion(), out);
+    }
+
+    @Test
+    public void testInvalidArgsReturnOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ConsoleProducer.mainNoExit(INVALID_ARGS)));
+        assertTrue(err.contains("t is not a recognized option"), err);
     }
 
     @Test

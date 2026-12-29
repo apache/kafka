@@ -472,8 +472,9 @@ public class GetOffsetShellTest {
 
     @ClusterTest
     public void testPrintHelp() {
-        String out = ToolsTestUtils.captureStandardErr(() -> GetOffsetShell.mainNoExit("--help"));
-        assertTrue(out.startsWith(GetOffsetShell.USAGE_TEXT));
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(0, GetOffsetShell.mainNoExit("--help")));
+        assertTrue(err.contains(GetOffsetShell.USAGE_TEXT), err);
+        assertTrue(err.contains("--bootstrap-server"), err);
     }
 
     @ClusterTest

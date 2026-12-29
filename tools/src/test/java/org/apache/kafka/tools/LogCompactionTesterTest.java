@@ -21,7 +21,9 @@ import org.apache.kafka.clients.consumer.MockConsumer;
 import org.apache.kafka.common.TopicPartition;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -37,6 +39,9 @@ public class LogCompactionTesterTest {
 
     private static final String TOPIC = "log-cleaner-test";
     private static final TopicPartition TP = new TopicPartition(TOPIC, 0);
+
+    @TempDir
+    Path tempDir;
 
     @Test
     public void testConsumeMessagesDoesNotStopAtEmptyPollBeforeEndOffset() throws Exception {
@@ -72,6 +77,51 @@ public class LogCompactionTesterTest {
                 () -> LogCompactionTester.consumeMessages(consumer, Set.of(TOPIC)));
             assertTrue(e.getMessage().startsWith("No progress"), e.getMessage());
         }
+    }
+
+    @Test
+    public void testInvalidArgsReturnOne() {
+        assertInvalidArgs("A tool to test log compaction.");
+        assertInvalidArgs("Missing required argument", "--messages", "1");
+        assertInvalidArgs("unknown is not a recognized option", "--unknown");
+    }
+
+    private static void assertInvalidArgs(String expectedError, String... args) {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, LogCompactionTester.mainNoExit(args)));
+        assertTrue(err.contains(expectedError), err);
+    }
+
+    @Test
+    public void testValidateOutputPassesWhenLastValuesMatch() throws Exception {
+        // Only the last value of each key matters.
+        Path produced = writeRecords("produced", "topic\t1\t10\tu", "topic\t1\t11\tu", "topic\t2\t20\tu");
+        Path consumed = writeRecords("consumed", "topic\t1\t11\tu", "topic\t2\t20\tu");
+
+        LogCompactionTester.validateOutput(produced.toFile(), consumed.toFile());
+    }
+
+    @Test
+    public void testValidateOutputFailsOnMismatch() throws Exception {
+        Path produced = writeRecords("produced", "topic\t1\t10\tu");
+        Path consumed = writeRecords("consumed", "topic\t1\t99\tu");
+
+        TerseException e = assertThrows(TerseException.class,
+            () -> LogCompactionTester.validateOutput(produced.toFile(), consumed.toFile()));
+        assertEquals("Data validation failed : Non-zero number of row mismatches.", e.getMessage());
+    }
+
+    @Test
+    public void testValidateOutputFailsWhenProducedValueIsNotConsumed() throws Exception {
+        Path produced = writeRecords("produced", "topic\t1\t10\tu", "topic\t2\t20\tu");
+        Path consumed = writeRecords("consumed", "topic\t1\t10\tu");
+
+        TerseException e = assertThrows(TerseException.class,
+            () -> LogCompactionTester.validateOutput(produced.toFile(), consumed.toFile()));
+        assertEquals("Data validation failed : Additional values produced not found in consumer log.", e.getMessage());
+    }
+
+    private Path writeRecords(String name, String... lines) throws IOException {
+        return Files.write(tempDir.resolve(name), List.of(lines));
     }
 
     private static MockConsumer<String, String> createConsumer(long endOffset) {

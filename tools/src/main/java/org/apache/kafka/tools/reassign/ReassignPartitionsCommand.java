@@ -152,10 +152,12 @@ public class ReassignPartitionsCommand {
             exitCode = 0;
         } catch (CommandLineUtils.HelpOrVersionException e) {
             if (e.getMessage() != null) {
-                System.out.println(e.getMessage());
+                System.err.println(e.getMessage());
             }
             exitCode = 0;
-        } catch (IllegalArgumentException | TerseException e) {
+        } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage());
+        } catch (TerseException e) {
             System.out.println(e.getMessage());
         } catch (Throwable e) {
             System.out.println("Error: " + e.getMessage());

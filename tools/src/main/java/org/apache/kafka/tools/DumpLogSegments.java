@@ -17,7 +17,6 @@
 package org.apache.kafka.tools;
 
 import org.apache.kafka.clients.consumer.internals.ConsumerProtocol;
-import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.message.AbortedTxn;
 import org.apache.kafka.common.message.ConsumerProtocolAssignment;
@@ -71,7 +70,6 @@ import org.apache.kafka.server.util.CommandLineUtils;
 import org.apache.kafka.snapshot.SnapshotPath;
 import org.apache.kafka.snapshot.Snapshots;
 import org.apache.kafka.storage.internals.log.BatchMetadata;
-import org.apache.kafka.storage.internals.log.CorruptIndexException;
 import org.apache.kafka.storage.internals.log.CorruptSnapshotException;
 import org.apache.kafka.storage.internals.log.LogFileUtils;
 import org.apache.kafka.storage.internals.log.OffsetIndex;
@@ -123,10 +121,10 @@ public class DumpLogSegments {
             return 0;
         } catch (CommandLineUtils.HelpOrVersionException e) {
             if (e.getMessage() != null) {
-                System.out.println(e.getMessage());
+                System.err.println(e.getMessage());
             }
             return 0;
-        } catch (IllegalArgumentException | TerseException e) {
+        } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
             return 1;
         } catch (Throwable e) {
@@ -137,7 +135,7 @@ public class DumpLogSegments {
     }
 
     // Visible for testing
-    static void execute(String[] args) throws Exception {
+    static void execute(String[] args) throws IOException {
         DumpLogSegmentsOptions opts = new DumpLogSegmentsOptions(args);
         CommandLineUtils.maybePrintHelpOrVersion(
             opts,
@@ -187,15 +185,9 @@ public class DumpLogSegments {
             System.err.println("Non-consecutive offsets in " + fileName);
             listOfNonConsecutivePairs.forEach((key, value) -> System.err.println("  " + key + " is followed by " + value));
         });
-
-        if (!misMatchesForIndexFilesMap.isEmpty()
-                || timeIndexDumpErrors.hasErrors()
-                || !nonConsecutivePairsForLogFilesMap.isEmpty()) {
-            throw new TerseException("Errors found in log segments.");
-        }
     }
 
-    private static void dumpTxnIndex(File file) throws Exception {
+    private static void dumpTxnIndex(File file) throws IOException {
         try (TransactionIndex index = new TransactionIndex(UnifiedLog.offsetFromFile(file), file)) {
             for (AbortedTxn abortedTxn : index.allAbortedTxns()) {
                 System.out.println("version: " + AbortedTxn.HIGHEST_SUPPORTED_VERSION +
@@ -204,12 +196,10 @@ public class DumpLogSegments {
                     " lastOffset: " + abortedTxn.lastOffset() +
                     " lastStableOffset: " + abortedTxn.lastStableOffset());
             }
-        } catch (CorruptIndexException | KafkaException e) {
-            throw new TerseException(e.getMessage());
         }
     }
 
-    private static void dumpProducerIdSnapshot(File file) throws Exception {
+    private static void dumpProducerIdSnapshot(File file) throws IOException {
         try {
             List<ProducerStateEntry> entries = ProducerStateManager.readSnapshot(file);
             for (ProducerStateEntry entry : entries) {
@@ -230,7 +220,7 @@ public class DumpLogSegments {
                 System.out.println();
             }
         } catch (CorruptSnapshotException e) {
-            throw new TerseException(e.getMessage());
+            System.err.println(e.getMessage());
         }
     }
 
@@ -590,12 +580,6 @@ public class DumpLogSegments {
             List<Map.Entry<Long, Long>> shallowOffsetNotFoundSeq = shallowOffsetNotFound
                 .computeIfAbsent(file.getAbsolutePath(), k -> new ArrayList<>());
             shallowOffsetNotFoundSeq.add(Map.entry(indexOffset, logOffset));
-        }
-
-        boolean hasErrors() {
-            return !misMatchesForTimeIndexFilesMap.isEmpty()
-                    || !outOfOrderTimestamp.isEmpty()
-                    || !shallowOffsetNotFound.isEmpty();
         }
 
         void printErrors() {
