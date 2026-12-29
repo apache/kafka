@@ -18,6 +18,8 @@
 package org.apache.kafka.tools;
 
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.clients.admin.AdminClientTestUtils;
 import org.apache.kafka.clients.admin.AlterConfigOp;
 import org.apache.kafka.clients.admin.AlterConfigsResult;
@@ -29,6 +31,8 @@ import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.utils.internals.Exit;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -38,6 +42,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -49,6 +54,35 @@ import static org.mockito.Mockito.when;
 public class ClientMetricsCommandTest {
     private final String bootstrapServer = "localhost:9092";
     private final String clientMetricsName = "cm";
+    private final ToolsTestUtils.MockExitProcedure exitProcedure = new ToolsTestUtils.MockExitProcedure();
+
+    @BeforeEach
+    public void setupExitProcedure() {
+        Exit.setExitProcedure(exitProcedure);
+    }
+
+    @AfterEach
+    public void resetExitProcedure() {
+        Exit.resetExitProcedure();
+    }
+
+    @Test
+    public void testExecuteDoesNotExitOnFailure() throws Exception {
+        String commandConfig = ToolsTestUtils.tempPropertiesFile(
+            Map.of(AdminClientConfig.SECURITY_PROTOCOL_CONFIG, "NOT_A_PROTOCOL")).getAbsolutePath();
+        assertThrows(ConfigException.class, () -> ClientMetricsCommand.execute(
+            "--bootstrap-server", bootstrapServer, "--list", "--command-config", commandConfig));
+        assertFalse(exitProcedure.hasExited(), "execute() must not call Exit.exit(); only main() may exit");
+    }
+
+    @Test
+    public void testMainNoExitReturnsNonZeroWithoutExitingOnFailure() throws Exception {
+        String commandConfig = ToolsTestUtils.tempPropertiesFile(
+            Map.of(AdminClientConfig.SECURITY_PROTOCOL_CONFIG, "NOT_A_PROTOCOL")).getAbsolutePath();
+        assertEquals(1, ClientMetricsCommand.mainNoExit(
+            "--bootstrap-server", bootstrapServer, "--list", "--command-config", commandConfig));
+        assertFalse(exitProcedure.hasExited(), "mainNoExit() must report failure by return code, not by exiting");
+    }
 
     @Test
     public void testOptionsNoActionFails() {

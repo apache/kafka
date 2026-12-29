@@ -100,7 +100,6 @@ public abstract class TopicCommand {
     static void execute(String... args) throws Exception {
         TopicCommandOptions opts = new TopicCommandOptions(args);
         TopicService topicService = new TopicService(opts.commandConfig(), opts.bootstrapServer());
-        int exitCode = 0;
         try {
             if (opts.hasCreateOption()) {
                 topicService.createTopic(opts);
@@ -115,21 +114,12 @@ public abstract class TopicCommand {
             }
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
-            printException(Objects.requireNonNullElse(cause, e));
-            exitCode = 1;
-        } catch (Throwable e) {
-            printException(e);
-            exitCode = 1;
+            throw cause instanceof Exception ? (Exception) cause : e;
         } finally {
             topicService.close();
-            Exit.exit(exitCode);
         }
     }
 
-    private static void printException(Throwable e) {
-        System.out.println("Error while executing topic command : " + e.getMessage());
-        LOG.error(Utils.stackTrace(e));
-    }
 
     static Map<Integer, List<Integer>> parseReplicaAssignment(String replicaAssignmentList) {
         String[] partitionList = replicaAssignmentList.split(",");

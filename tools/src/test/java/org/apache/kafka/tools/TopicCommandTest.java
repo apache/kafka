@@ -18,6 +18,7 @@
 package org.apache.kafka.tools;
 
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.AdminClientTestUtils;
 import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.ConfigEntry;
@@ -60,6 +61,8 @@ import org.apache.kafka.storage.internals.log.LogConfig;
 import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -106,6 +109,26 @@ public class TopicCommandTest {
 
     private final String bootstrapServer = "localhost:9092";
     private final String topicName = "topicName";
+    private final ToolsTestUtils.MockExitProcedure exitProcedure = new ToolsTestUtils.MockExitProcedure();
+
+    @BeforeEach
+    public void setupExitProcedure() {
+        Exit.setExitProcedure(exitProcedure);
+    }
+
+    @AfterEach
+    public void resetExitProcedure() {
+        Exit.resetExitProcedure();
+    }
+
+    @Test
+    public void testExecuteDoesNotExitOnFailure() throws Exception {
+        String commandConfig = ToolsTestUtils.tempPropertiesFile(
+            Map.of(AdminClientConfig.SECURITY_PROTOCOL_CONFIG, "NOT_A_PROTOCOL")).getAbsolutePath();
+        assertThrows(ConfigException.class, () -> TopicCommand.execute(
+            "--bootstrap-server", bootstrapServer, "--list", "--command-config", commandConfig));
+        assertFalse(exitProcedure.hasExited(), "execute() must not call Exit.exit(); only main() may exit");
+    }
 
     @Test
     public void testIsNotUnderReplicatedWhenAdding() {

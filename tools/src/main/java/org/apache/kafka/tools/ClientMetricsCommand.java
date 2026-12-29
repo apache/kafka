@@ -31,8 +31,6 @@ import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.server.util.CommandDefaultOptions;
 import org.apache.kafka.server.util.CommandLineUtils;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -40,7 +38,6 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
@@ -55,7 +52,6 @@ import joptsimple.OptionSpec;
 import joptsimple.OptionSpecBuilder;
 
 public class ClientMetricsCommand {
-    private static final Logger LOG = LoggerFactory.getLogger(ClientMetricsCommand.class);
 
     public static void main(String... args) {
         Exit.exit(mainNoExit(args));
@@ -78,7 +74,6 @@ public class ClientMetricsCommand {
         Properties config = opts.commandConfig();
         config.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, opts.bootstrapServer());
 
-        int exitCode = 0;
         try (ClientMetricsService service = new ClientMetricsService(config)) {
             if (opts.hasAlterOption()) {
                 service.alterClientMetrics(opts);
@@ -91,13 +86,7 @@ public class ClientMetricsCommand {
             }
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
-            printException(Objects.requireNonNullElse(cause, e));
-            exitCode = 1;
-        } catch (Throwable t) {
-            printException(t);
-            exitCode = 1;
-        } finally {
-            Exit.exit(exitCode);
+            throw cause instanceof Exception ? (Exception) cause : e;
         }
     }
 
@@ -196,10 +185,6 @@ public class ClientMetricsCommand {
         }
     }
 
-    private static void printException(Throwable e) {
-        System.out.println("Error while executing client metrics command : " + e.getMessage());
-        LOG.error(Utils.stackTrace(e));
-    }
 
     public static final class ClientMetricsCommandOptions extends CommandDefaultOptions {
         private final ArgumentAcceptingOptionSpec<String> bootstrapServerOpt;

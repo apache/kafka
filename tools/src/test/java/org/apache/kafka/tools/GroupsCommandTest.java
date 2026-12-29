@@ -18,6 +18,7 @@ package org.apache.kafka.tools;
 
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.clients.admin.AdminClientTestUtils;
 import org.apache.kafka.clients.admin.AlterConsumerGroupOffsetsResult;
 import org.apache.kafka.clients.admin.GroupListing;
@@ -61,6 +62,7 @@ import java.util.concurrent.ExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -95,6 +97,24 @@ public class GroupsCommandTest {
         GroupsCommand.GroupsCommandOptions opts = new GroupsCommand.GroupsCommandOptions(
                 new String[] {"--bootstrap-server", bootstrapServer, "--list"});
         assertTrue(opts.hasListOption());
+    }
+
+    @Test
+    public void testExecuteDoesNotExitOnFailure() throws Exception {
+        String commandConfig = ToolsTestUtils.tempPropertiesFile(
+            Map.of(AdminClientConfig.SECURITY_PROTOCOL_CONFIG, "NOT_A_PROTOCOL")).getAbsolutePath();
+        assertThrows(ConfigException.class, () -> GroupsCommand.execute(
+            "--bootstrap-server", bootstrapServer, "--list", "--command-config", commandConfig));
+        assertFalse(exitProcedure.hasExited(), "execute() must not call Exit.exit(); only main() may exit");
+    }
+
+    @Test
+    public void testMainNoExitReturnsNonZeroWithoutExitingOnFailure() throws Exception {
+        String commandConfig = ToolsTestUtils.tempPropertiesFile(
+            Map.of(AdminClientConfig.SECURITY_PROTOCOL_CONFIG, "NOT_A_PROTOCOL")).getAbsolutePath();
+        assertEquals(1, GroupsCommand.mainNoExit(
+            "--bootstrap-server", bootstrapServer, "--list", "--command-config", commandConfig));
+        assertFalse(exitProcedure.hasExited(), "mainNoExit() must report failure by return code, not by exiting");
     }
 
     @Test

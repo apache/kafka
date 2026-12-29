@@ -26,14 +26,11 @@ import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.server.util.CommandDefaultOptions;
 import org.apache.kafka.server.util.CommandLineUtils;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.ExecutionException;
@@ -46,7 +43,6 @@ import joptsimple.OptionSpec;
 import joptsimple.OptionSpecBuilder;
 
 public class GroupsCommand {
-    private static final Logger LOG = LoggerFactory.getLogger(GroupsCommand.class);
 
     public static void main(String... args) {
         Exit.exit(mainNoExit(args));
@@ -69,20 +65,13 @@ public class GroupsCommand {
         Properties config = opts.commandConfig();
         config.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, opts.bootstrapServer());
 
-        int exitCode = 0;
         try (GroupsService service = new GroupsService(config)) {
             if (opts.hasListOption()) {
                 service.listGroups(opts);
             }
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
-            printException(Objects.requireNonNullElse(cause, e));
-            exitCode = 1;
-        } catch (Throwable t) {
-            printException(t);
-            exitCode = 1;
-        } finally {
-            Exit.exit(exitCode);
+            throw cause instanceof Exception ? (Exception) cause : e;
         }
     }
 
@@ -170,10 +159,6 @@ public class GroupsCommand {
         }
     }
 
-    private static void printException(Throwable e) {
-        System.out.println("Error while executing groups command : " + e.getMessage());
-        LOG.error(Utils.stackTrace(e));
-    }
 
     public static final class GroupsCommandOptions extends CommandDefaultOptions {
         private final ArgumentAcceptingOptionSpec<String> bootstrapServerOpt;
