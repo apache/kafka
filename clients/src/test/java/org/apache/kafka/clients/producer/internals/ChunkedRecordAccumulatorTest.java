@@ -1408,18 +1408,55 @@ public class ChunkedRecordAccumulatorTest {
         }
     }
 
-    @Test
-    public void testChunkedBatchProduceRequestRoundTrip() throws Exception {
-        // Small chunks so the batch's records span several of them.
+    @ParameterizedTest
+    @ValueSource(strings = {"gzip", "snappy", "lz4", "zstd"})
+    public void testInflightDeallocateDoesNotCreditPoolForHeapChunks(String codec) throws Exception {
         int chunkSize = 128;
+        long totalMemory = 2L * chunkSize;
+        Compression compression = Compression.of(CompressionType.forName(codec)).build();
+        BufferPool pool = new BufferPool(totalMemory, chunkSize, metrics, time, "producer-metrics", BufferPool.AllocationMode.INCREMENTAL);
+        // Take all of the pool's memory as the batch's chunks, so any growth falls back to the heap.
+        List<ByteBuffer> chunks = pool.allocateChunks((int) totalMemory, 0);
         CompositeMemoryRecordsBuilder builder = new CompositeMemoryRecordsBuilder(
-                ProducerTestUtils.chunkedStream(chunkSize, 8, false), RecordBatch.CURRENT_MAGIC_VALUE,
-                Compression.NONE, TimestampType.CREATE_TIME, 0L, RecordBatch.NO_TIMESTAMP, RecordBatch.NO_PRODUCER_ID,
+                new ChunkedByteBufferOutputStream(chunks, pool, true), RecordBatch.CURRENT_MAGIC_VALUE,
+                compression, TimestampType.CREATE_TIME, 0L, RecordBatch.NO_TIMESTAMP, RecordBatch.NO_PRODUCER_ID,
                 RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,
+                RecordBatch.NO_PARTITION_LEADER_EPOCH, 8192);
+        ChunkedProducerBatch batch = new ChunkedProducerBatch(tp1, builder, time.milliseconds());
+        // Random bytes don't compress, so the output is far larger than the pool's two chunks.
+        byte[] value = new byte[1000];
+        new Random(42).nextBytes(value);
+        assertNotNull(batch.tryAppend(time.milliseconds(), key, value, Record.EMPTY_HEADERS, null, time.milliseconds()));
+        batch.close();
+        assertTrue(builder.bufferStream().heapAllocatedChunks() > 0, "test setup expects growth onto the heap");
+        assertArrayEquals(value, readBytes(TestUtils.records(ProducerTestUtils.memoryRecords(batch)).iterator().next().value()));
+
+        batch.deallocateInflightBuffer(pool);
+
+        assertEquals(totalMemory, pool.availableMemory());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"none", "gzip", "snappy", "lz4", "zstd"})
+    public void testChunkedBatchProduceRequestRoundTrip(String codec) throws Exception {
+        // Small chunks so the batch's records span several of them. As in the producer, the stream can
+        // grow on its own only when the batch is compressed.
+        int chunkSize = 128;
+        Compression compression = Compression.of(CompressionType.forName(codec)).build();
+        CompositeMemoryRecordsBuilder builder = new CompositeMemoryRecordsBuilder(
+                ProducerTestUtils.chunkedStream(chunkSize, 8, compression.type() != CompressionType.NONE),
+                RecordBatch.CURRENT_MAGIC_VALUE, compression, TimestampType.CREATE_TIME, 0L, RecordBatch.NO_TIMESTAMP,
+                RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,
                 RecordBatch.NO_PARTITION_LEADER_EPOCH, 8 * chunkSize);
         ChunkedProducerBatch batch = new ChunkedProducerBatch(tp1, builder, time.milliseconds());
+        // Random bytes don't compress, so a compressed batch spans several chunks too.
+        Random random = new Random(42);
+        List<byte[]> values = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
-            assertNotNull(batch.tryAppend(time.milliseconds(), key, new byte[100], Record.EMPTY_HEADERS, null, time.milliseconds()));
+            byte[] value = new byte[100];
+            random.nextBytes(value);
+            values.add(value);
+            assertNotNull(batch.tryAppend(time.milliseconds(), key, value, Record.EMPTY_HEADERS, null, time.milliseconds()));
         }
         batch.close();
         CompositeMemoryRecords records = (CompositeMemoryRecords) batch.records();
@@ -1451,6 +1488,14 @@ public class ChunkedRecordAccumulatorTest {
         ProduceRequest.validateRecords(version, parsedRecords);
         for (RecordBatch parsedBatch : parsedRecords.batches()) {
             parsedBatch.ensureValid();
+            assertEquals(compression.type(), parsedBatch.compressionType());
+        }
+        // What the broker parses decodes back to exactly the values appended.
+        List<byte[]> decoded = new ArrayList<>();
+        TestUtils.records(parsedRecords).forEach(r -> decoded.add(readBytes(r.value())));
+        assertEquals(values.size(), decoded.size());
+        for (int i = 0; i < values.size(); i++) {
+            assertArrayEquals(values.get(i), decoded.get(i));
         }
 
         // Serializing through a ByteBufferAccessor instead of a Send must produce the same records.

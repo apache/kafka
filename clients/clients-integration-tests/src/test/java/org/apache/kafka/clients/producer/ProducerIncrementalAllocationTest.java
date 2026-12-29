@@ -22,6 +22,7 @@ import org.apache.kafka.clients.producer.internals.ChunkedRecordAccumulator;
 import org.apache.kafka.common.Metric;
 import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
@@ -33,6 +34,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.concurrent.Future;
 
 import static org.apache.kafka.clients.ClientsTestUtils.consumeRecords;
@@ -59,22 +61,46 @@ public class ProducerIncrementalAllocationTest {
      */
     @ClusterTest
     public void testSendBatchesSpanningSeveralChunks(ClusterInstance cluster) throws Exception {
-        cluster.createTopic(TOPIC, 1, (short) 1);
-        TopicPartition tp = new TopicPartition(TOPIC, 0);
-
         List<byte[]> values = new ArrayList<>(NUM_RECORDS);
         for (int i = 0; i < NUM_RECORDS; i++) {
             values.add(ByteBuffer.allocate(VALUE_SIZE).putInt(0, i).array());
         }
+        sendAndVerify(cluster, TOPIC, CompressionType.NONE, values);
+    }
+
+    /**
+     * The same with every codec: a compressed batch of many records is sent straight from its chunks too.
+     * The values are random bytes, which don't compress, so the compressed batches still span several chunks.
+     */
+    @ClusterTest
+    public void testSendCompressedBatchesSpanningSeveralChunks(ClusterInstance cluster) throws Exception {
+        Random random = new Random(42);
+        for (CompressionType compression : List.of(CompressionType.GZIP, CompressionType.SNAPPY,
+                CompressionType.LZ4, CompressionType.ZSTD)) {
+            List<byte[]> values = new ArrayList<>(NUM_RECORDS);
+            for (int i = 0; i < NUM_RECORDS; i++) {
+                byte[] value = new byte[VALUE_SIZE];
+                random.nextBytes(value);
+                values.add(value);
+            }
+            sendAndVerify(cluster, TOPIC + "_" + compression.name, compression, values);
+        }
+    }
+
+    private void sendAndVerify(ClusterInstance cluster, String topic, CompressionType compression,
+                               List<byte[]> values) throws Exception {
+        cluster.createTopic(topic, 1, (short) 1);
+        TopicPartition tp = new TopicPartition(topic, 0);
 
         Map<String, Object> producerProps = Map.of(
             ProducerConfig.BUFFER_MEMORY_ALLOCATION_STRATEGY_CONFIG, ProducerConfig.BUFFER_MEMORY_ALLOCATION_STRATEGY_INCREMENTAL,
+            ProducerConfig.COMPRESSION_TYPE_CONFIG, compression.name,
             ProducerConfig.BATCH_SIZE_CONFIG, 256 * 1024,
             ProducerConfig.LINGER_MS_CONFIG, 100);
         try (Producer<byte[], byte[]> producer = cluster.producer(producerProps)) {
             List<Future<RecordMetadata>> futures = new ArrayList<>(NUM_RECORDS);
             for (byte[] value : values) {
-                futures.add(producer.send(new ProducerRecord<>(TOPIC, tp.partition(), null, value)));
+                futures.add(producer.send(new ProducerRecord<>(topic, tp.partition(), null, value)));
             }
             for (int i = 0; i < NUM_RECORDS; i++) {
                 assertEquals(i, futures.get(i).get().offset());
@@ -83,7 +109,8 @@ public class ProducerIncrementalAllocationTest {
             // Batches larger than a chunk span several chunks, so the multi-chunk send path was exercised.
             double batchSizeAvg = (double) metric(producer, "batch-size-avg").metricValue();
             assertTrue(batchSizeAvg > ChunkedRecordAccumulator.CHUNK_SIZE,
-                "expected batches spanning several chunks, but the average batch size was " + batchSizeAvg);
+                "expected batches spanning several chunks with " + compression.name
+                    + ", but the average batch size was " + batchSizeAvg);
         }
 
         try (Consumer<byte[], byte[]> consumer = cluster.consumer(Map.of())) {
@@ -94,7 +121,7 @@ public class ProducerIncrementalAllocationTest {
             assertEquals(NUM_RECORDS, records.size());
             for (int i = 0; i < NUM_RECORDS; i++) {
                 assertEquals(i, records.get(i).offset());
-                assertArrayEquals(values.get(i), records.get(i).value());
+                assertArrayEquals(values.get(i), records.get(i).value(), compression.name);
             }
         }
     }

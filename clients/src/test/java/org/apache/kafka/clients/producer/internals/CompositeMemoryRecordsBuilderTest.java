@@ -144,6 +144,44 @@ public class CompositeMemoryRecordsBuilderTest {
         }
     }
 
+    /**
+     * The producer reopens a built batch to give it a new producer id, epoch and sequence before it is
+     * sent again. The header is rewritten in the first chunk and the CRC recomputed across the chunks,
+     * leaving the same bytes the single-buffer builder leaves.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"none", "gzip", "snappy", "lz4", "zstd"})
+    public void testReopenAndRewriteProducerStateMatchesSingleBuffer(String codec) {
+        Compression compression = Compression.of(CompressionType.forName(codec)).build();
+        MemoryRecordsBuilder reference = referenceBuilder(compression);
+        reference.build();
+        reference.reopenAndRewriteProducerState(1234L, (short) 5, 67, false);
+        MemoryRecords expected = reference.build();
+
+        CompositeMemoryRecordsBuilder builder = chunkedBuilder(64, 16, compression);
+        for (Rec r : RECORDS) {
+            builder.append(r.timestamp(), r.key(), r.value(), Record.EMPTY_HEADERS);
+        }
+        MemoryRecords beforeReopen = builder.build().flatten();
+        builder.reopenAndRewriteProducerState(1234L, (short) 5, 67, false);
+        MemoryRecords afterReopen = builder.build().flatten();
+
+        assertEquals(expected, afterReopen);
+        RecordBatch batch = afterReopen.batches().iterator().next();
+        batch.ensureValid();
+        assertEquals(1234L, batch.producerId());
+        assertEquals((short) 5, batch.producerEpoch());
+        assertEquals(67, batch.baseSequence());
+        assertEquals(RecordBatch.NO_PRODUCER_ID, beforeReopen.batches().iterator().next().producerId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"gzip", "snappy", "lz4", "zstd"})
+    public void testEmptyCompressedBatchProducesEmptyRecords(String codec) {
+        CompositeMemoryRecordsBuilder builder = chunkedBuilder(64, 4, Compression.of(CompressionType.forName(codec)).build());
+        assertSame(CompositeMemoryRecords.EMPTY, builder.build());
+    }
+
     @Test
     public void testEmptyBatchProducesEmptyRecords() {
         CompositeMemoryRecordsBuilder builder = chunkedBuilder(64, 4);
