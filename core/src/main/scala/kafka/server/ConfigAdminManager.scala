@@ -20,26 +20,20 @@ import java.util
 import java.util.Properties
 import kafka.utils._
 import org.apache.kafka.clients.admin.{AlterConfigOp, ConfigEntry}
-import org.apache.kafka.clients.admin.AlterConfigOp.OpType
-import org.apache.kafka.common.config.ConfigDef.ConfigKey
 import org.apache.kafka.common.config.ConfigResource.Type.{BROKER, BROKER_LOGGER, CLIENT_METRICS, GROUP, TOPIC}
-import org.apache.kafka.common.config.{ConfigDef, ConfigResource}
-import org.apache.kafka.common.errors.{ApiException, ClusterAuthorizationException, InvalidConfigurationException, InvalidRequestException}
-import org.apache.kafka.common.message.{AlterConfigsRequestData, AlterConfigsResponseData, IncrementalAlterConfigsRequestData, IncrementalAlterConfigsResponseData}
+import org.apache.kafka.common.config.ConfigResource
+import org.apache.kafka.common.errors.{ApiException, ClusterAuthorizationException, InvalidRequestException}
+import org.apache.kafka.common.message.{AlterConfigsRequestData, IncrementalAlterConfigsRequestData}
 import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterConfigsResource => LAlterConfigsResource}
-import org.apache.kafka.common.message.AlterConfigsResponseData.{AlterConfigsResourceResponse => LAlterConfigsResourceResponse}
 import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData.{AlterConfigsResource => IAlterConfigsResource}
-import org.apache.kafka.common.message.IncrementalAlterConfigsResponseData.{AlterConfigsResourceResponse => IAlterConfigsResourceResponse}
 import org.apache.kafka.common.protocol.Errors
-import org.apache.kafka.common.protocol.Errors.{INVALID_REQUEST, UNKNOWN_SERVER_ERROR}
+import org.apache.kafka.common.protocol.Errors.INVALID_REQUEST
 import org.apache.kafka.common.requests.ApiError
 import org.apache.kafka.common.resource.{Resource, ResourceType}
 import org.apache.kafka.metadata.ConfigRepository
-import org.apache.kafka.server.config.AbstractKafkaConfig
+import org.apache.kafka.server.config.{ConfigAdminManager => JConfigAdminManager}
 import org.apache.kafka.server.logger.RuntimeLoggerManager
-import org.slf4j.{Logger, LoggerFactory}
 
-import scala.collection.{Map, Seq}
 import scala.jdk.CollectionConverters._
 
 /**
@@ -78,8 +72,6 @@ import scala.jdk.CollectionConverters._
 class ConfigAdminManager(nodeId: Int,
                          conf: KafkaConfig,
                          configRepository: ConfigRepository) extends Logging {
-  import ConfigAdminManager._
-
   this.logIdent = "[ConfigAdminManager[nodeId=" + nodeId + "]: "
 
   val runtimeLoggerManager = new RuntimeLoggerManager(nodeId, logger.underlying)
@@ -114,7 +106,7 @@ class ConfigAdminManager(nodeId: Int,
         val resourceType = ConfigResource.Type.forId(resource.resourceType())
         val configResource = new ConfigResource(resourceType, resource.resourceName())
         try {
-          if (containsDuplicates(resource.configs().asScala.map(_.name()))) {
+          if (JConfigAdminManager.containsDuplicates(resource.configs().asScala.map(_.name()).asJava)) {
             throw new InvalidRequestException("Error due to duplicate config keys")
           }
           val nullUpdates = new util.ArrayList[String]()
@@ -176,7 +168,7 @@ class ConfigAdminManager(nodeId: Int,
         }
         new AlterConfigOp(new ConfigEntry(config.name(), config.value()), opType)
     }.toSeq
-    prepareIncrementalConfigs(alterConfigOps, configProps, KafkaConfig.configKeys)
+    JConfigAdminManager.prepareIncrementalConfigs(alterConfigOps.asJava, configProps, KafkaConfig.configKeys.asJava)
     try {
       validateBrokerConfigChange(configProps, configResource)
     } catch {
@@ -228,7 +220,7 @@ class ConfigAdminManager(nodeId: Int,
         val resourceType = ConfigResource.Type.forId(resource.resourceType())
         val configResource = new ConfigResource(resourceType, resource.resourceName())
         try {
-          if (containsDuplicates(resource.configs().asScala.map(_.name()))) {
+          if (JConfigAdminManager.containsDuplicates(resource.configs().asScala.map(_.name()).asJava)) {
             throw new InvalidRequestException("Error due to duplicate config keys")
           }
           val nullUpdates = new util.ArrayList[String]()
@@ -286,179 +278,6 @@ class ConfigAdminManager(nodeId: Int,
     }
     if (id != nodeId) {
       throw new InvalidRequestException(s"Unexpected broker id, expected $nodeId, but received $name")
-    }
-  }
-}
-
-object ConfigAdminManager {
-  val log: Logger = LoggerFactory.getLogger(classOf[ConfigAdminManager])
-
-  /**
-   * Copy the incremental configs request data without any already-processed elements.
-   *
-   * @param request   The input request. Will not be modified.
-   * @param processed A map containing the resources that have already been processed.
-   * @return          A new request object.
-   */
-  def copyWithoutPreprocessed(
-    request: IncrementalAlterConfigsRequestData,
-    processed: util.IdentityHashMap[IAlterConfigsResource, ApiError]
-  ): IncrementalAlterConfigsRequestData = {
-    val copy = new IncrementalAlterConfigsRequestData().
-      setValidateOnly(request.validateOnly())
-    request.resources().forEach(resource => {
-      if (!processed.containsKey(resource)) {
-        copy.resources().mustAdd(resource.duplicate())
-      }
-    })
-    copy
-  }
-
-  /**
-   * Copy the legacy alter configs request data without any already-processed elements.
-   *
-   * @param request   The input request. Will not be modified.
-   * @param processed A map containing the resources that have already been processed.
-   * @return          A new request object.
-   */
-  def copyWithoutPreprocessed(
-    request: AlterConfigsRequestData,
-    processed: util.IdentityHashMap[LAlterConfigsResource, ApiError]
-  ): AlterConfigsRequestData = {
-    val copy = new AlterConfigsRequestData().
-      setValidateOnly(request.validateOnly())
-    request.resources().forEach(resource => {
-      if (!processed.containsKey(resource)) {
-        copy.resources().mustAdd(resource.duplicate())
-      }
-    })
-    copy
-  }
-
-  def reassembleIncrementalResponse(
-    original: IncrementalAlterConfigsRequestData,
-    preprocessingResponses: util.IdentityHashMap[IAlterConfigsResource, ApiError],
-    persistentResponses: IncrementalAlterConfigsResponseData
-  ): IncrementalAlterConfigsResponseData = {
-    val response = new IncrementalAlterConfigsResponseData()
-    val responsesByResource = persistentResponses.responses().iterator().asScala.map(r => (r.resourceName(), r.resourceType()) -> new ApiError(r.errorCode(), r.errorMessage())).toMap
-    original.resources().forEach(r => {
-      val err = Option(preprocessingResponses.get(r)) match {
-        case None =>
-          responsesByResource.get((r.resourceName(), r.resourceType())) match {
-            case None => log.error("The controller returned fewer results than we " +
-              s"expected. No response found for $r.")
-              new ApiError(UNKNOWN_SERVER_ERROR)
-            case Some(err) => err
-          }
-        case Some(err) => err
-      }
-      response.responses().add(new IAlterConfigsResourceResponse().
-        setResourceName(r.resourceName()).
-        setResourceType(r.resourceType()).
-        setErrorCode(err.error().code()).
-        setErrorMessage(err.message()))
-    })
-    response
-  }
-
-  def reassembleLegacyResponse(
-    original: AlterConfigsRequestData,
-    preprocessingResponses: util.IdentityHashMap[LAlterConfigsResource, ApiError],
-    persistentResponses: AlterConfigsResponseData
-  ): AlterConfigsResponseData = {
-    val response = new AlterConfigsResponseData()
-    val responsesByResource = persistentResponses.responses().iterator().asScala.map(r => (r.resourceName(), r.resourceType()) -> new ApiError(r.errorCode(), r.errorMessage())).toMap
-    original.resources().forEach(r => {
-      val err = Option(preprocessingResponses.get(r)) match {
-        case None =>
-          responsesByResource.get((r.resourceName(), r.resourceType())) match {
-            case None => log.error("The controller returned fewer results than we " +
-              s"expected. No response found for $r.")
-              new ApiError(UNKNOWN_SERVER_ERROR)
-            case Some(err) => err
-          }
-        case Some(err) => err
-      }
-      response.responses().add(new LAlterConfigsResourceResponse().
-        setResourceName(r.resourceName()).
-        setResourceType(r.resourceType()).
-        setErrorCode(err.error().code()).
-        setErrorMessage(err.message()))
-    })
-    response
-  }
-
-  def containsDuplicates[T](
-    iterable: Iterable[T]
-  ): Boolean = {
-    val previous = new util.HashSet[T]()
-    !iterable.forall(previous.add)
-  }
-
-  /**
-   * Convert the configuration properties for an object (broker, topic, etc.) to a Scala
-   * map. Sensitive configurations will be redacted, so that the output is suitable for
-   * logging.
-   *
-   * @param resource      The configuration resource.
-   * @param configProps   The configuration as a Properties object.
-   * @return              A map containing all the configuration keys and values, as they
-   *                      should be logged.
-   */
-  def toLoggableProps(resource: ConfigResource, configProps: Properties): Map[String, String] = {
-    configProps.asScala.map {
-      case (key, value) => (key, AbstractKafkaConfig.loggableValue(resource.`type`, key, value))
-    }
-  }
-
-  /**
-   * Apply a series of incremental configuration operations to a set of resource properties.
-   *
-   * @param alterConfigOps  The incremental configuration operations to apply.
-   * @param configProps     The resource properties. This will be modified by this function.
-   * @param configKeys      Information about configuration key types.
-   */
-  def prepareIncrementalConfigs(
-    alterConfigOps: Seq[AlterConfigOp],
-    configProps: Properties,
-    configKeys: Map[String, ConfigKey]
-  ): Unit = {
-    def listType(configName: String, configKeys: Map[String, ConfigKey]): Boolean = {
-      configKeys.get(configName) match {
-        case Some(configKey) =>
-          configKey.`type` == ConfigDef.Type.LIST
-        case None =>
-          throw new InvalidConfigurationException(s"Unknown config name: $configName")
-      }
-    }
-
-    alterConfigOps.foreach { alterConfigOp =>
-      val configPropName = alterConfigOp.configEntry.name
-      alterConfigOp.opType() match {
-        case OpType.SET => configProps.setProperty(alterConfigOp.configEntry.name, alterConfigOp.configEntry.value)
-        case OpType.DELETE => configProps.remove(alterConfigOp.configEntry.name)
-        case OpType.APPEND =>
-          if (!listType(alterConfigOp.configEntry.name, configKeys))
-            throw new InvalidConfigurationException(s"Config value append is not allowed for config key: ${alterConfigOp.configEntry.name}")
-          val oldValueList = Option(configProps.getProperty(alterConfigOp.configEntry.name))
-            .orElse(Option(ConfigDef.convertToString(configKeys(configPropName).defaultValue, ConfigDef.Type.LIST)))
-            .filter(s => s.nonEmpty)
-            .map(_.split(",").toList)
-            .getOrElse(List.empty)
-          val appendingValueList = alterConfigOp.configEntry.value.split(",").toList.filter(value => !oldValueList.contains(value))
-          val newValueList = oldValueList ::: appendingValueList
-          configProps.setProperty(alterConfigOp.configEntry.name, newValueList.mkString(","))
-        case OpType.SUBTRACT =>
-          if (!listType(alterConfigOp.configEntry.name, configKeys))
-            throw new InvalidConfigurationException(s"Config value subtract is not allowed for config key: ${alterConfigOp.configEntry.name}")
-          val oldValueList = Option(configProps.getProperty(alterConfigOp.configEntry.name))
-            .orElse(Option(ConfigDef.convertToString(configKeys(configPropName).defaultValue, ConfigDef.Type.LIST)))
-            .getOrElse("")
-            .split(",").toList
-          val newValueList = oldValueList.diff(alterConfigOp.configEntry.value.split(",").toList)
-          configProps.setProperty(alterConfigOp.configEntry.name, newValueList.mkString(","))
-      }
     }
   }
 }

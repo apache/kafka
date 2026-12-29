@@ -22,26 +22,22 @@ import java.util.Collections
 
 import kafka.utils.TestUtils
 import org.apache.kafka.clients.admin.AlterConfigOp.OpType
-import org.apache.kafka.common.config.ConfigResource.Type.{BROKER, BROKER_LOGGER, TOPIC, UNKNOWN}
-import org.apache.kafka.clients.admin.{AlterConfigOp, ConfigEntry}
-import org.apache.kafka.common.config.ConfigDef.ConfigKey
-import org.apache.kafka.common.errors.{InvalidConfigurationException, InvalidRequestException}
-import org.apache.kafka.common.message.{AlterConfigsRequestData, AlterConfigsResponseData, IncrementalAlterConfigsRequestData, IncrementalAlterConfigsResponseData}
+import org.apache.kafka.common.config.ConfigResource.Type.{BROKER, BROKER_LOGGER, UNKNOWN}
+import org.apache.kafka.common.errors.InvalidRequestException
+import org.apache.kafka.common.message.{AlterConfigsRequestData, IncrementalAlterConfigsRequestData}
 import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterConfigsResource => LAlterConfigsResource}
 import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterConfigsResourceCollection => LAlterConfigsResourceCollection}
 import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterableConfigCollection => LAlterableConfigCollection}
-import org.apache.kafka.common.message.AlterConfigsResponseData.{AlterConfigsResourceResponse => LAlterConfigsResourceResponse}
 import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterableConfig => LAlterableConfig}
 import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData.{AlterConfigsResource => IAlterConfigsResource}
 import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData.{AlterConfigsResourceCollection => IAlterConfigsResourceCollection}
 import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData.{AlterableConfig => IAlterableConfig}
 import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData.{AlterableConfigCollection => IAlterableConfigCollection}
-import org.apache.kafka.common.message.IncrementalAlterConfigsResponseData.{AlterConfigsResourceResponse => IAlterConfigsResourceResponse}
 import org.apache.kafka.common.protocol.Errors
-import org.apache.kafka.common.protocol.Errors.{INVALID_REQUEST, NONE}
+import org.apache.kafka.common.protocol.Errors.INVALID_REQUEST
 import org.apache.kafka.common.requests.ApiError
 import org.apache.kafka.metadata.MockConfigRepository
-import org.junit.jupiter.api.Assertions.{assertEquals, assertFalse, assertTrue}
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.{Assertions, Test}
 import org.slf4j.LoggerFactory
 
@@ -51,196 +47,6 @@ class ConfigAdminManagerTest {
   def newConfigAdminManager(brokerId: Integer): ConfigAdminManager = {
     val config = TestUtils.createBrokerConfig(nodeId = brokerId)
     new ConfigAdminManager(brokerId, new KafkaConfig(config), new MockConfigRepository())
-  }
-
-  def broker0Incremental(): IAlterConfigsResource = new IAlterConfigsResource().
-    setResourceName("0").
-    setResourceType(BROKER.id()).
-    setConfigs(new IAlterableConfigCollection(
-      util.Arrays.asList(new IAlterableConfig().setName("foo").
-        setValue("bar").
-        setConfigOperation(OpType.SET.id()))))
-
-  def topicAIncremental(): IAlterConfigsResource = new IAlterConfigsResource().
-    setResourceName("a").
-    setResourceType(TOPIC.id()).
-    setConfigs(new IAlterableConfigCollection(
-      util.Arrays.asList(new IAlterableConfig().setName("foo").
-        setValue("bar").
-        setConfigOperation(OpType.SET.id()))))
-
-  def broker0Legacy(): LAlterConfigsResource = new LAlterConfigsResource().
-    setResourceName("0").
-    setResourceType(BROKER.id()).
-    setConfigs(new LAlterableConfigCollection(
-      util.Arrays.asList(new LAlterableConfig().setName("foo").
-        setValue("bar"))))
-
-  def topicALegacy(): LAlterConfigsResource = new LAlterConfigsResource().
-    setResourceName("a").
-    setResourceType(TOPIC.id()).
-    setConfigs(new LAlterableConfigCollection(
-      util.Arrays.asList(new LAlterableConfig().setName("foo").
-        setValue("bar"))))
-
-  val invalidRequestError = new ApiError(INVALID_REQUEST)
-
-  @Test
-  def testCopyWithoutPreprocessedForIncremental(): Unit = {
-    val broker0 = broker0Incremental()
-    val topicA = topicAIncremental()
-    val request = new IncrementalAlterConfigsRequestData().setValidateOnly(true).
-      setResources(new IAlterConfigsResourceCollection(util.Arrays.asList(
-        broker0, topicA)))
-    val processed1 = new util.IdentityHashMap[IAlterConfigsResource, ApiError]()
-    processed1.put(broker0, ApiError.NONE)
-    assertEquals(new IncrementalAlterConfigsRequestData().setValidateOnly(true).
-      setResources(new IAlterConfigsResourceCollection(util.Arrays.asList(
-        topicA.duplicate()))),
-        ConfigAdminManager.copyWithoutPreprocessed(request, processed1))
-    val processed2 = new util.IdentityHashMap[IAlterConfigsResource, ApiError]()
-    assertEquals(new IncrementalAlterConfigsRequestData().setValidateOnly(true).
-      setResources(new IAlterConfigsResourceCollection(util.Arrays.asList(
-        broker0.duplicate(), topicA.duplicate()))),
-      ConfigAdminManager.copyWithoutPreprocessed(request, processed2))
-    val processed3 = new util.IdentityHashMap[IAlterConfigsResource, ApiError]()
-    processed3.put(broker0, ApiError.NONE)
-    processed3.put(topicA, ApiError.NONE)
-    assertEquals(new IncrementalAlterConfigsRequestData().setValidateOnly(true),
-      ConfigAdminManager.copyWithoutPreprocessed(request, processed3))
-  }
-
-  @Test
-  def testCopyWithoutPreprocessedForLegacy(): Unit = {
-    val broker0 = broker0Legacy()
-    val topicA = topicALegacy()
-    val request = new AlterConfigsRequestData().setValidateOnly(true).
-      setResources(new LAlterConfigsResourceCollection(util.Arrays.asList(
-        broker0, topicA)))
-    val processed1 = new util.IdentityHashMap[LAlterConfigsResource, ApiError]()
-    processed1.put(broker0, ApiError.NONE)
-    assertEquals(new AlterConfigsRequestData().setValidateOnly(true).
-      setResources(new LAlterConfigsResourceCollection(util.Arrays.asList(
-        topicA.duplicate()))),
-      ConfigAdminManager.copyWithoutPreprocessed(request, processed1))
-    val processed2 = new util.IdentityHashMap[LAlterConfigsResource, ApiError]()
-    assertEquals(new AlterConfigsRequestData().setValidateOnly(true).
-      setResources(new LAlterConfigsResourceCollection(util.Arrays.asList(
-        broker0.duplicate(), topicA.duplicate()))),
-      ConfigAdminManager.copyWithoutPreprocessed(request, processed2))
-    val processed3 = new util.IdentityHashMap[LAlterConfigsResource, ApiError]()
-    processed3.put(broker0, ApiError.NONE)
-    processed3.put(topicA, ApiError.NONE)
-    assertEquals(new AlterConfigsRequestData().setValidateOnly(true),
-      ConfigAdminManager.copyWithoutPreprocessed(request, processed3))
-  }
-
-  @Test
-  def testReassembleIncrementalResponse(): Unit = {
-    val broker0 = broker0Incremental()
-    val topicA = topicAIncremental()
-    val original = new IncrementalAlterConfigsRequestData().
-      setResources(new IAlterConfigsResourceCollection(util.Arrays.asList(
-        broker0, topicA)))
-    val preprocessed1 = new util.IdentityHashMap[IAlterConfigsResource, ApiError]()
-    preprocessed1.put(broker0, invalidRequestError)
-    val persistentResponses1 = new IncrementalAlterConfigsResponseData().setResponses(
-      util.Arrays.asList(new IAlterConfigsResourceResponse().
-        setResourceName("a").
-        setResourceType(TOPIC.id()).
-        setErrorCode(NONE.code()).
-        setErrorMessage(null)))
-    assertEquals(new IncrementalAlterConfigsResponseData().setResponses(
-      util.Arrays.asList(new IAlterConfigsResourceResponse().
-        setResourceName("0").
-        setResourceType(BROKER.id()).
-        setErrorCode(INVALID_REQUEST.code()).
-        setErrorMessage(INVALID_REQUEST.message()),
-        new IAlterConfigsResourceResponse().
-          setResourceName("a").
-          setResourceType(TOPIC.id()).
-          setErrorCode(NONE.code()).
-          setErrorMessage(null))),
-      ConfigAdminManager.reassembleIncrementalResponse(original, preprocessed1, persistentResponses1))
-    val preprocessed2 = new util.IdentityHashMap[IAlterConfigsResource, ApiError]()
-    val persistentResponses2 = new IncrementalAlterConfigsResponseData().setResponses(
-      util.Arrays.asList(new IAlterConfigsResourceResponse().
-          setResourceName("0").
-          setResourceType(BROKER.id()).
-          setErrorCode(NONE.code()).
-          setErrorMessage(null),
-        new IAlterConfigsResourceResponse().
-          setResourceName("a").
-          setResourceType(TOPIC.id()).
-          setErrorCode(NONE.code()).
-          setErrorMessage(null),
-      ))
-    assertEquals(new IncrementalAlterConfigsResponseData().setResponses(
-      util.Arrays.asList(new IAlterConfigsResourceResponse().
-          setResourceName("0").
-          setResourceType(BROKER.id()).
-          setErrorCode(NONE.code()).
-          setErrorMessage(null),
-        new IAlterConfigsResourceResponse().
-          setResourceName("a").
-          setResourceType(TOPIC.id()).
-          setErrorCode(NONE.code()).
-          setErrorMessage(null))),
-      ConfigAdminManager.reassembleIncrementalResponse(original, preprocessed2, persistentResponses2))
-  }
-
-  @Test
-  def testReassembleLegacyResponse(): Unit = {
-    val broker0 = broker0Legacy()
-    val topicA = topicALegacy()
-    val original = new AlterConfigsRequestData().
-      setResources(new LAlterConfigsResourceCollection(util.Arrays.asList(
-        broker0, topicA)))
-    val preprocessed1 = new util.IdentityHashMap[LAlterConfigsResource, ApiError]()
-    preprocessed1.put(broker0, invalidRequestError)
-    val persistentResponses1 = new AlterConfigsResponseData().setResponses(
-      util.Arrays.asList(new LAlterConfigsResourceResponse().
-        setResourceName("a").
-        setResourceType(TOPIC.id()).
-        setErrorCode(NONE.code()).
-        setErrorMessage(null)))
-    assertEquals(new AlterConfigsResponseData().setResponses(
-      util.Arrays.asList(new LAlterConfigsResourceResponse().
-        setResourceName("0").
-        setResourceType(BROKER.id()).
-        setErrorCode(INVALID_REQUEST.code()).
-        setErrorMessage(INVALID_REQUEST.message()),
-        new LAlterConfigsResourceResponse().
-          setResourceName("a").
-          setResourceType(TOPIC.id()).
-          setErrorCode(NONE.code()).
-          setErrorMessage(null))),
-      ConfigAdminManager.reassembleLegacyResponse(original, preprocessed1, persistentResponses1))
-    val preprocessed2 = new util.IdentityHashMap[LAlterConfigsResource, ApiError]()
-    val persistentResponses2 = new AlterConfigsResponseData().setResponses(
-      util.Arrays.asList(new LAlterConfigsResourceResponse().
-        setResourceName("0").
-        setResourceType(BROKER.id()).
-        setErrorCode(NONE.code()).
-        setErrorMessage(null),
-        new LAlterConfigsResourceResponse().
-          setResourceName("a").
-          setResourceType(TOPIC.id()).
-          setErrorCode(NONE.code()).
-          setErrorMessage(null),
-      ))
-    assertEquals(new AlterConfigsResponseData().setResponses(
-      util.Arrays.asList(new LAlterConfigsResourceResponse().
-        setResourceName("0").
-        setResourceType(BROKER.id()).
-        setErrorCode(NONE.code()).
-        setErrorMessage(null),
-        new LAlterConfigsResourceResponse().
-          setResourceName("a").
-          setResourceType(TOPIC.id()).
-          setErrorCode(NONE.code()).
-          setErrorMessage(null))),
-      ConfigAdminManager.reassembleLegacyResponse(original, preprocessed2, persistentResponses2))
   }
 
   @Test
@@ -415,34 +221,5 @@ class ConfigAdminManagerTest {
         setResources(new LAlterConfigsResourceCollection(util.Arrays.asList(
           unknown))),
         (_, _) => true))
-  }
-
-  @Test
-  def testContainsDuplicates(): Unit = {
-    assertFalse(ConfigAdminManager.containsDuplicates(Seq()))
-    assertFalse(ConfigAdminManager.containsDuplicates(Seq("foo")))
-    assertTrue(ConfigAdminManager.containsDuplicates(Seq("foo", "foo")))
-    assertFalse(ConfigAdminManager.containsDuplicates(Seq("foo", "bar", "baz")))
-    assertTrue(ConfigAdminManager.containsDuplicates(Seq("foo", "bar", "baz", "foo")))
-  }
-
-  @Test
-  def testPrepareIncrementalConfigsWithNonExistentKey(): Unit = {
-    val configProps = new java.util.Properties()
-    val configKeys: Map[String, ConfigKey] = Map.empty
-
-    val appendOp = new AlterConfigOp(
-      new ConfigEntry("non.existent.key", "value"), OpType.APPEND)
-    assertEquals("Unknown config name: non.existent.key",
-      Assertions.assertThrows(classOf[InvalidConfigurationException],
-        () => ConfigAdminManager.prepareIncrementalConfigs(
-          Seq(appendOp), configProps, configKeys)).getMessage)
-
-    val subtractOp = new AlterConfigOp(
-      new ConfigEntry("non.existent.key", "value"), OpType.SUBTRACT)
-    assertEquals("Unknown config name: non.existent.key",
-      Assertions.assertThrows(classOf[InvalidConfigurationException],
-        () => ConfigAdminManager.prepareIncrementalConfigs(
-          Seq(subtractOp), configProps, configKeys)).getMessage)
   }
 }
