@@ -8672,7 +8672,7 @@ public class GroupMetadataManagerTest {
 
     @Test
     public void testReplaceStaticMemberInStableStateErrors() throws Exception {
-        // If the append future fails, confirm that the member is not updated.
+        // If the append future fails, the replacement of the member is not reverted.
         GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
             .build();
         ClassicGroup group = context.createClassicGroup("group-id");
@@ -8699,7 +8699,7 @@ public class GroupMetadataManagerTest {
         // Simulate successful sync group phase
         group.transitionTo(STABLE);
 
-        // Static member rejoins with UNKNOWN_MEMBER_ID but the append fails. The group should not be updated.
+        // Static member rejoins with UNKNOWN_MEMBER_ID but the append fails. The group keeps the new member.
         protocols.add(new JoinGroupRequestProtocol()
                 .setName("roundrobin")
                 .setMetadata(ConsumerProtocol.serializeSubscription(new ConsumerPartitionAssignor.Subscription(
@@ -8736,13 +8736,13 @@ public class GroupMetadataManagerTest {
 
         assertEquals(expectedResponse, joinResult.joinFuture.get());
 
-        ClassicGroupMember revertedMember = group.member(group.staticMemberId("group-instance-id"));
+        ClassicGroupMember newMember = group.member(group.staticMemberId("group-instance-id"));
 
-        assertEquals(oldMemberId, revertedMember.memberId());
-        assertEquals(Optional.of("group-instance-id"), revertedMember.groupInstanceId());
-        assertEquals(4000, revertedMember.rebalanceTimeoutMs());
-        assertEquals(3000, revertedMember.sessionTimeoutMs());
-        assertEquals(protocols, revertedMember.supportedProtocols());
+        assertNotEquals(oldMemberId, newMember.memberId());
+        assertEquals(Optional.of("group-instance-id"), newMember.groupInstanceId());
+        assertEquals(7000, newMember.rebalanceTimeoutMs());
+        assertEquals(6000, newMember.sessionTimeoutMs());
+        assertEquals(protocols, newMember.supportedProtocols());
         assertEquals(1, group.numMembers());
         assertEquals(1, group.generationId());
         assertTrue(group.isInState(STABLE));
@@ -9675,13 +9675,13 @@ public class GroupMetadataManagerTest {
             followerJoinResult.records
         );
         // Simulate a failed write to the log.
-        followerJoinResult.appendFuture.completeExceptionally(Errors.MESSAGE_TOO_LARGE.exception());
+        followerJoinResult.appendFuture.completeExceptionally(Errors.REQUEST_TIMED_OUT.exception());
         assertTrue(followerJoinResult.joinFuture.isDone());
 
         JoinGroupResponseData expectedResponse = new JoinGroupResponseData()
-            .setErrorCode(Errors.UNKNOWN_SERVER_ERROR.code())
+            .setErrorCode(Errors.COORDINATOR_NOT_AVAILABLE.code())
             .setGenerationId(rebalanceResult.generationId)
-            .setMemberId(followerJoinResult.joinFuture.get().memberId())
+            .setMemberId(UNKNOWN_MEMBER_ID)
             .setLeader(rebalanceResult.leaderId)
             .setProtocolName("range")
             .setProtocolType("consumer")
@@ -9696,23 +9696,126 @@ public class GroupMetadataManagerTest {
             Set.of()
         );
 
-        // Join with old member id will not fail because the member id is not updated because of persistence failure
-        assertNotEquals(rebalanceResult.followerId, followerJoinResult.joinFuture.get().memberId());
+        // Join with old member id will fail because the member id is updated despite the persistence failure
+        String newFollowerId = group.staticMemberId("follower-instance-id");
+        assertNotEquals(rebalanceResult.followerId, newFollowerId);
         followerJoinResult = context.sendClassicGroupJoin(request.setMemberId(rebalanceResult.followerId));
 
         assertTrue(followerJoinResult.records.isEmpty());
+        assertTrue(followerJoinResult.joinFuture.isDone());
+        assertEquals(Errors.FENCED_INSTANCE_ID.code(), followerJoinResult.joinFuture.get().errorCode());
 
-        // Join with leader and complete join phase.
+        // Sync with old member id will fail because the member id is updated despite the persistence failure
+        SyncGroupRequestData syncRequest = new GroupMetadataManagerTestContext.SyncGroupRequestBuilder()
+            .withGroupId("group-id")
+            .withGroupInstanceId("follower-instance-id")
+            .withGenerationId(rebalanceResult.generationId)
+            .withMemberId(rebalanceResult.followerId)
+            .withAssignment(List.of())
+            .build();
+
+        GroupMetadataManagerTestContext.SyncResult syncResult = context.sendClassicGroupSync(syncRequest);
+
+        assertTrue(syncResult.records.isEmpty());
+        assertTrue(syncResult.syncFuture.isDone());
+        assertEquals(Errors.FENCED_INSTANCE_ID.code(), syncResult.syncFuture.get().errorCode());
+
+        // The follower retries with UNKNOWN_MEMBER_ID and gets a new member id.
+        followerJoinResult = context.sendClassicGroupJoin(
+            request.setMemberId(UNKNOWN_MEMBER_ID),
+            true,
+            true
+        );
+
+        assertEquals(
+            List.of(GroupCoordinatorRecordHelpers.newGroupMetadataRecord(group, group.groupAssignment())),
+            followerJoinResult.records
+        );
+
+        // Simulate a successful write to the log.
+        followerJoinResult.appendFuture.complete(null);
+        assertTrue(followerJoinResult.joinFuture.isDone());
+        assertEquals(Errors.NONE.code(), followerJoinResult.joinFuture.get().errorCode());
+        assertNotEquals(newFollowerId, followerJoinResult.joinFuture.get().memberId());
+
+        // Sync with new member id succeeds
+        syncResult = context.sendClassicGroupSync(syncRequest.setMemberId(followerJoinResult.joinFuture.get().memberId()));
+
+        assertTrue(syncResult.records.isEmpty());
+        assertTrue(syncResult.syncFuture.isDone());
+        assertEquals(Errors.NONE.code(), syncResult.syncFuture.get().errorCode());
+        assertEquals(rebalanceResult.followerAssignment, syncResult.syncFuture.get().assignment());
+    }
+
+    @Test
+    public void testStaticMemberRejoinWithUnknownMemberIdPersistenceFailureAfterRebalance() throws Exception {
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .build();
+
+        GroupMetadataManagerTestContext.RebalanceResult rebalanceResult = context.staticMembersJoinAndRebalance(
+            "group-id",
+            "leader-instance-id",
+            "follower-instance-id"
+        );
+        ClassicGroup group = context.groupMetadataManager.getOrMaybeCreateClassicGroup("group-id", false);
+
+        JoinGroupRequestData request = new GroupMetadataManagerTestContext.JoinGroupRequestBuilder()
+            .withGroupId("group-id")
+            .withGroupInstanceId("follower-instance-id")
+            .withMemberId(UNKNOWN_MEMBER_ID)
+            .withProtocolSuperset()
+            .withRebalanceTimeoutMs(10000)
+            .withSessionTimeoutMs(5000)
+            .build();
+
+        GroupMetadataManagerTestContext.JoinResult followerJoinResult = context.sendClassicGroupJoin(
+            request,
+            true,
+            true
+        );
+
+        assertEquals(
+            List.of(GroupCoordinatorRecordHelpers.newGroupMetadataRecord(group, group.groupAssignment())),
+            followerJoinResult.records
+        );
+        assertFalse(followerJoinResult.joinFuture.isDone());
+
+        // A static leader rejoin with known member id will trigger rebalance. The join phase completes immediately
+        // because the follower is still awaiting its join response.
         GroupMetadataManagerTestContext.JoinResult leaderJoinResult = context.sendClassicGroupJoin(
             request.setGroupInstanceId("leader-instance-id")
-                .setMemberId(rebalanceResult.leaderId)
+                .setMemberId(rebalanceResult.leaderId),
+            true,
+            true
         );
 
         assertTrue(leaderJoinResult.records.isEmpty());
         assertTrue(leaderJoinResult.joinFuture.isDone());
         assertTrue(followerJoinResult.joinFuture.isDone());
-        assertEquals(Errors.NONE.code(), leaderJoinResult.joinFuture.get().errorCode());
-        assertEquals(Errors.NONE.code(), followerJoinResult.joinFuture.get().errorCode());
+
+        String newFollowerId = followerJoinResult.joinFuture.get().memberId();
+        assertNotEquals(rebalanceResult.followerId, newFollowerId);
+
+        JoinGroupResponseData expectedFollowerResponse = new JoinGroupResponseData()
+            .setErrorCode(Errors.NONE.code())
+            .setGenerationId(rebalanceResult.generationId + 1) // The group has promoted to the new generation.
+            .setMemberId(newFollowerId)
+            .setLeader(rebalanceResult.leaderId)
+            .setProtocolName("range")
+            .setProtocolType("consumer")
+            .setSkipAssignment(false)
+            .setMembers(List.of());
+
+        checkJoinGroupResponse(
+            expectedFollowerResponse,
+            followerJoinResult.joinFuture.get(),
+            group,
+            COMPLETING_REBALANCE,
+            Set.of()
+        );
+
+        // Simulate a failed write to the log.
+        followerJoinResult.appendFuture.completeExceptionally(Errors.REQUEST_TIMED_OUT.exception());
 
         // Sync with leader and receive assignment.
         SyncGroupRequestData syncRequest = new GroupMetadataManagerTestContext.SyncGroupRequestBuilder()
@@ -9736,16 +9839,223 @@ public class GroupMetadataManagerTest {
         assertTrue(group.isInState(STABLE));
         assertEquals(Errors.NONE.code(), leaderSyncResult.syncFuture.get().errorCode());
 
-        // Sync with old member id will also not fail as the member id is not updated due to persistence failure
-        GroupMetadataManagerTestContext.SyncResult oldMemberSyncResult = context.sendClassicGroupSync(
+        // The follower can still sync with the member id it received during the rebalance.
+        GroupMetadataManagerTestContext.SyncResult followerSyncResult = context.sendClassicGroupSync(
             syncRequest
                 .setGroupInstanceId("follower-instance-id")
-                .setMemberId(rebalanceResult.followerId)
+                .setMemberId(newFollowerId)
         );
-        assertTrue(oldMemberSyncResult.records.isEmpty());
-        assertTrue(oldMemberSyncResult.syncFuture.isDone());
+        assertTrue(followerSyncResult.records.isEmpty());
+        assertTrue(followerSyncResult.syncFuture.isDone());
         assertTrue(group.isInState(STABLE));
-        assertEquals(Errors.NONE.code(), oldMemberSyncResult.syncFuture.get().errorCode());
+        assertEquals(Errors.NONE.code(), followerSyncResult.syncFuture.get().errorCode());
+    }
+
+    @Test
+    public void testStaticMemberRejoinWithUnknownMemberIdPersistenceFailureAfterReplacement() throws Exception {
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .build();
+
+        context.staticMembersJoinAndRebalance(
+            "group-id",
+            "leader-instance-id",
+            "follower-instance-id"
+        );
+        ClassicGroup group = context.groupMetadataManager.getOrMaybeCreateClassicGroup("group-id", false);
+
+        // The follower rejoins with only the selected protocol, dropping support for roundrobin.
+        JoinGroupRequestProtocolCollection protocols = GroupMetadataManagerTestContext.toProtocols(group.selectProtocol());
+
+        JoinGroupRequestData request = new GroupMetadataManagerTestContext.JoinGroupRequestBuilder()
+            .withGroupId("group-id")
+            .withGroupInstanceId("follower-instance-id")
+            .withMemberId(UNKNOWN_MEMBER_ID)
+            .withProtocols(protocols)
+            .build();
+
+        GroupMetadataManagerTestContext.JoinResult followerJoinResult = context.sendClassicGroupJoin(
+            request,
+            true,
+            true
+        );
+
+        assertEquals(
+            List.of(GroupCoordinatorRecordHelpers.newGroupMetadataRecord(group, group.groupAssignment())),
+            followerJoinResult.records
+        );
+        assertFalse(followerJoinResult.joinFuture.isDone());
+
+        // The follower rejoins again before the write completes. The member is replaced again.
+        GroupMetadataManagerTestContext.JoinResult secondFollowerJoinResult = context.sendClassicGroupJoin(
+            request,
+            true,
+            true
+        );
+
+        assertEquals(
+            List.of(GroupCoordinatorRecordHelpers.newGroupMetadataRecord(group, group.groupAssignment())),
+            secondFollowerJoinResult.records
+        );
+        assertTrue(followerJoinResult.joinFuture.isDone());
+        assertEquals(Errors.FENCED_INSTANCE_ID.code(), followerJoinResult.joinFuture.get().errorCode());
+        assertFalse(secondFollowerJoinResult.joinFuture.isDone());
+
+        // Simulate a failed write to the log for the first replacement.
+        followerJoinResult.appendFuture.completeExceptionally(Errors.REQUEST_TIMED_OUT.exception());
+        assertFalse(secondFollowerJoinResult.joinFuture.isDone());
+
+        // Simulate a successful write to the log for the second replacement.
+        secondFollowerJoinResult.appendFuture.complete(null);
+        assertTrue(secondFollowerJoinResult.joinFuture.isDone());
+        assertEquals(Errors.NONE.code(), secondFollowerJoinResult.joinFuture.get().errorCode());
+        assertEquals(group.staticMemberId("follower-instance-id"), secondFollowerJoinResult.joinFuture.get().memberId());
+
+        // A new member which only supports roundrobin is rejected because the follower no longer supports it.
+        GroupMetadataManagerTestContext.JoinResult newMemberJoinResult = context.sendClassicGroupJoin(
+            request.setGroupInstanceId(null)
+                .setProtocols(GroupMetadataManagerTestContext.toProtocols("roundrobin"))
+        );
+
+        assertTrue(newMemberJoinResult.records.isEmpty());
+        assertTrue(newMemberJoinResult.joinFuture.isDone());
+        assertEquals(Errors.INCONSISTENT_GROUP_PROTOCOL.code(), newMemberJoinResult.joinFuture.get().errorCode());
+        assertEquals(2, group.numMembers());
+        assertTrue(group.isInState(STABLE));
+    }
+
+    @Test
+    public void testStaticMemberRejoinWithUnknownMemberIdPersistenceFailureAfterLeaveGroup() throws Exception {
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .build();
+
+        context.staticMembersJoinAndRebalance(
+            "group-id",
+            "leader-instance-id",
+            "follower-instance-id"
+        );
+        ClassicGroup group = context.groupMetadataManager.getOrMaybeCreateClassicGroup("group-id", false);
+
+        // The follower rejoins with only the selected protocol, dropping support for roundrobin.
+        JoinGroupRequestProtocolCollection protocols = GroupMetadataManagerTestContext.toProtocols(group.selectProtocol());
+
+        JoinGroupRequestData request = new GroupMetadataManagerTestContext.JoinGroupRequestBuilder()
+            .withGroupId("group-id")
+            .withGroupInstanceId("follower-instance-id")
+            .withMemberId(UNKNOWN_MEMBER_ID)
+            .withProtocols(protocols)
+            .build();
+
+        GroupMetadataManagerTestContext.JoinResult followerJoinResult = context.sendClassicGroupJoin(
+            request,
+            true,
+            true
+        );
+
+        assertEquals(
+            List.of(GroupCoordinatorRecordHelpers.newGroupMetadataRecord(group, group.groupAssignment())),
+            followerJoinResult.records
+        );
+        assertFalse(followerJoinResult.joinFuture.isDone());
+
+        // The follower leaves the group before the write completes.
+        CoordinatorResult<LeaveGroupResponseData, CoordinatorRecord> leaveResult = context.sendClassicGroupLeave(
+            new LeaveGroupRequestData()
+                .setGroupId("group-id")
+                .setMembers(List.of(
+                    new MemberIdentity()
+                        .setGroupInstanceId("follower-instance-id")
+                ))
+        );
+
+        LeaveGroupResponseData expectedResponse = new LeaveGroupResponseData()
+            .setMembers(List.of(
+                new LeaveGroupResponseData.MemberResponse()
+                    .setGroupInstanceId("follower-instance-id")));
+
+        assertEquals(expectedResponse, leaveResult.response());
+        assertEquals(1, group.numMembers());
+
+        // Simulate a failed write to the log.
+        followerJoinResult.appendFuture.completeExceptionally(Errors.REQUEST_TIMED_OUT.exception());
+
+        // A new member which only supports roundrobin is accepted because the leader supports it too.
+        GroupMetadataManagerTestContext.JoinResult newMemberJoinResult = context.sendClassicGroupJoin(
+            request.setGroupInstanceId(null)
+                .setProtocols(GroupMetadataManagerTestContext.toProtocols("roundrobin"))
+        );
+
+        assertTrue(newMemberJoinResult.records.isEmpty());
+        assertFalse(newMemberJoinResult.joinFuture.isDone());
+        assertEquals(2, group.numMembers());
+        assertTrue(group.isInState(PREPARING_REBALANCE));
+    }
+
+    @Test
+    public void testStaticMemberRejoinWithUnknownMemberIdPersistenceFailureAfterSessionTimeout() throws Exception {
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .build();
+
+        GroupMetadataManagerTestContext.RebalanceResult rebalanceResult = context.staticMembersJoinAndRebalance(
+            "group-id",
+            "leader-instance-id",
+            "follower-instance-id"
+        );
+        ClassicGroup group = context.groupMetadataManager.getOrMaybeCreateClassicGroup("group-id", false);
+
+        JoinGroupRequestData request = new GroupMetadataManagerTestContext.JoinGroupRequestBuilder()
+            .withGroupId("group-id")
+            .withGroupInstanceId("follower-instance-id")
+            .withMemberId(UNKNOWN_MEMBER_ID)
+            .withProtocolSuperset()
+            .withRebalanceTimeoutMs(10000)
+            .withSessionTimeoutMs(5000)
+            .build();
+
+        GroupMetadataManagerTestContext.JoinResult followerJoinResult = context.sendClassicGroupJoin(
+            request,
+            true,
+            true
+        );
+
+        assertEquals(
+            List.of(GroupCoordinatorRecordHelpers.newGroupMetadataRecord(group, group.groupAssignment())),
+            followerJoinResult.records
+        );
+        assertFalse(followerJoinResult.joinFuture.isDone());
+
+        // Advance clock by 1/2 of session timeout.
+        GroupMetadataManagerTestContext.assertNoOrEmptyResult(context.sleep(2500));
+
+        HeartbeatRequestData heartbeatRequest = new HeartbeatRequestData()
+            .setGroupId("group-id")
+            .setGroupInstanceId("leader-instance-id")
+            .setMemberId(rebalanceResult.leaderId)
+            .setGenerationId(rebalanceResult.generationId);
+
+        HeartbeatResponseData heartbeatResponse = context.sendClassicGroupHeartbeat(heartbeatRequest).response();
+        assertEquals(Errors.NONE.code(), heartbeatResponse.errorCode());
+
+        // Advance clock by 1/2 of session timeout. The heartbeats of the old and the new member id of the
+        // follower expire. However, the follower is not removed because it is awaiting a join response.
+        List<ExpiredTimeout<CoordinatorRecord>> timeouts = context.sleep(2500);
+        assertEquals(2, timeouts.size());
+        timeouts.forEach(timeout -> assertEquals(EMPTY_RESULT, timeout.result()));
+        assertEquals(2, group.numMembers());
+
+        String newFollowerId = group.staticMemberId("follower-instance-id");
+
+        // Simulate a failed write to the log.
+        followerJoinResult.appendFuture.completeExceptionally(Errors.REQUEST_TIMED_OUT.exception());
+        assertTrue(followerJoinResult.joinFuture.isDone());
+        assertEquals(Errors.COORDINATOR_NOT_AVAILABLE.code(), followerJoinResult.joinFuture.get().errorCode());
+        assertEquals(newFollowerId, group.staticMemberId("follower-instance-id"));
+
+        heartbeatResponse = context.sendClassicGroupHeartbeat(heartbeatRequest).response();
+        assertEquals(Errors.NONE.code(), heartbeatResponse.errorCode());
+
+        // Advance clock by session timeout to kick members out. The follower is removed too because
+        // its session timeout was reset when the write failed.
+        context.verifySessionExpiration(group, 5000);
     }
 
     @Test
