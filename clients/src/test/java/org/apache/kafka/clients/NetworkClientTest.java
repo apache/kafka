@@ -935,6 +935,23 @@ public class NetworkClientTest {
     }
 
     @Test
+    public void testAwaitReadyFailsOnceConnectionSetupTimeoutElapses() {
+        long connectStartMs = time.milliseconds();
+        client.ready(node, connectStartMs);
+        selector.serverConnectionBlocked(node.idString());
+        // The effective timeout, including jitter
+        long setupTimeoutMs = client.connectionDelay(node, connectStartMs);
+
+        // Start waiting when part of the connection setup timeout has already elapsed. The wait takes several polls
+        // because each of them is bounded by the default request timeout.
+        time.sleep(500);
+        assertThrows(IOException.class,
+            () -> NetworkClientUtils.awaitReady(client, node, time, 10 * connectionSetupTimeoutMsTest));
+        // The connection fails as soon as more than the timeout has elapsed
+        assertEquals(setupTimeoutMs + 1, time.milliseconds() - connectStartMs);
+    }
+
+    @Test
     public void testConnectionTimeoutAfterThrottling() {
         awaitReady(client, node);
         short requestVersion = PRODUCE.latestVersion();

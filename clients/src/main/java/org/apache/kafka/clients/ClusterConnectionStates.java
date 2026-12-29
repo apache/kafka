@@ -97,8 +97,8 @@ final class ClusterConnectionStates {
 
     /**
      * Returns the number of milliseconds to wait, based on the connection state, before attempting to send data. When
-     * disconnected, this respects the reconnect backoff time. When connecting, return a delay based on the connection timeout.
-     * When connected, wait indefinitely (i.e. until a wakeup).
+     * disconnected, this respects the reconnect backoff time. When connecting, this is the time left until the
+     * connection setup times out. When connected, wait indefinitely (i.e. until a wakeup).
      * @param id the connection to check
      * @param now the current time in ms
      */
@@ -107,7 +107,9 @@ final class ClusterConnectionStates {
         if (state == null) return 0;
 
         if (state.state == ConnectionState.CONNECTING) {
-            return connectionSetupTimeoutMs(id);
+            // Never return 0 while connecting, since NetworkClientUtils.awaitReady does not shorten its poll in that case.
+            long timeWaited = now - state.lastConnectAttemptMs;
+            return Math.max(state.connectionSetupTimeoutMs - timeWaited, 1);
         } else if (state.state.isDisconnected()) {
             long timeWaited = now - state.lastConnectAttemptMs;
             return Math.max(state.reconnectBackoffMs - timeWaited, 0);

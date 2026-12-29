@@ -422,6 +422,23 @@ public class ClusterConnectionStatesTest {
     }
 
     @Test
+    public void testConnectionDelayWhileConnecting() {
+        connectionStates.connecting(nodeId1, time.milliseconds(), "localhost");
+        long setupTimeoutMs = connectionStates.connectionSetupTimeoutMs(nodeId1);
+        assertEquals(setupTimeoutMs, connectionStates.connectionDelay(nodeId1, time.milliseconds()));
+
+        // The delay counts down while the connection attempt is in progress
+        time.sleep(100);
+        assertEquals(setupTimeoutMs - 100, connectionStates.connectionDelay(nodeId1, time.milliseconds()));
+
+        // The delay stays positive until the timed out connection is disconnected
+        time.sleep(setupTimeoutMs - 100);
+        assertEquals(1, connectionStates.connectionDelay(nodeId1, time.milliseconds()));
+        time.sleep(setupTimeoutMs);
+        assertEquals(1, connectionStates.connectionDelay(nodeId1, time.milliseconds()));
+    }
+
+    @Test
     public void testSkipLastAttemptedIp() throws UnknownHostException {
         setupMultipleIPs();
 

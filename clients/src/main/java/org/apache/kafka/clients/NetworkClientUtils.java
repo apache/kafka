@@ -90,7 +90,7 @@ public final class NetworkClientUtils {
             // If the network client is waiting to send data for some reason (eg. throttling or retry backoff),
             // polling longer than that is potentially dangerous as the producer will not attempt to send
             // any pending requests.
-            long waitingTime = client.pollDelayMs(node, startTime);
+            long waitingTime = client.pollDelayMs(node, attemptStartTime);
             if (waitingTime > 0 && pollTimeout > waitingTime) {
                 // Block only until the next-scheduled time that it's okay to send data to the producer,
                 // wake up, and try again. This is the way.
