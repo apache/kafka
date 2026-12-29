@@ -28,7 +28,6 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -37,10 +36,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.Condition;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -188,43 +186,37 @@ public class BufferPoolTest {
     @Test
     public void testCleanupMemoryAvailabilityWaiterOnInterruption() throws Throwable {
         BufferPool pool = new BufferPool(2, 1, metrics, time, metricGroup);
-        long blockTime = 5000;
         pool.allocate(1, maxBlockTimeMs);
 
-        // Create distinct allocator instances to track failures
-        BufferPoolAllocator allocator1 = new BufferPoolAllocator(pool, blockTime);
-        BufferPoolAllocator allocator2 = new BufferPoolAllocator(pool, blockTime);
-
+        BufferPoolAllocator allocator1 = new BufferPoolAllocator(pool, Long.MAX_VALUE);
+        BufferPoolAllocator allocator2 = new BufferPoolAllocator(pool, Long.MAX_VALUE);
         Thread t1 = new Thread(allocator1);
         Thread t2 = new Thread(allocator2);
 
-        // start thread t1 which will try to allocate more memory on to the Buffer pool
-        t1.start();
-        // sleep for 500ms. Condition variable c1 associated with pool.allocate() by thread t1 will be inserted in the waiters queue.
-        Thread.sleep(500);
-        Deque<Condition> waiters = pool.waiters();
-        // get the condition object associated with pool.allocate() by thread t1
-        Condition c1 = waiters.getFirst();
-        // start thread t2 which will try to allocate more memory on to the Buffer pool
-        t2.start();
-        // sleep for 500ms. Condition variable c2 associated with pool.allocate() by thread t2 will be inserted in the waiters queue. The waiters queue will have 2 entries c1 and c2.
-        Thread.sleep(500);
-        t1.interrupt();
-        // sleep for 500ms.
-        Thread.sleep(500);
-        // get the condition object associated with allocate() by thread t2
-        Condition c2 = waiters.getLast();
-        t2.interrupt();
-        assertNotEquals(c1, c2);
-        t1.join();
-        t2.join();
+        try {
+            t1.start();
+            TestUtils.waitForCondition(() -> pool.queued() == 1, "First allocator did not wait");
+            t2.start();
+            TestUtils.waitForCondition(() -> pool.queued() == 2, "Second allocator did not wait");
 
-        // Propagate any background thread assertion failures to the main JUnit thread
-        allocator1.assertSuccess();
-        allocator2.assertSuccess();
+            t1.interrupt();
+            t1.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(t1.isAlive(), "First allocator did not terminate after interruption");
+            allocator1.assertSuccess();
+            assertEquals(1, pool.queued(), "Only the second allocator should remain queued");
+            assertTrue(t2.isAlive(), "Second allocator should still be waiting");
 
-        // both the allocate() called by threads t1 and t2 should have been interrupted and the waiters queue should be empty
-        assertEquals(0, pool.queued());
+            t2.interrupt();
+            t2.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(t2.isAlive(), "Second allocator did not terminate after interruption");
+            allocator2.assertSuccess();
+            assertEquals(0, pool.queued());
+        } finally {
+            t1.interrupt();
+            t2.interrupt();
+            t1.join(TimeUnit.SECONDS.toMillis(10));
+            t2.join(TimeUnit.SECONDS.toMillis(10));
+        }
     }
 
     @Test
@@ -256,11 +248,7 @@ public class BufferPoolTest {
         @Override
         public void run() {
             try {
-                Exception e = assertThrows(Exception.class, () -> pool.allocate(2, maxBlockTimeMs));
-                assertTrue(
-                        e instanceof BufferExhaustedException || e instanceof InterruptedException,
-                        "The buffer allocated more memory than its maximum value 2, exception type: " + e.getClass()
-                );
+                assertThrows(InterruptedException.class, () -> pool.allocate(2, maxBlockTimeMs));
             } catch (Throwable t) {
                 // Capture JUnit assertion errors or unexpected exceptions
                 this.failure = t;
