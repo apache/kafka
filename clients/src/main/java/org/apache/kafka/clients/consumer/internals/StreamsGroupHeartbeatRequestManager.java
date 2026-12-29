@@ -16,7 +16,6 @@
  */
 package org.apache.kafka.clients.consumer.internals;
 
-import org.apache.kafka.clients.ClientResponse;
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.internals.events.AsyncPollEvent;
@@ -656,10 +655,12 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
             // the member moves to a fatal state and the error reaches the application.
             final long completionTimeMs = request.handler().completionTimeMs();
             try {
-                if (isLeaveRequest && request != latestRequest) {
-                    onLeaveResultAfterNewerRequest(response, exception);
-                } else if (response != null) {
+                if (response != null) {
                     metricsManager.recordRequestLatency(response.requestLatencyMs());
+                }
+                if (request != latestRequest) {
+                    logger.debug("Ignoring the result of a StreamsGroupHeartbeatRequest because a newer one was sent");
+                } else if (response != null) {
                     onResponse((StreamsGroupHeartbeatResponse) response.responseBody(), completionTimeMs, isLeaveRequest);
                 } else {
                     onFailure(exception, completionTimeMs, isLeaveRequest);
@@ -715,16 +716,6 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
         } else {
             onErrorResponse(response, currentTimeMs);
         }
-    }
-
-    private void onLeaveResultAfterNewerRequest(final ClientResponse response, final Throwable exception) {
-        // The member subscribed again and sent a newer heartbeat before the leave completed. The request
-        // tracking and the heartbeat state belong to the newer heartbeat, so the result of the leave is ignored.
-        final Object result = response != null
-            ? Errors.forCode(((StreamsGroupHeartbeatResponse) response.responseBody()).data().errorCode())
-            : exception;
-        logger.info("Ignoring result {} of the StreamsGroupHeartbeatRequest to leave the group {} because a newer " +
-            "heartbeat was sent", result, membershipManager.groupId());
     }
 
     private void onLeaveErrorResponse(final StreamsGroupHeartbeatResponse response, final long currentTimeMs) {

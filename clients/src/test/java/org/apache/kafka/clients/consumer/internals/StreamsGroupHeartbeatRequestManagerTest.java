@@ -3074,29 +3074,26 @@ class StreamsGroupHeartbeatRequestManagerTest {
             "NOT_COORDINATOR", "UNSUPPORTED_VERSION"}
     )
     public void testErrorInLeaveResponseDoesNotAffectCurrentMembership(final Errors error) {
-        try (
-            final MockedConstruction<HeartbeatRequestState> ignored = mockConstruction(
-                HeartbeatRequestState.class,
-                (mock, context) -> when(mock.canSendRequest(time.milliseconds())).thenReturn(true))
-        ) {
-            final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
-            when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
-            when(membershipManager.memberEpoch()).thenReturn(LEAVE_GROUP_MEMBER_EPOCH);
+        final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
+        when(membershipManager.state()).thenReturn(MemberState.LEAVING);
+        when(membershipManager.memberEpoch()).thenReturn(LEAVE_GROUP_MEMBER_EPOCH);
+        final NetworkClientDelegate.UnsentRequest leaveRequest =
+            heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.get(0);
 
-            final NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
-            assertEquals(1, result.unsentRequests.size());
-            final NetworkClientDelegate.UnsentRequest leaveRequest = result.unsentRequests.get(0);
+        // The member subscribes again before the response to the leave arrives.
+        when(membershipManager.state()).thenReturn(MemberState.JOINING);
+        when(membershipManager.memberEpoch()).thenReturn(0);
+        when(membershipManager.shouldHeartbeatNow()).thenReturn(true);
+        leaveRequest.handler().onComplete(buildClientErrorResponse(error, "message"));
 
-            // The member subscribes again before the response to the leave arrives.
-            lenient().when(membershipManager.memberEpoch()).thenReturn(0);
-            leaveRequest.handler().onComplete(buildClientErrorResponse(error, "message"));
-
-            verify(membershipManager).onFatalHeartbeatFailure(true);
-            verify(membershipManager, never()).onFenced();
-            verify(membershipManager, never()).transitionToFatal();
-            verify(backgroundEventHandler, never()).add(any());
-            verify(coordinatorRequestManager, never()).markCoordinatorUnknown(any(), anyLong());
-        }
+        verify(membershipManager).onFatalHeartbeatFailure(true);
+        verify(membershipManager, never()).onFenced();
+        verify(membershipManager, never()).transitionToFatal();
+        verify(backgroundEventHandler, never()).add(any());
+        verify(coordinatorRequestManager, never()).markCoordinatorUnknown(any(), anyLong());
+        // The leave is no longer in flight, so the member can send its join.
+        assertEquals(1, heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.size());
     }
 
     @ParameterizedTest
@@ -3107,35 +3104,117 @@ class StreamsGroupHeartbeatRequestManagerTest {
     public void testLeaveResponseAfterJoinIsSentDoesNotAffectJoin(final Errors error) {
         final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
         when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
-        when(membershipManager.shouldHeartbeatNow()).thenReturn(true);
-
-        when(membershipManager.state()).thenReturn(MemberState.STABLE);
-        when(membershipManager.memberEpoch()).thenReturn(MEMBER_EPOCH);
-        final NetworkClientDelegate.UnsentRequest heartbeatRequest =
-            heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.get(0);
-
-        // The member leaves while the heartbeat is in flight, and the heartbeat fails.
         when(membershipManager.state()).thenReturn(MemberState.LEAVING);
         when(membershipManager.memberEpoch()).thenReturn(LEAVE_GROUP_MEMBER_EPOCH);
         final NetworkClientDelegate.UnsentRequest leaveRequest =
             heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.get(0);
-        heartbeatRequest.handler().onFailure(time.milliseconds(), DisconnectException.INSTANCE);
 
-        // The unsubscribe times out and the member subscribes again before the response to the leave arrives.
+        // The first unsubscribe times out. The member subscribes and unsubscribes
+        // again while the first leave request is still in flight.
+        final NetworkClientDelegate.UnsentRequest latestLeaveRequest =
+            heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.get(0);
+        latestLeaveRequest.handler().onComplete(buildClientLeaveResponse());
+
         when(membershipManager.state()).thenReturn(MemberState.JOINING);
         when(membershipManager.memberEpoch()).thenReturn(0);
+        when(membershipManager.shouldHeartbeatNow()).thenReturn(true);
         assertEquals(1, heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.size());
 
         leaveRequest.handler().onComplete(error == Errors.NONE
-            ? buildClientResponse()
+            ? buildClientLeaveResponse()
             : buildClientErrorResponse(error, "message"));
 
         assertEquals(0, heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.size());
-        verify(membershipManager, never()).onHeartbeatSuccess(any());
+        verify(membershipManager).onHeartbeatSuccess(any());
         verify(membershipManager, never()).onFenced();
         verify(membershipManager, never()).transitionToFatal();
         verify(membershipManager, never()).onFatalHeartbeatFailure(anyBoolean());
         verify(backgroundEventHandler, never()).add(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "NONE, false",
+        "GROUP_ID_NOT_FOUND, false",
+        "UNKNOWN_MEMBER_ID, false",
+        "NONE, true",
+        "GROUP_ID_NOT_FOUND, true",
+        "UNKNOWN_MEMBER_ID, true"
+    })
+    public void testSupersededHeartbeatResponseDoesNotAffectMembership(final Errors error, final boolean joinSent) {
+        final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
+        when(membershipManager.state()).thenReturn(MemberState.STABLE);
+        when(membershipManager.memberEpoch()).thenReturn(MEMBER_EPOCH);
+        when(membershipManager.shouldHeartbeatNow()).thenReturn(true);
+        final NetworkClientDelegate.UnsentRequest heartbeatRequest =
+            heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.get(0);
+
+        when(membershipManager.state()).thenReturn(MemberState.LEAVING);
+        when(membershipManager.memberEpoch()).thenReturn(LEAVE_GROUP_MEMBER_EPOCH);
+        final NetworkClientDelegate.UnsentRequest leaveRequest =
+            heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.get(0);
+        if (joinSent) {
+            leaveRequest.handler().onComplete(buildClientLeaveResponse());
+            when(membershipManager.state()).thenReturn(MemberState.JOINING);
+            when(membershipManager.memberEpoch()).thenReturn(0);
+            assertEquals(1, heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.size());
+        } else {
+            when(membershipManager.state()).thenReturn(MemberState.UNSUBSCRIBED);
+        }
+
+        heartbeatRequest.handler().onComplete(error == Errors.NONE
+            ? buildClientResponse()
+            : buildClientErrorResponse(error, "message"));
+
+        // When joinSent is true, the only success callback comes from the leave response.
+        verify(membershipManager, times(joinSent ? 1 : 0)).onHeartbeatSuccess(any());
+        verify(membershipManager, never()).onFenced();
+        verify(membershipManager, never()).transitionToFatal();
+        verify(membershipManager, never()).onFatalHeartbeatFailure(anyBoolean());
+        verify(backgroundEventHandler, never()).add(any());
+        verify(coordinatorRequestManager, never()).markCoordinatorUnknown(any(), anyLong());
+
+        // The newer leave or join remains in flight after the old heartbeat completes.
+        if (!joinSent) {
+            when(membershipManager.state()).thenReturn(MemberState.JOINING);
+            when(membershipManager.memberEpoch()).thenReturn(0);
+        }
+        assertEquals(0, heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.size());
+        if (!joinSent) {
+            leaveRequest.handler().onComplete(buildClientLeaveResponse());
+            assertEquals(1, heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.size());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testSupersededHeartbeatFailureDoesNotAffectLeave(final boolean olderRequestIsLeave) {
+        final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
+        when(membershipManager.state()).thenReturn(olderRequestIsLeave ? MemberState.LEAVING : MemberState.STABLE);
+        when(membershipManager.memberEpoch()).thenReturn(olderRequestIsLeave ? LEAVE_GROUP_MEMBER_EPOCH : MEMBER_EPOCH);
+        when(membershipManager.shouldHeartbeatNow()).thenReturn(true);
+        final NetworkClientDelegate.UnsentRequest olderRequest =
+            heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.get(0);
+
+        when(membershipManager.state()).thenReturn(MemberState.LEAVING);
+        when(membershipManager.memberEpoch()).thenReturn(LEAVE_GROUP_MEMBER_EPOCH);
+        final NetworkClientDelegate.UnsentRequest leaveRequest =
+            heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.get(0);
+        when(membershipManager.state()).thenReturn(MemberState.JOINING);
+        when(membershipManager.memberEpoch()).thenReturn(0);
+        olderRequest.handler().onFailure(time.milliseconds(), DisconnectException.INSTANCE);
+
+        verify(membershipManager, never()).onRetriableHeartbeatFailure(anyBoolean());
+        verify(membershipManager, never()).onFatalHeartbeatFailure(anyBoolean());
+        verify(membershipManager, never()).transitionToFatal();
+        verify(backgroundEventHandler, never()).add(any());
+        verify(coordinatorRequestManager, never()).markCoordinatorUnknown(any(), anyLong());
+        assertEquals(0, heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.size());
+
+        leaveRequest.handler().onComplete(buildClientLeaveResponse());
+        assertEquals(1, heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.size());
     }
 
     @ParameterizedTest
@@ -3154,7 +3233,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             assertEquals(1, result.unsentRequests.size());
             final NetworkClientDelegate.UnsentRequest heartbeatRequest = result.unsentRequests.get(0);
 
-            // The member leaves the group while the heartbeat is in flight.
+            // The leave epoch is set, but the leave request has not been sent yet.
             lenient().when(membershipManager.memberEpoch()).thenReturn(LEAVE_GROUP_MEMBER_EPOCH);
             if (disconnected) {
                 heartbeatRequest.handler().onFailure(time.milliseconds(), DisconnectException.INSTANCE);
