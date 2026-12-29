@@ -886,8 +886,14 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
 
             case FENCED_MEMBER_EPOCH:
             case UNKNOWN_MEMBER_ID:
-            // The group was deleted or converted after the member was removed from it.
+            // The group was deleted or converted, or another type of group uses the group ID.
             case GROUP_ID_NOT_FOUND:
+                if (error == Errors.GROUP_ID_NOT_FOUND && membershipManager.state() == MemberState.JOINING) {
+                    // A join creates a missing group, so the group ID is used by another type of group.
+                    logger.error("StreamsGroupHeartbeatRequest failed due to {}: {}", error, errorMessage);
+                    handleFatalFailure(error.exception(errorMessage));
+                    break;
+                }
                 logInfo(
                     String.format("StreamsGroupHeartbeatRequest failed for member %s with epoch %s of group %s due to %s.",
                         membershipManager.memberId(), membershipManager.memberEpoch(), membershipManager.groupId(), error),
