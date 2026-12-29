@@ -161,7 +161,7 @@ public class OffsetCommitRequestTest {
             );
 
             // Commit offset to a group without member id/epoch should succeed.
-            // This simulate a call from the admin client.
+            // This simulates a call from the admin client.
             groups.commitOffset(
                 "other-grp",
                 "",
