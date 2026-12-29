@@ -101,6 +101,7 @@ import static org.mockito.Mockito.when;
 
 public class LogManagerTest {
 
+    private final BrokerTopicStats brokerTopicStats = new BrokerTopicStats();
     private final MockTime time = new MockTime();
     private static final int MAX_LOG_AGE_MS = 10 * 60 * 1000;
     private static final Map<?, ?> LOG_PROPS = Map.of(
@@ -127,16 +128,20 @@ public class LogManagerTest {
 
     @AfterEach
     public void tearDown() throws IOException {
-        if (logManager != null) {
-            logManager.shutdown();
-        }
-        Utils.delete(logDir);
-        Utils.delete(logDir2);
-        // Some tests assign a new LogManager
-        if (logManager != null) {
-            for (File dir : logManager.liveLogDirs()) {
-                Utils.delete(dir);
+        try {
+            if (logManager != null) {
+                logManager.shutdown();
             }
+            Utils.delete(logDir);
+            Utils.delete(logDir2);
+            // Some tests assign a new LogManager
+            if (logManager != null) {
+                for (File dir : logManager.liveLogDirs()) {
+                    Utils.delete(dir);
+                }
+            }
+        } finally {
+            brokerTopicStats.close();
         }
     }
 
@@ -169,6 +174,7 @@ public class LogManagerTest {
         writeMetaProperties(dirs.get(3), Optional.of(DirectoryId.random()));
         writeMetaProperties(dirs.get(4));
 
+        logManager.shutdown();
         logManager = createLogManager(dirs);
 
         UnifiedLog log = logManager.getOrCreateLog(new TopicPartition(NAME, 0), false, false, Optional.empty(), Optional.of(targetedLogDirectoryId));
@@ -370,7 +376,7 @@ public class LogManagerTest {
     public void testCreateLogFailureAfterDirectoryCreationTakesLogDirOffline() throws Exception {
         logManager.shutdown();
         LogDirFailureChannel logDirFailureChannel = new LogDirFailureChannel(1);
-        logManager = LogTestUtils.createLogManager(List.of(logDir), LOG_CONFIG, new MockConfigRepository(),
+        logManager = LogTestUtils.createLogManager(List.of(logDir), brokerTopicStats, LOG_CONFIG, new MockConfigRepository(),
                 new CleanerConfig(false), time, 1, false, Optional.empty(), false, INITIAL_TASK_DELAY_MS, logDirFailureChannel);
         logManager.startup(Set.of());
         String liveLogDir = logManager.liveLogDirs().iterator().next().getAbsolutePath();
@@ -620,6 +626,7 @@ public class LogManagerTest {
         File logDir = TestUtils.tempDirectory();
         File remoteIndexCache = new File(logDir, RemoteIndexCache.DIR_NAME);
         remoteIndexCache.mkdir();
+        logManager.shutdown();
         logManager = createLogManager(List.of(logDir));
         logManager.loadLogs(LOG_CONFIG, Map.of(), unifiedLog ->  false);
     }
@@ -628,6 +635,7 @@ public class LogManagerTest {
     public void testLoadLogRenameLogThatShouldBeStray() throws IOException {
         AtomicInteger invokedCount = new AtomicInteger(0);
         File logDir = TestUtils.tempDirectory();
+        logManager.shutdown();
         logManager = createLogManager(List.of(logDir));
 
         String testTopic = "test-stray-topic";
@@ -725,6 +733,7 @@ public class LogManagerTest {
     private LogManager createLogManager(List<File> logDirs, ConfigRepository configRepository, int recoveryThreadsPerDataDir) throws IOException {
         return LogTestUtils.createLogManager(
                 logDirs,
+                brokerTopicStats,
                 LOG_CONFIG,
                 configRepository,
                 this.time,
@@ -1269,6 +1278,7 @@ public class LogManagerTest {
     public void testMetricsAreRemovedWhenMovingCurrentToFutureLog() throws Exception {
         File dir1 = TestUtils.tempDirectory();
         File dir2 = TestUtils.tempDirectory();
+        logManager.shutdown();
         logManager = createLogManager(List.of(dir1, dir2));
         logManager.startup(Set.of());
 
@@ -1315,6 +1325,7 @@ public class LogManagerTest {
         writeMetaProperties(dirs.get(3), Optional.of(Uuid.fromString("kQfNPJ2FTHq_6Qlyyv6Jqg")));
         writeMetaProperties(dirs.get(4));
 
+        logManager.shutdown();
         logManager = createLogManager(dirs);
 
         assertFalse(logManager.directoryId(dirs.get(0).getAbsolutePath()).isPresent());
@@ -1334,6 +1345,7 @@ public class LogManagerTest {
     public void testReplaceCurrentWithFutureLogDoesNotCloseSourceLog() throws Exception {
         File logDir1 = TestUtils.tempDirectory();
         File logDir2 = TestUtils.tempDirectory();
+        logManager.shutdown();
         logManager = createLogManager(List.of(logDir1, logDir2));
         logManager.startup(Set.of());
 
@@ -1376,6 +1388,7 @@ public class LogManagerTest {
         LogConfig logConfig = new LogConfig(props);
         logManager = LogTestUtils.createLogManager(
                 List.of(this.logDir),
+                brokerTopicStats,
                 logConfig,
                 new MockConfigRepository(),
                 time,
@@ -1504,7 +1517,7 @@ public class LogManagerTest {
                 new ProducerStateManagerConfig(TransactionLogConfig.PRODUCER_ID_EXPIRATION_MS_DEFAULT, false),
                 TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
                 scheduler,
-                new BrokerTopicStats(),
+                brokerTopicStats,
                 new LogDirFailureChannel(1),
                 Time.SYSTEM,
                 false,

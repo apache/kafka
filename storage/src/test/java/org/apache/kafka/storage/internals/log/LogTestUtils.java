@@ -276,7 +276,7 @@ public class LogTestUtils {
     public static List<Record> allRecords(UnifiedLog log) {
         List<Record> result = new ArrayList<>();
         for (LogSegment segment : log.logSegments()) {
-            for (Record record : segment.log().records()) {
+            for (Record record : TestUtils.records(segment.log())) {
                 result.add(record);
             }
         }
@@ -293,7 +293,7 @@ public class LogTestUtils {
                 if (batch.isControlBatch()) {
                     continue;
                 }
-                for (Record record : batch) {
+                for (Record record : TestUtils.records(batch)) {
                     if (record.hasValue() && record.hasKey()) {
                         keys.add(Long.parseLong(readString(record.key())));
                     }
@@ -515,24 +515,27 @@ public class LogTestUtils {
     }
 
     public static LogManager createLogManager(List<File> logDirs,
+                                              BrokerTopicStats brokerTopicStats,
                                               LogConfig defaultConfig,
                                               ConfigRepository configRepository,
                                               MockTime time,
                                               int recoveryThreadsPerDataDir,
                                               long initialTaskDelayMs) throws IOException {
-        return createLogManager(logDirs, defaultConfig, configRepository, new CleanerConfig(false), time, recoveryThreadsPerDataDir, false, Optional.empty(), false, initialTaskDelayMs);
+        return createLogManager(logDirs, brokerTopicStats, defaultConfig, configRepository, new CleanerConfig(false), time, recoveryThreadsPerDataDir, false, Optional.empty(), false, initialTaskDelayMs);
     }
 
     public static LogManager createLogManager(List<File> logDirs,
+                                              BrokerTopicStats brokerTopicStats,
                                               LogConfig defaultConfig,
                                               ConfigRepository configRepository,
                                               MockTime time,
                                               int recoveryThreadsPerDataDir,
                                               boolean remoteStorageSystemEnable) throws IOException {
-        return createLogManager(logDirs, defaultConfig, configRepository, new CleanerConfig(false), time, recoveryThreadsPerDataDir, false, Optional.empty(), remoteStorageSystemEnable, ServerLogConfigs.LOG_INITIAL_TASK_DELAY_MS_DEFAULT);
+        return createLogManager(logDirs, brokerTopicStats, defaultConfig, configRepository, new CleanerConfig(false), time, recoveryThreadsPerDataDir, false, Optional.empty(), remoteStorageSystemEnable, ServerLogConfigs.LOG_INITIAL_TASK_DELAY_MS_DEFAULT);
     }
 
     public static LogManager createLogManager(List<File> logDirs,
+                                              BrokerTopicStats brokerTopicStats,
                                               LogConfig defaultConfig,
                                               ConfigRepository configRepository,
                                               CleanerConfig cleanerConfig,
@@ -542,12 +545,13 @@ public class LogTestUtils {
                                               Optional<BiFunction<TopicPartition, Optional<Uuid>, UnifiedLog>> logFn,
                                               boolean remoteStorageSystemEnable,
                                               long initialTaskDelayMs) throws IOException {
-        return createLogManager(logDirs, defaultConfig, configRepository, cleanerConfig, time, recoveryThreadsPerDataDir,
+        return createLogManager(logDirs, brokerTopicStats, defaultConfig, configRepository, cleanerConfig, time, recoveryThreadsPerDataDir,
                 transactionVerificationEnabled, logFn, remoteStorageSystemEnable, initialTaskDelayMs,
                 new LogDirFailureChannel(logDirs.size()));
     }
 
     public static LogManager createLogManager(List<File> logDirs,
+                                              BrokerTopicStats brokerTopicStats,
                                               LogConfig defaultConfig,
                                               ConfigRepository configRepository,
                                               CleanerConfig cleanerConfig,
@@ -572,7 +576,7 @@ public class LogTestUtils {
                 new ProducerStateManagerConfig(TransactionLogConfig.PRODUCER_ID_EXPIRATION_MS_DEFAULT, transactionVerificationEnabled),
                 TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
                 time.scheduler,
-                new BrokerTopicStats(),
+                brokerTopicStats,
                 logDirFailureChannel,
                 time,
                 remoteStorageSystemEnable,

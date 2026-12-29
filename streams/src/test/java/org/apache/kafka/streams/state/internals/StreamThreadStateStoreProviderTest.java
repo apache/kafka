@@ -199,7 +199,7 @@ public class StreamThreadStateStoreProviderTest {
         final ProcessorTopology processorTopology = internalTopologyBuilder.buildTopology();
 
         tasks = new HashMap<>();
-        stateDirectory = new StateDirectory(streamsConfig, new MockTime(), true, false);
+        stateDirectory = new StateDirectory(streamsConfig, new MockTime(), true);
 
         taskOne = createStreamsTask(
             streamsConfig,
@@ -664,7 +664,7 @@ public class StreamThreadStateStoreProviderTest {
             partitions,
             topology,
             consumer,
-            new TopologyConfig(null, streamsConfig, new Properties()).getTaskConfig(),
+            new TopologyConfig(streamsConfig).getTaskConfig(),
             streamsMetrics,
             stateDirectory,
             mock(ThreadCache.class),

@@ -26,7 +26,9 @@ import org.apache.kafka.common.annotation.InterfaceAudience;
 public interface Monitorable {
 
     /**
-     * Provides a {@link PluginMetrics} instance from the component that instantiates the plugin.
+     * Provides a {@link PluginMetrics} instance from the Kafka component using the plugin.
+     * The component calls this method during initialization, after any configuration it
+     * performs on the plugin.
      * PluginMetrics can be used by the plugin to register and unregister metrics
      * at any point in their lifecycle prior to their close method being called.
      * Any metrics registered will be automatically removed when the plugin is closed.

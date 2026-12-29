@@ -448,6 +448,67 @@ public class KafkaAdminClientConsumerGroupTest extends KafkaAdminClientTestBase 
     }
 
     @Test
+    public void testListGroupsWithRequireCommittedOffsetsOlderBrokerVersion() throws Exception {
+        ApiVersion listGroupV5 = new ApiVersion()
+            .setApiKey(ApiKeys.LIST_GROUPS.id)
+            .setMinVersion((short) 0)
+            .setMaxVersion((short) 5);
+        try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(mockCluster(1, 0))) {
+            env.kafkaClient().setNodeApiVersions(NodeApiVersions.create(List.of(listGroupV5)));
+
+            // The request cannot be built at version 5, so the prepared response is never returned.
+            env.kafkaClient().prepareResponse(prepareMetadataResponse(env.cluster(), Errors.NONE));
+            env.kafkaClient().prepareResponse(new ListGroupsResponse(new ListGroupsResponseData()));
+
+            ListGroupsResult result = env.adminClient().listGroups(new ListGroupsOptions().requireCommittedOffsets(true));
+            TestUtils.assertFutureThrows(UnsupportedVersionException.class, result.all());
+            assertEquals(
+                List.of(UnsupportedVersionException.class),
+                result.errors().get().stream().map(Throwable::getClass).collect(Collectors.toList())
+            );
+            assertEquals(List.of(), new ArrayList<>(result.valid().get()));
+        }
+    }
+
+    @Test
+    public void testListGroupsWithRequireCommittedOffsetsMixedBrokerVersions() throws Exception {
+        try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(mockCluster(2, 0))) {
+            env.kafkaClient().setNodeApiVersions(NodeApiVersions.create());
+            env.kafkaClient().prepareResponse(prepareMetadataResponse(env.cluster(), Errors.NONE));
+
+            // Broker 1 supports the filter and returns its groups.
+            env.kafkaClient().prepareResponseFrom(
+                expectListGroupsRequestWithFilters(Set.of(), Set.of(), true),
+                new ListGroupsResponse(new ListGroupsResponseData()
+                    .setErrorCode(Errors.NONE.code())
+                    .setGroups(List.of(
+                        new ListGroupsResponseData.ListedGroup()
+                            .setGroupId("group-1")
+                            .setProtocolType(ConsumerProtocol.PROTOCOL_TYPE)
+                            .setGroupState(GroupState.STABLE.toString())
+                            .setGroupType(GroupType.CONSUMER.toString())))),
+                env.cluster().nodeById(1));
+
+            // Broker 0 does not support the filter.
+            env.kafkaClient().prepareUnsupportedVersionResponse(request ->
+                request instanceof ListGroupsRequest && ((ListGroupsRequest) request).data().requireCommittedOffsets()
+            );
+
+            ListGroupsResult result = env.adminClient().listGroups(new ListGroupsOptions().requireCommittedOffsets(true));
+
+            TestUtils.assertFutureThrows(UnsupportedVersionException.class, result.all());
+            assertEquals(
+                List.of(UnsupportedVersionException.class),
+                result.errors().get().stream().map(Throwable::getClass).collect(Collectors.toList())
+            );
+            assertEquals(
+                List.of(new GroupListing("group-1", Optional.of(GroupType.CONSUMER), ConsumerProtocol.PROTOCOL_TYPE, Optional.of(GroupState.STABLE))),
+                new ArrayList<>(result.valid().get())
+            );
+        }
+    }
+
+    @Test
     public void testListConsumerGroups() throws Exception {
         try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(mockCluster(4, 0),
                 AdminClientConfig.RETRIES_CONFIG, "2")) {
@@ -2635,6 +2696,47 @@ public class KafkaAdminClientConsumerGroupTest extends KafkaAdminClientTestBase 
     }
 
     @Test
+    public void testDescribeClassicGroupsWithMalformedAssignment() throws Exception {
+        try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(mockCluster(1, 0))) {
+            env.kafkaClient().setNodeApiVersions(NodeApiVersions.create());
+            env.kafkaClient().prepareResponse(prepareFindCoordinatorResponse(Errors.NONE, env.cluster().controller()));
+
+            final List<TopicPartition> topicPartitions = List.of(new TopicPartition("my_topic", 0));
+            final ByteBuffer memberAssignment = ConsumerProtocol.serializeAssignment(new ConsumerPartitionAssignor.Assignment(topicPartitions));
+            final byte[] memberAssignmentBytes = new byte[memberAssignment.remaining()];
+            memberAssignment.get(memberAssignmentBytes);
+
+            // Version 0 followed by a bogus array length, as seen with custom assignment formats.
+            DescribeGroupsResponseData.DescribedGroupMember malformedMember = new DescribeGroupsResponseData.DescribedGroupMember()
+                .setMemberId("0")
+                .setClientId("clientId0")
+                .setClientHost("clientHost")
+                .setMemberAssignment(new byte[]{0, 0, 0x71, 0x75, 0x69, 0x63, 0x6b});
+            DescribeGroupsResponseData.DescribedGroupMember validMember = new DescribeGroupsResponseData.DescribedGroupMember()
+                .setMemberId("1")
+                .setClientId("clientId1")
+                .setClientHost("clientHost")
+                .setMemberAssignment(memberAssignmentBytes);
+
+            DescribeGroupsResponseData data = new DescribeGroupsResponseData();
+            data.groups().add(new DescribeGroupsResponseData.DescribedGroup()
+                .setGroupId(GROUP_ID)
+                .setProtocolType(ConsumerProtocol.PROTOCOL_TYPE)
+                .setGroupState(ClassicGroupState.STABLE.toString())
+                .setMembers(List.of(malformedMember, validMember)));
+            env.kafkaClient().prepareResponse(new DescribeGroupsResponse(data));
+
+            final DescribeClassicGroupsResult result = env.adminClient().describeClassicGroups(List.of(GROUP_ID));
+            final ClassicGroupDescription groupDescription = result.describedGroups().get(GROUP_ID).get();
+
+            List<MemberDescription> expectedMemberDescriptions = List.of(
+                convertToMemberDescriptions(malformedMember, new MemberAssignment(Set.of())),
+                convertToMemberDescriptions(validMember, new MemberAssignment(new HashSet<>(topicPartitions))));
+            assertEquals(expectedMemberDescriptions, new ArrayList<>(groupDescription.members()));
+        }
+    }
+
+    @Test
     public void testDescribeClassicGroupsWithAuthorizedOperationsOmitted() throws Exception {
         try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(mockCluster(1, 0))) {
             env.kafkaClient().setNodeApiVersions(NodeApiVersions.create());
@@ -3189,11 +3291,20 @@ public class KafkaAdminClientConsumerGroupTest extends KafkaAdminClientTestBase 
         Set<String> expectedStates,
         Set<String> expectedTypes
     ) {
+        return expectListGroupsRequestWithFilters(expectedStates, expectedTypes, false);
+    }
+
+    private MockClient.RequestMatcher expectListGroupsRequestWithFilters(
+        Set<String> expectedStates,
+        Set<String> expectedTypes,
+        boolean expectedRequireCommittedOffsets
+    ) {
         return body -> {
             if (body instanceof ListGroupsRequest) {
                 ListGroupsRequest request = (ListGroupsRequest) body;
                 return Objects.equals(new HashSet<>(request.data().statesFilter()), expectedStates)
-                    && Objects.equals(new HashSet<>(request.data().typesFilter()), expectedTypes);
+                    && Objects.equals(new HashSet<>(request.data().typesFilter()), expectedTypes)
+                    && request.data().requireCommittedOffsets() == expectedRequireCommittedOffsets;
             }
             return false;
         };

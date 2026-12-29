@@ -81,6 +81,8 @@ import org.apache.kafka.test.StreamsTestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -93,6 +95,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.FutureTask;
 import java.util.regex.Pattern;
 
 import static java.util.Arrays.asList;
@@ -173,6 +176,28 @@ public class StreamsBuilderTest {
 
         final StreamsBuilder builder = new StreamsBuilder();
         builder.build(properties);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {StreamsConfig.NO_OPTIMIZATION, StreamsConfig.OPTIMIZE})
+    public void shouldBuildDeepLinearTopology(final String optimization) throws Exception {
+        final int depth = 10_000;
+        KStream<String, String> stream = builder.stream(STREAM_TOPIC);
+        for (int i = 0; i < depth; i++) {
+            stream = stream.mapValues(v -> v);
+        }
+        final Properties buildProps = new Properties();
+        buildProps.put(StreamsConfig.TOPOLOGY_OPTIMIZATION_CONFIG, optimization);
+
+        // Build on a thread with a fixed 1 MB stack (the common JVM default), so the result does not depend on
+        // the stack size of the test runner's thread.
+        final FutureTask<TopologyDescription> buildTask = new FutureTask<>(() -> builder.build(buildProps).describe());
+        final Thread buildThread = new Thread(null, buildTask, "build-deep-topology", 1024 * 1024);
+        buildThread.start();
+        final TopologyDescription description = buildTask.get();
+
+        assertEquals(1, description.subtopologies().size());
+        assertEquals(depth + 1, description.subtopologies().iterator().next().nodes().size());
     }
 
     @Test

@@ -57,6 +57,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
     serverProperties = {
         @ClusterConfigProperty(key = OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG, value = "1"),
         @ClusterConfigProperty(key = SASL_ENABLED_MECHANISMS_CONFIG, value = "PLAIN,SCRAM-SHA-256"),
+        @ClusterConfigProperty(key = "listener.name.external.scram-sha-256.sasl.jaas.config",
+            value = "org.apache.kafka.common.security.scram.ScramLoginModule required;"),
         @ClusterConfigProperty(key = ALLOW_EVERYONE_IF_NO_ACL_IS_FOUND_CONFIG, value = "true"),
     }
 )
