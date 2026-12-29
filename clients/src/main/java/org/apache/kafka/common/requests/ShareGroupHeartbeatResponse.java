@@ -39,6 +39,8 @@ import java.util.stream.Collectors;
  * - {@link Errors#UNKNOWN_MEMBER_ID}
  * - {@link Errors#GROUP_MAX_SIZE_REACHED}
  * - {@link Errors#TOPIC_AUTHORIZATION_FAILED}
+ * - {@link Errors#GROUP_TYPE_INCOMPATIBLE}
+ * - {@link Errors#GROUP_STATE_TOO_LARGE}
  */
 public class ShareGroupHeartbeatResponse extends AbstractResponse {
     private final ShareGroupHeartbeatResponseData data;

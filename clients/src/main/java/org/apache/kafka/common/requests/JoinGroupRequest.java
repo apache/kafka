@@ -155,6 +155,22 @@ public class JoinGroupRequest extends AbstractRequest {
     }
 
     /**
+     * @return true if the given version returns {@code GROUP_TYPE_INCOMPATIBLE}; false if the
+     *         legacy mapping to {@code INCONSISTENT_GROUP_PROTOCOL} is used (KIP-1403).
+     */
+    public static boolean supportsGroupTypeIncompatibleError(int apiVersion) {
+        return apiVersion >= 10;
+    }
+
+    /**
+     * @return true if the given version returns {@code GROUP_STATE_TOO_LARGE}; false if the
+     *         legacy mapping to {@code UNKNOWN_SERVER_ERROR} is used (KIP-1403).
+     */
+    public static boolean supportsGroupStateTooLargeError(int apiVersion) {
+        return apiVersion >= 10;
+    }
+
+    /**
      * Get the client's join reason.
      *
      * @param request The JoinGroupRequest.

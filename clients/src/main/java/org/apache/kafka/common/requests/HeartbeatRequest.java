@@ -25,6 +25,14 @@ import org.apache.kafka.common.protocol.Readable;
 
 public class HeartbeatRequest extends AbstractRequest {
 
+    /**
+     * @return true if the given version returns {@code GROUP_STATE_TOO_LARGE}; false if the
+     *         legacy mapping to {@code UNKNOWN_SERVER_ERROR} is used (KIP-1403).
+     */
+    public static boolean supportsGroupStateTooLargeError(int apiVersion) {
+        return apiVersion >= 5;
+    }
+
     public static class Builder extends AbstractRequest.Builder<HeartbeatRequest> {
         private final HeartbeatRequestData data;
 

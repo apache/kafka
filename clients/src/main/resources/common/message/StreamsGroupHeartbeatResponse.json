@@ -19,7 +19,8 @@
   "name": "StreamsGroupHeartbeatResponse",
   // Version 1 adds TopologyDescriptionRequired (KIP-1331), and allows the broker to return the
   // MISSING_CLIENT_TAGS status (code 6), which version 0 clients do not understand (KAFKA-20744).
-  // Version 2 is the same as version 1 (KIP-1313).
+  // Version 2 is the same as version 1 (KIP-1313). It can also return GROUP_TYPE_INCOMPATIBLE
+  // and GROUP_STATE_TOO_LARGE (KIP-1403).
   "validVersions": "0-2",
   "flexibleVersions": "0+",
   "headerVersions": {
@@ -42,6 +43,8 @@
   // - STREAMS_INVALID_TOPOLOGY (version 0+)
   // - STREAMS_INVALID_TOPOLOGY_EPOCH (version 0+)
   // - STREAMS_TOPOLOGY_FENCED (version 0+)
+  // - GROUP_TYPE_INCOMPATIBLE (version 2+)
+  // - GROUP_STATE_TOO_LARGE (version 2+)
   "fields": [
     { "name": "ThrottleTimeMs", "type": "int32", "versions": "0+",
       "about": "The duration in milliseconds for which the request was throttled due to a quota violation, or zero if the request did not violate any quota." },

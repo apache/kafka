@@ -26,7 +26,8 @@
   //
   // Version 5 adds the Reason field (KIP-800).
   //
-  // Version 6 uses the v3 request header (KIP-1313).
+  // Version 6 uses the v3 request header (KIP-1313) and adds support for new error code
+  // GROUP_STATE_TOO_LARGE (KIP-1403).
   "latestVersionUnstable": true,
   "validVersions": "0-6",
   "flexibleVersions": "4+",
