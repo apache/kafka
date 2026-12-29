@@ -86,7 +86,9 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -1435,16 +1437,15 @@ public class RemoteIndexCacheTest {
         timeIdx.close();
         txnIdx.close();
 
-        // Corrupt the time index so OffsetIndex is already opened when TimeIndex#sanityCheck fails
-        createCorruptedIndexFile(IndexType.TIMESTAMP, cacheDir);
+        try (var offsetIndexes = mockConstruction(OffsetIndex.class);
+             var timeIndexes = mockConstruction(TimeIndex.class, (index, context) ->
+                     doThrow(new CorruptIndexException("corrupt")).when(index).sanityCheck())) {
+            assertThrows(CorruptIndexException.class,
+                    () -> new RemoteIndexCache(defaultRemoteIndexCacheSizeBytes, rsm, logDir.toString()));
 
-        assertThrows(CorruptIndexException.class,
-                () -> new RemoteIndexCache(defaultRemoteIndexCacheSizeBytes, rsm, logDir.toString()));
-
-        // Verify the previously opened offset index and corrupt time index were closed (not still mapped)
-        assertTrue(Files.deleteIfExists(offsetIdx.file().toPath()));
-        assertTrue(Files.deleteIfExists(timeIdx.file().toPath()));
-        assertTrue(Files.deleteIfExists(txnIdx.file().toPath()));
+            verify(offsetIndexes.constructed().get(0)).close();
+            verify(timeIndexes.constructed().get(0)).close();
+        }
     }
 
     @Test
@@ -1452,12 +1453,13 @@ public class RemoteIndexCacheTest {
         when(rsm.fetchIndex(any(RemoteLogSegmentMetadata.class), eq(IndexType.TIMESTAMP)))
                 .thenThrow(new RemoteStorageException("Simulated timestamp index fetch failure"));
 
-        assertThrows(KafkaException.class, () -> cache.getIndexEntry(rlsMetadata));
+        // The offset index is already on disk, so only the time index is fetched from remote storage
+        createOffsetIndexForSegmentMetadata(rlsMetadata, cache.cacheDir()).close();
+        try (var offsetIndexes = mockConstruction(OffsetIndex.class)) {
+            assertThrows(KafkaException.class, () -> cache.getIndexEntry(rlsMetadata));
 
-        Path offsetIndexPath = new File(cache.cacheDir(), remoteOffsetIndexFileName(rlsMetadata)).toPath();
-        assertTrue(Files.exists(offsetIndexPath));
-        // If offsetIndex was not closed on failure, deleting it fails on platforms with strict file locking (e.g. Windows)
-        assertTrue(Files.deleteIfExists(offsetIndexPath));
+            verify(offsetIndexes.constructed().get(0)).close();
+        }
     }
 
     static class FakeTicker implements com.github.benmanes.caffeine.cache.Ticker {
