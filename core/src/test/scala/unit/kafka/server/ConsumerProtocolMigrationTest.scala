@@ -887,7 +887,7 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
       )
     }
     TestUtils.waitUntilTrue(() =>
-      describeGroups(List(groupId)).head.groupState == ClassicGroupState.PREPARING_REBALANCE.toString,
+      describeGroups(groupIds = List(groupId)).head.groupState == ClassicGroupState.PREPARING_REBALANCE.toString,
       msg = "The group is not in PREPARING_REBALANCE state.")
 
     val joinResponse1 = sendJoinRequest(groupId = groupId, memberId = memberId1, metadata = metadata(List.empty))
@@ -917,7 +917,7 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
       response.errorMessage
     )
 
-    val group = describeGroups(List(groupId)).head
+    val group = describeGroups(groupIds = List(groupId)).head
     assertEquals(ClassicGroupState.STABLE.toString, group.groupState)
     assertEquals(Set(memberId1, memberId2), group.members.asScala.map(_.memberId).toSet)
   }
