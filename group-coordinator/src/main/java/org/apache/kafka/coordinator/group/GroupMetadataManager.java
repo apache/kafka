@@ -2440,7 +2440,6 @@ public class GroupMetadataManager {
                 updatedConfiguredTopology,
                 records,
                 Optional.of(returnedStatus),
-                Optional.of(updatedMember.memberId()),
                 currentAssignmentConfigs,
                 assignmentUpdate == AssignmentUpdate.REFINED
             );
@@ -4985,31 +4984,18 @@ public class GroupMetadataManager {
     }
 
     /**
-     * Reports that the assignment of the heartbeating member is delayed, unless the target assignment
-     * returned for this heartbeat already gives tasks to the member. Such a member keeps its tasks until
-     * the next target assignment is computed, so it must not be told that no assignment was provided.
-     * <p>
-     * An empty target assignment does not count. A member that joins while an offloaded assignor run is in
-     * flight gets an empty target assignment when that run completes, although no assignor run has taken
-     * the member into account yet.
+     * Adds the ASSIGNMENT_DELAYED status only when no target assignment has been computed for the group yet.
      *
      * @param returnedStatus    A mutable collection of status to be returned in the response.
-     * @param memberId          The id of the member that is heartbeating.
      * @param targetAssignment  The target assignment per member that is returned for this heartbeat.
-     * @param statusDetail      The reason why the next target assignment is not available yet.
+     * @param statusDetail      The reason why the first target assignment is not available yet.
      */
     private static void maybeAddAssignmentDelayedStatus(
         Optional<List<Status>> returnedStatus,
-        Optional<String> memberId,
         Map<String, TasksTuple> targetAssignment,
         String statusDetail
     ) {
-        boolean hasAssignedTasks = memberId
-            .map(targetAssignment::get)
-            .map(tasks -> !tasks.isEmpty())
-            .orElse(false);
-        if (hasAssignedTasks) {
-            // Skip attaching the status `ASSIGNMENT_DELAYED`
+        if (!targetAssignment.isEmpty()) {
             return;
         }
 
@@ -5038,8 +5024,6 @@ public class GroupMetadataManager {
      *        The list to accumulate any new records.
      * @param returnedStatus
      *        A mutable collection of status to be returned in the response.
-     * @param memberId
-     *        The id of the member that is heartbeating.
      * @param assignmentConfigs
      *        The assignment configs to compute the target assignment with.
      * @param refineOnly
@@ -5056,7 +5040,6 @@ public class GroupMetadataManager {
         ConfiguredTopology configuredTopology,
         List<CoordinatorRecord> records,
         Optional<List<Status>> returnedStatus,
-        Optional<String> memberId,
         AssignmentConfigs assignmentConfigs,
         boolean refineOnly
     ) {
@@ -5067,7 +5050,6 @@ public class GroupMetadataManager {
             Map<String, TasksTuple> emptyTargetAssignment = Map.of();
             maybeAddAssignmentDelayedStatus(
                 returnedStatus,
-                memberId,
                 emptyTargetAssignment,
                 "Assignment delayed due to the configured initial rebalance delay."
             );
@@ -5098,7 +5080,6 @@ public class GroupMetadataManager {
             // result could be installed after the newer run's result.
             maybeAddAssignmentDelayedStatus(
                 returnedStatus,
-                memberId,
                 updatedMembersAndTargetAssignment.targetAssignment(),
                 "Assignment calculation is in progress."
             );
@@ -5114,7 +5095,6 @@ public class GroupMetadataManager {
         if (!canComputeNextTargetAssignment) {
             maybeAddAssignmentDelayedStatus(
                 returnedStatus,
-                memberId,
                 updatedMembersAndTargetAssignment.targetAssignment(),
                 "Assignment delayed due to the configured assignment interval."
             );
@@ -5186,7 +5166,6 @@ public class GroupMetadataManager {
 
             maybeAddAssignmentDelayedStatus(
                 returnedStatus,
-                memberId,
                 updatedMembersAndTargetAssignment.targetAssignment(),
                 "Assignment calculation is in progress."
             );
@@ -5488,7 +5467,6 @@ public class GroupMetadataManager {
                 ),
                 group.configuredTopology().get(),
                 records,
-                Optional.empty(),
                 Optional.empty(),
                 group.lastAssignmentConfigs(),
                 false

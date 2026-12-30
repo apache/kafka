@@ -41001,9 +41001,7 @@ public class GroupMetadataManagerTest {
                 .setStandbyTasks(List.of())
                 .setWarmupTasks(List.of())
                 .setEndpointInformationEpoch(0)
-                .setStatus(List.of(new StreamsGroupHeartbeatResponseData.Status()
-                    .setStatusCode(Status.ASSIGNMENT_DELAYED.code())
-                    .setStatusDetail("Assignment delayed due to the configured assignment interval.")))
+                .setStatus(List.of())
                 .setTaskOffsetIntervalMs(60_000)
                 .setAcceptableRecoveryLag(10_000L),
             result2.response().data()
@@ -41481,9 +41479,7 @@ public class GroupMetadataManagerTest {
                 .setMemberId(memberId2)
                 .setMemberEpoch(2)
                 .setHeartbeatIntervalMs(5000)
-                .setStatus(List.of(new StreamsGroupHeartbeatResponseData.Status()
-                    .setStatusCode(Status.ASSIGNMENT_DELAYED.code())
-                    .setStatusDetail("Assignment calculation is in progress.")))
+                .setStatus(List.of())
                 .setTaskOffsetIntervalMs(60_000)
                 .setAcceptableRecoveryLag(10_000),
             result4.response().data()
@@ -41850,9 +41846,7 @@ public class GroupMetadataManagerTest {
                 .setMemberId(memberId2)
                 .setMemberEpoch(10)
                 .setHeartbeatIntervalMs(5000)
-                .setStatus(List.of(new StreamsGroupHeartbeatResponseData.Status()
-                    .setStatusCode(Status.ASSIGNMENT_DELAYED.code())
-                    .setStatusDetail("Assignment calculation is in progress.")))
+                .setStatus(List.of())
                 .setTaskOffsetIntervalMs(60_000)
                 .setAcceptableRecoveryLag(10_000),
             result.response().data()
