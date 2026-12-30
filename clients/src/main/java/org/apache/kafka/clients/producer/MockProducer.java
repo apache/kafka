@@ -28,6 +28,7 @@ import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.annotation.InterfaceAudience;
+import org.apache.kafka.common.errors.InvalidProducerEpochException;
 import org.apache.kafka.common.errors.ProducerFencedException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.header.internals.RecordHeaders;
@@ -73,6 +74,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
     private boolean transactionInFlight;
     private boolean transactionCommitted;
     private boolean transactionAborted;
+    private RuntimeException transactionSendException;
     private boolean producerFenced;
     private boolean sentOffsets;
     private long commitCount = 0L;
@@ -186,6 +188,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
         }
 
         this.transactionInFlight = true;
+        this.transactionSendException = null;
         this.transactionCommitted = false;
         this.transactionAborted = false;
         this.sentOffsets = false;
@@ -237,6 +240,14 @@ public class MockProducer<K, V> implements Producer<K, V> {
         }
 
         flush();
+
+        if (this.transactionSendException instanceof ProducerFencedException ||
+                this.transactionSendException instanceof InvalidProducerEpochException) {
+            throw this.transactionSendException;
+        } else if (this.transactionSendException != null) {
+            throw new KafkaException("Cannot execute transactional method because we are in an error state",
+                this.transactionSendException);
+        }
 
         this.sent.addAll(this.uncommittedSends);
         if (!this.uncommittedConsumerGroupOffsets.isEmpty())
@@ -639,13 +650,16 @@ public class MockProducer<K, V> implements Producer<K, V> {
     }
 
     /**
-     * Complete the earliest uncompleted call with the given error.
+     * Complete the earliest uncompleted call with the given error. If a transaction is in flight, it can no longer be
+     * committed: {@link #commitTransaction()} throws an exception until the transaction is aborted.
      *
      * @return true if there was an uncompleted call to complete
      */
     public synchronized boolean errorNext(RuntimeException e) {
         Completion completion = this.completions.pollFirst();
         if (completion != null) {
+            if (e != null && this.transactionInFlight && this.transactionSendException == null)
+                this.transactionSendException = e;
             completion.complete(e);
             return true;
         } else {
