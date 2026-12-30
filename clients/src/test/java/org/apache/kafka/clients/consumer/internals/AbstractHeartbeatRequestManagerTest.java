@@ -232,6 +232,26 @@ abstract class AbstractHeartbeatRequestManagerTest<R extends AbstractResponse> {
         }
     }
 
+    @Test
+    public void testDoesNotLogHeartbeatIntervalOnLeaveResponse() {
+        try (LogCaptureAppender logAppender =
+                 LogCaptureAppender.createAndRegister(heartbeatRequestManager.getClass())) {
+            logAppender.setClassLogger(heartbeatRequestManager.getClass(), Level.INFO);
+            when(membershipManager.memberEpoch(any())).thenReturn(-1);
+
+            // A leave response uses the protocol default of 0 for the heartbeat interval.
+            time.sleep(DEFAULT_HEARTBEAT_INTERVAL_MS);
+            NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
+            assertEquals(1, result.unsentRequests.size());
+            result.unsentRequests.get(0).handler().onComplete(
+                createHeartbeatResponse(result.unsentRequests.get(0), Errors.NONE, 0));
+
+            verify(membershipManager).onHeartbeatSuccess(any());
+            assertEquals(0, countHeartbeatIntervalLogs(logAppender),
+                "The heartbeat interval from a leave response must not be logged.");
+        }
+    }
+
     private static long countHeartbeatIntervalLogs(final LogCaptureAppender logAppender) {
         return logAppender.getMessages().stream()
             .filter(message -> message.contains("received heartbeat interval"))
