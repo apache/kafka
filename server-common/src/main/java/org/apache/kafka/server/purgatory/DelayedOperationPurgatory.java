@@ -28,8 +28,10 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -182,18 +184,46 @@ public class DelayedOperationPurgatory<T extends DelayedOperation> {
      * @return the number of completed operations during this process
      */
     public <K extends DelayedOperationKey> int checkAndComplete(K key) {
-        WatcherList wl = watcherList(key);
-        Watchers watchers;
-        wl.watchersLock.lock();
-        try {
-            watchers = wl.watchersByKey.get(key);
-        } finally {
-            wl.watchersLock.unlock();
-        }
+        Watchers watchers = watchers(key);
         int numCompleted = watchers == null ? 0 : watchers.tryCompleteWatched();
 
         if (numCompleted > 0) {
             LOG.debug("Request key {} unblocked {} {} operations", key, numCompleted, purgatoryName);
+        }
+        return numCompleted;
+    }
+
+    /**
+     * Check if some delayed operations can be completed with any of the given watch keys,
+     * and if yes complete them.
+     * <br/>
+     * An operation that is watched on several of the keys is checked only once. The cost of tryComplete() is typically
+     * proportional to the number of keys the operation is watched on, so this is cheaper than calling
+     * {@link #checkAndComplete(DelayedOperationKey)} for each key. The state that the operations depend on must
+     * already be updated for all the keys when this method is called.
+     *
+     * @return the number of completed operations during this process
+     */
+    public <K extends DelayedOperationKey> int checkAndCompleteAll(Collection<K> keys) {
+        List<Watchers> watchersOfKeys = new ArrayList<>(keys.size());
+        Set<T> operations = new LinkedHashSet<>();
+        for (K key : keys) {
+            Watchers watchers = watchers(key);
+            if (watchers != null) {
+                watchersOfKeys.add(watchers);
+                watchers.collectPending(operations);
+            }
+        }
+
+        int numCompleted = 0;
+        for (T operation : operations) {
+            if (operation.safeTryComplete())
+                numCompleted += 1;
+        }
+
+        if (numCompleted > 0) {
+            watchersOfKeys.forEach(Watchers::purgeCompleted);
+            LOG.debug("{} request keys unblocked {} {} operations", keys.size(), numCompleted, purgatoryName);
         }
         return numCompleted;
     }
@@ -230,6 +260,19 @@ public class DelayedOperationPurgatory<T extends DelayedOperation> {
                 return watchers.cancel();
             else
                 return List.of();
+        } finally {
+            wl.watchersLock.unlock();
+        }
+    }
+
+    /*
+     * Return the watchers of the key, or null if no operation is watched on it
+     */
+    private Watchers watchers(DelayedOperationKey key) {
+        WatcherList wl = watcherList(key);
+        wl.watchersLock.lock();
+        try {
+            return wl.watchersByKey.get(key);
         } finally {
             wl.watchersLock.unlock();
         }
@@ -349,6 +392,21 @@ public class DelayedOperationPurgatory<T extends DelayedOperation> {
                 removeKeyIfEmpty(key, this);
 
             return completed;
+        }
+
+        // traverse the list, add the elements that are not completed yet to the given set and remove the others
+        void collectPending(Set<T> pending) {
+            Iterator<T> iter = operations.iterator();
+            while (iter.hasNext()) {
+                T curr = iter.next();
+                if (curr.isCompleted())
+                    iter.remove();
+                else
+                    pending.add(curr);
+            }
+
+            if (operations.isEmpty())
+                removeKeyIfEmpty(key, this);
         }
 
         List<T> cancel() {
