@@ -20,7 +20,10 @@ import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.internals.ShareTransactionParticipant;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterFeature;
@@ -34,9 +37,13 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @ClusterTestDefaults(
@@ -74,6 +81,115 @@ public class ShareConsumerTransactionTest extends ShareConsumerTestBase {
     })
     public void testSourceLeaderLossAfterCommit() throws Exception {
         verifyCommitMappedOutputAndFilteredInput(true);
+    }
+
+    @ClusterTest(features = {
+        @ClusterFeature(feature = Feature.SHARE_VERSION, version = 3),
+        @ClusterFeature(feature = Feature.TRANSACTION_VERSION, version = 2)
+    })
+    public void testAbortedRecordsAreRedelivered() throws Exception {
+        TopicPartition input = new TopicPartition("transaction-input", 0);
+        TopicPartition output = new TopicPartition("transaction-output", 0);
+        for (TopicPartition partition : List.of(input, output)) {
+            cluster.createTopic(partition.topic(), 1, (short) 3, Map.of("min.insync.replicas", "2"));
+        }
+        String groupId = "transaction-share-group";
+        alterShareAutoOffsetReset(groupId, "earliest");
+        try (Producer<byte[], byte[]> inputProducer = createProducer();
+             StagingFailureProducer producer = new StagingFailureProducer(cluster.bootstrapServers());
+             ShareConsumer<byte[], byte[]> consumer = createShareConsumer(groupId, Map.of(
+                 ConsumerConfig.SHARE_ACKNOWLEDGEMENT_MODE_CONFIG, "transactional",
+                 ConsumerConfig.SHARE_ACQUIRE_MODE_CONFIG, RECORD_LIMIT));
+             var admin = createAdminClient();
+             Consumer<byte[], byte[]> outputConsumer = cluster.consumer(Map.of(ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_committed"))) {
+            for (byte value = 0; value < 3; value++) {
+                inputProducer.send(new ProducerRecord<>(input.topic(), new byte[] {value}));
+            }
+            inputProducer.flush();
+            producer.initTransactions();
+            consumer.setTransactionContextProvider(producer);
+            consumer.subscribe(List.of(input.topic()));
+            List<ConsumerRecord<byte[], byte[]>> records = waitedPoll(consumer, 1000L, 3).records(input);
+
+            // The producer aborts before the brokers know about the acknowledgement.
+            forwardInTransaction(producer, consumer, output.topic(), records.get(0));
+            producer.abortTransaction();
+
+            // The producer aborts when the acknowledgement is already staged in the share-group state.
+            producer.failAfterStaging = true;
+            forwardInTransaction(producer, consumer, output.topic(), records.get(1));
+            assertThrows(KafkaException.class, producer::commitTransaction);
+            producer.abortTransaction();
+            producer.failAfterStaging = false;
+
+            forwardInTransaction(producer, consumer, output.topic(), records.get(2));
+            producer.commitTransaction();
+
+            Map<Long, Optional<Short>> redelivered = new TreeMap<>();
+            TestUtils.waitForCondition(() -> {
+                for (ConsumerRecord<byte[], byte[]> record : consumer.poll(Duration.ofMillis(500))) {
+                    redelivered.put(record.offset(), record.deliveryCount());
+                    forwardInTransaction(producer, consumer, output.topic(), record);
+                    producer.commitTransaction();
+                }
+                return redelivered.size() == 2;
+            }, "The records of the aborted transactions were not delivered again");
+            assertEquals(Map.of(0L, Optional.of((short) 2), 1L, Optional.of((short) 2)), redelivered);
+
+            verifySharePartitionLag(admin, groupId, input, 0);
+            assertTrue(consumer.poll(Duration.ofSeconds(2)).isEmpty());
+
+            outputConsumer.assign(List.of(output));
+            List<Byte> outputValues = new ArrayList<>();
+            TestUtils.waitForCondition(() -> {
+                outputConsumer.poll(Duration.ofMillis(250)).forEach(record -> outputValues.add(record.value()[0]));
+                return outputValues.size() >= 3;
+            }, "The committed output was not visible");
+            outputConsumer.poll(Duration.ofSeconds(1)).forEach(record -> outputValues.add(record.value()[0]));
+            assertEquals(List.of((byte) 0, (byte) 1, (byte) 2), outputValues.stream().sorted().toList());
+        }
+    }
+
+    private static void forwardInTransaction(
+        Producer<byte[], byte[]> producer,
+        ShareConsumer<byte[], byte[]> consumer,
+        String outputTopic,
+        ConsumerRecord<byte[], byte[]> record
+    ) {
+        producer.beginTransaction();
+        producer.send(new ProducerRecord<>(outputTopic, record.value()));
+        consumer.acknowledge(record, AcknowledgeType.ACCEPT);
+    }
+
+    /**
+     * Can fail a commit after the brokers staged the acknowledgements, so that only the abort marker can release them.
+     */
+    private static class StagingFailureProducer extends KafkaProducer<byte[], byte[]> {
+        private volatile boolean failAfterStaging;
+
+        private StagingFailureProducer(String bootstrapServers) {
+            super(Map.of(
+                ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers,
+                ProducerConfig.TRANSACTIONAL_ID_CONFIG, "transaction-share-task"
+            ), new ByteArraySerializer(), new ByteArraySerializer());
+        }
+
+        @Override
+        public ShareTransactionParticipant.Registration registerShareTransactionParticipant(ShareTransactionParticipant participant) {
+            return super.registerShareTransactionParticipant(new ShareTransactionParticipant() {
+                @Override
+                public CompletableFuture<Void> stage(TransactionContext transaction) {
+                    return participant.stage(transaction).thenRun(() -> {
+                        if (failAfterStaging) throw new KafkaException("Failed after staging");
+                    });
+                }
+
+                @Override
+                public void complete(TransactionContext transaction, Outcome outcome, RuntimeException exception) {
+                    participant.complete(transaction, outcome, exception);
+                }
+            });
+        }
     }
 
     private void verifyCommitMappedOutputAndFilteredInput(boolean shutDownSourceLeader) throws Exception {
