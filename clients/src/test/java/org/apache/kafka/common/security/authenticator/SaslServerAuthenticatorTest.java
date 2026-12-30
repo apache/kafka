@@ -193,6 +193,38 @@ public class SaslServerAuthenticatorTest {
     }
 
     @Test
+    public void testUnexpectedRequestTypeDuringSaslAuthenticate() throws IOException {
+        String mechanism = OAuthBearerLoginModule.OAUTHBEARER_MECHANISM;
+        try (
+            MockedStatic<?> ignored = Mockito.mockStatic(Sasl.class, (Answer<SaslServer>) invocation -> mock(SaslServer.class));
+            TransportLayer transportLayer = mockTransportLayer()
+        ) {
+            Map<String, ?> configs = Collections.singletonMap(BrokerSecurityConfigs.SASL_ENABLED_MECHANISMS_CONFIG,
+                    Collections.singletonList(mechanism));
+            SaslServerAuthenticator authenticator = setupAuthenticator(configs, transportLayer, mechanism,
+                    new DefaultChannelMetadataRegistry(), new MockTime(), null, false);
+
+            mockRequest(saslHandshakeRequest(mechanism), transportLayer);
+            authenticator.authenticate();
+
+            ByteBuffer headerBuffer = RequestTestUtils.serializeRequestHeader(
+                    new RequestHeader(ApiKeys.METADATA, ApiKeys.METADATA.latestVersion(), clientId, 1));
+            when(transportLayer.read(any(ByteBuffer.class))).then(invocation -> {
+                invocation.<ByteBuffer>getArgument(0).putInt(headerBuffer.remaining());
+                return 4;
+            }).then(invocation -> {
+                invocation.<ByteBuffer>getArgument(0).put(headerBuffer.duplicate());
+                return headerBuffer.remaining();
+            });
+            Throwable e = assertThrows(IllegalSaslStateException.class, authenticator::authenticate);
+            assertTrue(e.getMessage().contains("Unexpected Kafka request of type METADATA"));
+
+            authenticator.handleAuthenticationFailure();
+            verify(transportLayer, times(1)).write(any(ByteBuffer[].class));
+        }
+    }
+
+    @Test
     public void testOldestApiVersionsRequest() throws IOException {
         testApiVersionsRequest(ApiKeys.API_VERSIONS.oldestVersion(),
                 ClientInformation.UNKNOWN_NAME_OR_VERSION, ClientInformation.UNKNOWN_NAME_OR_VERSION);
