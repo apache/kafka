@@ -20,21 +20,25 @@ Create a virtualenv for python, activate it and install dependencies:
 ```
 python3 -m venv .venv
 source .venv/bin/activate
+pip install --upgrade pip
 pip install .
 ```
 
-To also install development tools (such as `ruff` for linting):
+To also install development tools (such as `ruff` for linting; requires `pip >= 25.1` for `--group` support):
 
 ```
 pip install --group dev .
 ruff check
 ```
 
-Or using [`uv`](https://docs.astral.sh/uv/):
+Or using [`uv`](https://docs.astral.sh/uv/) to create the virtualenv and install dependencies:
 
 ```
-uv run ruff check
+uv sync
+source .venv/bin/activate
 ```
+
+You can also run commands directly without activating the virtualenv (e.g. `uv run ruff check` or `uv run python release.py`).
 
 # Usage
 

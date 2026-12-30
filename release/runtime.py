@@ -20,11 +20,9 @@ Auxiliary functions to manage the release script runtime
 and launch external utilities.
 """
 
-import contextlib
 import os
 import subprocess
 import sys
-import tempfile
 
 import templates
 
@@ -112,36 +110,26 @@ def cmd(action, cmd_arg, *args, **kwargs):
     when returning the output is not necessary, as the user will be given
     the option of retrying in case of a failure.
     """
-    stdin_log = ""
-    with contextlib.ExitStack() as stack:
-        if "stdin" in kwargs and isinstance(kwargs["stdin"], str):
-            stdin_str = kwargs["stdin"]
-            stdin_log = "\n" + _prefix("< ", stdin_str)
-            stdin = stack.enter_context(tempfile.TemporaryFile())
-            stdin.write(stdin_str.encode("utf-8"))
-            stdin.seek(0)
-            kwargs["stdin"] = stdin
+    print(f"{action}\n$ {cmd_arg}")
 
-        print(f"{action}\n$ {cmd_arg}{stdin_log}")
+    if isinstance(cmd_arg, str) and not kwargs.get("shell", False):
+        cmd_arg = cmd_arg.split()
 
-        if isinstance(cmd_arg, str) and not kwargs.get("shell", False):
-            cmd_arg = cmd_arg.split()
+    allow_failure = kwargs.pop("allow_failure", False)
 
-        allow_failure = kwargs.pop("allow_failure", False)
+    retry = True
+    while retry:
+        try:
+            output = execute(cmd_arg, *args, **kwargs)
+            print(_prefix("> ", output.strip()))
+            return True
+        except subprocess.CalledProcessError as e:
+            print(e.output.decode("utf-8"))
 
-        retry = True
-        while retry:
-            try:
-                output = execute(cmd_arg, *args, stderr=subprocess.STDOUT, **kwargs)
-                print(_prefix("> ", output.strip()))
-                return True
-            except subprocess.CalledProcessError as e:
-                print(e.output.decode("utf-8"))
+            if allow_failure:
+                return False
 
-                if allow_failure:
-                    return False
-
-                retry = confirm("Retry?")
+            retry = confirm("Retry?")
 
     print(templates.cmd_failed())
     fail("")
