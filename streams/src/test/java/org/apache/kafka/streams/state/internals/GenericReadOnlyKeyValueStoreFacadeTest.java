@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.streams.state.internals;
 
+import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.streams.KeyValue;
@@ -26,6 +27,8 @@ import org.apache.kafka.streams.state.ValueTimestampHeaders;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -33,9 +36,11 @@ import org.mockito.quality.Strictness;
 
 import java.util.function.Function;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -62,7 +67,7 @@ public class GenericReadOnlyKeyValueStoreFacadeTest {
         when(mockedTimestampedStore.get("unknownKey"))
             .thenReturn(null);
 
-        assertThat(facade.get("key"), is("value"));
+        assertEquals("value", facade.get("key"));
         assertNull(facade.get("unknownKey"));
     }
 
@@ -77,7 +82,7 @@ public class GenericReadOnlyKeyValueStoreFacadeTest {
         when(mockedHeadersStore.get("unknownKey"))
             .thenReturn(null);
 
-        assertThat(facade.get("key"), is("value"));
+        assertEquals("value", facade.get("key"));
         assertNull(facade.get("unknownKey"));
     }
 
@@ -94,8 +99,8 @@ public class GenericReadOnlyKeyValueStoreFacadeTest {
             .thenReturn(null);
 
         final ValueAndTimestamp<String> result = facade.get("key");
-        assertThat(result.value(), is("value"));
-        assertThat(result.timestamp(), is(42L));
+        assertEquals("value", result.value());
+        assertEquals(42L, result.timestamp());
         assertNull(facade.get("unknownKey"));
     }
 
@@ -111,8 +116,8 @@ public class GenericReadOnlyKeyValueStoreFacadeTest {
         when(mockedTimestampedStore.range("key1", "key2")).thenReturn(mockedTimestampedIterator);
 
         final KeyValueIterator<String, String> iterator = facade.range("key1", "key2");
-        assertThat(iterator.next(), is(KeyValue.pair("key1", "value1")));
-        assertThat(iterator.next(), is(KeyValue.pair("key2", "value2")));
+        assertEquals(KeyValue.pair("key1", "value1"), iterator.next());
+        assertEquals(KeyValue.pair("key2", "value2"), iterator.next());
     }
 
     @Test
@@ -127,8 +132,8 @@ public class GenericReadOnlyKeyValueStoreFacadeTest {
         when(mockedTimestampedStore.reverseRange("key1", "key2")).thenReturn(mockedTimestampedIterator);
 
         final KeyValueIterator<String, String> iterator = facade.reverseRange("key1", "key2");
-        assertThat(iterator.next(), is(KeyValue.pair("key2", "value2")));
-        assertThat(iterator.next(), is(KeyValue.pair("key1", "value1")));
+        assertEquals(KeyValue.pair("key2", "value2"), iterator.next());
+        assertEquals(KeyValue.pair("key1", "value1"), iterator.next());
     }
 
     @Test
@@ -144,8 +149,8 @@ public class GenericReadOnlyKeyValueStoreFacadeTest {
         when(mockedTimestampedStore.prefixScan("key", stringSerializer)).thenReturn(mockedTimestampedIterator);
 
         final KeyValueIterator<String, String> iterator = facade.prefixScan("key", stringSerializer);
-        assertThat(iterator.next(), is(KeyValue.pair("key1", "value1")));
-        assertThat(iterator.next(), is(KeyValue.pair("key2", "value2")));
+        assertEquals(KeyValue.pair("key1", "value1"), iterator.next());
+        assertEquals(KeyValue.pair("key2", "value2"), iterator.next());
     }
 
     @Test
@@ -160,8 +165,8 @@ public class GenericReadOnlyKeyValueStoreFacadeTest {
         when(mockedTimestampedStore.all()).thenReturn(mockedTimestampedIterator);
 
         final KeyValueIterator<String, String> iterator = facade.all();
-        assertThat(iterator.next(), is(KeyValue.pair("key1", "value1")));
-        assertThat(iterator.next(), is(KeyValue.pair("key2", "value2")));
+        assertEquals(KeyValue.pair("key1", "value1"), iterator.next());
+        assertEquals(KeyValue.pair("key2", "value2"), iterator.next());
     }
 
     @Test
@@ -176,8 +181,8 @@ public class GenericReadOnlyKeyValueStoreFacadeTest {
         when(mockedTimestampedStore.reverseAll()).thenReturn(mockedTimestampedIterator);
 
         final KeyValueIterator<String, String> iterator = facade.reverseAll();
-        assertThat(iterator.next(), is(KeyValue.pair("key2", "value2")));
-        assertThat(iterator.next(), is(KeyValue.pair("key1", "value1")));
+        assertEquals(KeyValue.pair("key2", "value2"), iterator.next());
+        assertEquals(KeyValue.pair("key1", "value1"), iterator.next());
     }
 
     @Test
@@ -188,7 +193,7 @@ public class GenericReadOnlyKeyValueStoreFacadeTest {
 
         when(mockedTimestampedStore.approximateNumEntries()).thenReturn(42L);
 
-        assertThat(facade.approximateNumEntries(), is(42L));
+        assertEquals(42L, facade.approximateNumEntries());
     }
 
     @Test
@@ -203,7 +208,31 @@ public class GenericReadOnlyKeyValueStoreFacadeTest {
         when(mockedTimestampedStore.all()).thenReturn(mockedTimestampedIterator);
 
         final KeyValueIterator<String, String> iterator = facade.all();
-        assertThat(iterator.next(), is(KeyValue.pair("key1", null)));
-        assertThat(iterator.next(), is(KeyValue.pair("key2", "value2")));
+        assertEquals(KeyValue.pair("key1", null), iterator.next());
+        assertEquals(KeyValue.pair("key2", "value2"), iterator.next());
+    }
+
+    @ParameterizedTest
+    @EnumSource(IsolationLevel.class)
+    public void shouldPropagateReadOnlyAndPreserveConverter(final IsolationLevel isolationLevel) {
+        final ReadOnlyKeyValueStore<String, ValueAndTimestamp<String>> innerView = mock(ReadOnlyKeyValueStore.class);
+        when(mockedTimestampedStore.readOnly(isolationLevel)).thenReturn(innerView);
+        when(innerView.get("key")).thenReturn(ValueAndTimestamp.make("value", 42L));
+        when(innerView.all()).thenReturn(mockedTimestampedIterator);
+        when(mockedTimestampedIterator.next()).thenReturn(KeyValue.pair("key", ValueAndTimestamp.make("value", 42L)));
+
+        final GenericReadOnlyKeyValueStoreFacade<String, ValueAndTimestamp<String>, Integer> facade =
+            new GenericReadOnlyKeyValueStoreFacade<>(mockedTimestampedStore,
+                value -> value == null ? null : value.value().length());
+        final ReadOnlyKeyValueStore<String, Integer> view = facade.readOnly(isolationLevel);
+
+        assertEquals(5, view.get("key"));
+        assertNull(view.get("unknownKey"));
+        try (final KeyValueIterator<String, Integer> iterator = view.all()) {
+            assertEquals(KeyValue.pair("key", 5), iterator.next());
+        }
+        verify(mockedTimestampedIterator).close();
+        verify(mockedTimestampedStore).readOnly(isolationLevel);
+        verifyNoMoreInteractions(mockedTimestampedStore);
     }
 }

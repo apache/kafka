@@ -52,6 +52,7 @@ import org.apache.kafka.common.protocol.ApiMessage;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
 import org.apache.kafka.common.protocol.DataOutputStreamWritable;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.protocol.MessageUtil;
 import org.apache.kafka.common.protocol.ObjectSerializationCache;
 import org.apache.kafka.common.record.internal.ControlRecordType;
 import org.apache.kafka.common.record.internal.ControlRecordUtils;
@@ -80,6 +81,7 @@ import org.mockito.Mockito;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -150,7 +152,7 @@ public final class RaftClientTestContext {
     private final List<RaftResponse.Outbound> sentResponses = new ArrayList<>();
     private final List<Throwable> uncaughtExceptions = new ArrayList<>();
 
-    private static final int NUMBER_FETCH_TIMEOUTS_IN_UPDATE_VOTER_SET_PERIOD = 1;
+    private static final int NUMBER_FETCH_TIMEOUTS_IN_UPDATE_VOTER_SET_PERIOD = 2;
 
     public static final class Builder {
         static final int DEFAULT_ELECTION_TIMEOUT_MS = 10000;
@@ -473,7 +475,7 @@ public final class RaftClientTestContext {
                 clusterId,
                 computedBootstrapServers,
                 localListeners,
-                Feature.KRAFT_VERSION.supportedVersionRange(),
+                Feature.KRAFT_VERSION.supportedVersionRange(true),
                 logContext,
                 random,
                 quorumConfig
@@ -988,12 +990,17 @@ public final class RaftClientTestContext {
         ApiMessage versionedRequest = roundTripApiMessage(request, version);
         RaftRequest.Inbound inboundRequest = new RaftRequest.Inbound(
             channel.listenerName(),
+            InetAddress.getLoopbackAddress(),
             channel.newCorrelationId(),
             version,
             versionedRequest,
             time.milliseconds()
         );
-        client.handle(inboundRequest).whenComplete((response, exception) -> {
+        client.handle(inboundRequest).thenApply(response -> {
+            // The server serializes every response, so check that this one can be serialized
+            MessageUtil.toByteBufferAccessor(response.data(), version);
+            return response;
+        }).whenComplete((response, exception) -> {
             if (exception != null) {
                 uncaughtExceptions.add(exception);
             } else {
@@ -1792,7 +1799,7 @@ public final class RaftClientTestContext {
         String[] expected,
         Records actual
     ) {
-        List<Record> recordList = Utils.toList(actual.records());
+        List<Record> recordList = TestUtils.records(actual);
         assertEquals(expected.length, recordList.size());
         for (int i = 0; i < expected.length; i++) {
             Record record = recordList.get(i);

@@ -32,10 +32,12 @@ import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.internals.StateUpdater.ExceptionAndTask;
 import org.apache.kafka.streams.processor.internals.Task.State;
 import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.test.TestUtils;
 
-import org.hamcrest.Matcher;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.mockito.InOrder;
 
 import java.time.Duration;
@@ -47,11 +49,17 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import static org.apache.kafka.common.utils.Utils.mkEntry;
@@ -61,19 +69,17 @@ import static org.apache.kafka.streams.StreamsConfig.producerPrefix;
 import static org.apache.kafka.test.StreamsTestUtils.TaskBuilder.standbyTask;
 import static org.apache.kafka.test.StreamsTestUtils.TaskBuilder.statefulTask;
 import static org.apache.kafka.test.StreamsTestUtils.TaskBuilder.statelessTask;
-import static org.apache.kafka.test.StreamsTestUtils.TopologyMetadataBuilder.unnamedTopology;
 import static org.apache.kafka.test.TestUtils.waitForCondition;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.greaterThanOrEqualTo;
-import static org.hamcrest.Matchers.is;
-import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -112,9 +118,26 @@ class DefaultStateUpdaterTest {
     private final StreamsMetricsImpl metrics = new StreamsMetricsImpl(new Metrics(time), "", time);
     private final StreamsConfig config = new StreamsConfig(configProps(COMMIT_INTERVAL));
     private final ChangelogReader changelogReader = mock(ChangelogReader.class);
-    private final TopologyMetadata topologyMetadata = unnamedTopology().build();
+    private final TopologyMetadata topologyMetadata = mock(TopologyMetadata.class);
     private final DefaultStateUpdater stateUpdater =
         new DefaultStateUpdater("test-state-updater", metrics, config, null, changelogReader, topologyMetadata, time);
+    private final AtomicBoolean restoringActive = new AtomicBoolean(true);
+
+    @BeforeEach
+    public void setUp() {
+        restoringActive.set(true);
+        when(changelogReader.isRestoringActive()).thenAnswer(invocation -> restoringActive.get());
+        doAnswer(invocation -> {
+            restoringActive.set(true);
+            return null;
+        }).when(changelogReader).enforceRestoreActive();
+        doAnswer(invocation -> {
+            if (!restoringActive.compareAndSet(true, false)) {
+                throw new IllegalStateException("Changelog reader is already updating standbys");
+            }
+            return null;
+        }).when(changelogReader).transitToUpdateStandby();
+    }
 
     @AfterEach
     public void tearDown() {
@@ -139,10 +162,10 @@ class DefaultStateUpdaterTest {
         final StandbyTask standbyTask = standbyTask(TASK_0_2, Set.of(TOPIC_PARTITION_C_0)).inState(State.RUNNING).build();
         when(changelogReader.completedChangelogs()).thenReturn(Set.of(TOPIC_PARTITION_B_0));
         final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(TASK_1_1));
-        doThrow(taskCorruptedException).when(changelogReader).restore(mkMap(
+        doThrow(taskCorruptedException).when(changelogReader).restore(eq(mkMap(
             mkEntry(TASK_1_1, failedStatefulTask),
             mkEntry(TASK_0_2, standbyTask)
-        ));
+        )), anyLong());
         stateUpdater.add(statelessTask);
         stateUpdater.add(restoredStatefulTask);
         stateUpdater.add(failedStatefulTask);
@@ -155,8 +178,8 @@ class DefaultStateUpdaterTest {
 
         stateUpdater.shutdown(Duration.ofMinutes(1));
 
-        verifyRestoredActiveTasks(statelessTask, restoredStatefulTask);
-        verifyExceptionsAndFailedTasks(new ExceptionAndTask(taskCorruptedException, failedStatefulTask));
+        verifyRestoredActiveTasks();
+        verifyFailedTasks(StreamsException.class, statelessTask, restoredStatefulTask, failedStatefulTask, standbyTask);
         verifyUpdatingTasks();
         verifyPausedTasks();
         verify(changelogReader).clear();
@@ -166,7 +189,7 @@ class DefaultStateUpdaterTest {
     public void shouldShutdownStateUpdaterWithPausedTasks() throws Exception {
         final StreamTask statefulTask = statefulTask(TASK_1_0, Set.of(TOPIC_PARTITION_B_0)).inState(State.RESTORING).build();
         final StandbyTask standbyTask = standbyTask(TASK_0_2, Set.of(TOPIC_PARTITION_C_0)).inState(State.RUNNING).build();
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
         stateUpdater.add(statefulTask);
         stateUpdater.add(standbyTask);
         stateUpdater.start();
@@ -178,23 +201,24 @@ class DefaultStateUpdaterTest {
         stateUpdater.shutdown(Duration.ofMinutes(1));
 
         verifyRestoredActiveTasks();
-        verifyExceptionsAndFailedTasks();
+        verifyFailedTasks(StreamsException.class, statefulTask, standbyTask);
         verifyUpdatingTasks();
         verifyPausedTasks();
         verify(changelogReader).clear();
     }
 
     @Test
-    public void shouldShutdownStateUpdaterAndRestart() {
+    public void shouldThrowIfStartedAfterShutdown() {
         stateUpdater.start();
 
         stateUpdater.shutdown(Duration.ofMinutes(1));
 
-        stateUpdater.start();
+        final IllegalStateException exception = assertThrows(IllegalStateException.class, stateUpdater::start);
 
-        stateUpdater.shutdown(Duration.ofMinutes(1));
-
-        verify(changelogReader, times(2)).clear();
+        assertEquals("State updater cannot be started again after it was shut down."
+            + " This indicates a bug. Please report at https://issues.apache.org/jira/projects/KAFKA/issues or to the"
+            + " dev-mailing list (https://kafka.apache.org/contact).", exception.getMessage());
+        verify(changelogReader).clear();
     }
 
     @Test
@@ -218,7 +242,7 @@ class DefaultStateUpdaterTest {
     public void shouldThrowIfRestartedWithNonEmptyFailedTasks() throws Exception {
         final StreamTask failedTask = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
         final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(TASK_0_0));
-        doThrow(taskCorruptedException).when(changelogReader).restore(mkMap(mkEntry(TASK_0_0, failedTask)));
+        doThrow(taskCorruptedException).when(changelogReader).restore(eq(mkMap(mkEntry(TASK_0_0, failedTask))), anyLong());
         stateUpdater.start();
         stateUpdater.add(failedTask);
         verifyExceptionsAndFailedTasks(new ExceptionAndTask(taskCorruptedException, failedTask));
@@ -353,7 +377,7 @@ class DefaultStateUpdaterTest {
         verify(changelogReader).register(task.changelogPartitions(), task.stateManager());
         verify(changelogReader).unregister(task.changelogPartitions());
         verify(changelogReader).enforceRestoreActive();
-        verify(changelogReader, atLeast(3)).restore(anyMap());
+        verify(changelogReader, atLeast(3)).restore(anyMap(), anyLong());
         verify(changelogReader, never()).transitToUpdateStandby();
     }
 
@@ -390,7 +414,7 @@ class DefaultStateUpdaterTest {
         verify(changelogReader).unregister(task2.changelogPartitions());
         verify(changelogReader).unregister(task3.changelogPartitions());
         verify(changelogReader, times(3)).enforceRestoreActive();
-        verify(changelogReader, atLeast(4)).restore(anyMap());
+        verify(changelogReader, atLeast(4)).restore(anyMap(), anyLong());
         verify(changelogReader, never()).transitToUpdateStandby();
     }
 
@@ -467,7 +491,7 @@ class DefaultStateUpdaterTest {
         when(changelogReader.allChangelogsCompleted())
             .thenReturn(false);
         final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(task.id()));
-        doThrow(taskCorruptedException).when(changelogReader).restore(mkMap(mkEntry(TASK_0_0, task)));
+        doThrow(taskCorruptedException).when(changelogReader).restore(eq(mkMap(mkEntry(TASK_0_0, task))), anyLong());
         stateUpdater.start();
         stateUpdater.add(task);
         verifyRestoredActiveTasks();
@@ -489,7 +513,7 @@ class DefaultStateUpdaterTest {
         stateUpdater.start();
         stateUpdater.add(task);
         verifyUpdatingTasks(task);
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
         verifyRestoredActiveTasks();
         verifyUpdatingTasks();
         verifyExceptionsAndFailedTasks();
@@ -587,7 +611,7 @@ class DefaultStateUpdaterTest {
             verify(changelogReader).register(task.changelogPartitions(), task.stateManager());
         }
         verify(changelogReader).transitToUpdateStandby();
-        verify(changelogReader, timeout(VERIFICATION_TIMEOUT).atLeast(1)).restore(anyMap());
+        verify(changelogReader, timeout(VERIFICATION_TIMEOUT).atLeast(1)).restore(anyMap(), anyLong());
         verify(changelogReader, never()).enforceRestoreActive();
     }
 
@@ -618,15 +642,15 @@ class DefaultStateUpdaterTest {
         verify(changelogReader).register(task2.changelogPartitions(), task2.stateManager());
         verify(changelogReader).register(task3.changelogPartitions(), task3.stateManager());
         verify(changelogReader).register(task4.changelogPartitions(), task4.stateManager());
-        verify(changelogReader, atLeast(3)).restore(anyMap());
+        verify(changelogReader, atLeast(3)).restore(anyMap(), anyLong());
         final InOrder orderVerifier = inOrder(changelogReader, task1, task2);
         orderVerifier.verify(changelogReader, times(2)).enforceRestoreActive();
         orderVerifier.verify(changelogReader).transitToUpdateStandby();
     }
 
     @Test
-    public void shouldPublishEmptyTaskEndOffsetSumSnapshotBeforeStart() {
-        assertThat(stateUpdater.taskEndOffsetSumSnapshot(), is(Collections.emptyMap()));
+    public void shouldPublishEmptyTaskOffsetSumsSnapshotBeforeStart() {
+        assertEquals(StreamsRebalanceData.TaskOffsetSums.EMPTY, stateUpdater.taskOffsetSumsSnapshot());
     }
 
     @Test
@@ -635,7 +659,7 @@ class DefaultStateUpdaterTest {
         when(task.changelogOffsets()).thenReturn(Map.of(TOPIC_PARTITION_A_0, 42L));
         when(changelogReader.logicalChangelogEndOffsets()).thenReturn(Map.of(TOPIC_PARTITION_A_0, 100L));
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
-        when(changelogReader.restore(anyMap())).thenReturn(1L);
+        when(changelogReader.restore(anyMap(), anyLong())).thenReturn(1L);
         stateUpdater.add(task);
         stateUpdater.start();
 
@@ -650,7 +674,7 @@ class DefaultStateUpdaterTest {
         when(task.changelogOffsets()).thenReturn(Map.of(TOPIC_PARTITION_A_0, 7L, TOPIC_PARTITION_A_1, 8L));
         when(changelogReader.logicalChangelogEndOffsets()).thenReturn(Map.of(TOPIC_PARTITION_A_0, 100L));
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
-        when(changelogReader.restore(anyMap())).thenReturn(1L);
+        when(changelogReader.restore(anyMap(), anyLong())).thenReturn(1L);
         stateUpdater.add(task);
         stateUpdater.start();
 
@@ -666,7 +690,7 @@ class DefaultStateUpdaterTest {
             TOPIC_PARTITION_A_1, 100L
         ));
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
-        when(changelogReader.restore(anyMap())).thenReturn(1L);
+        when(changelogReader.restore(anyMap(), anyLong())).thenReturn(1L);
         stateUpdater.add(task);
         stateUpdater.start();
 
@@ -684,14 +708,14 @@ class DefaultStateUpdaterTest {
             TOPIC_PARTITION_B_0, 200L
         ));
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
-        when(changelogReader.restore(anyMap())).thenReturn(1L);
+        when(changelogReader.restore(anyMap(), anyLong())).thenReturn(1L);
         stateUpdater.add(t1);
         stateUpdater.add(t2);
         stateUpdater.start();
 
         waitForCondition(
             () -> {
-                final Map<StreamsRebalanceData.TaskId, Long> s = stateUpdater.taskEndOffsetSumSnapshot();
+                final Map<StreamsRebalanceData.TaskId, Long> s = stateUpdater.taskOffsetSumsSnapshot().taskEndOffsetSum();
                 return s.size() == 2
                     && Long.valueOf(100L).equals(s.get(new StreamsRebalanceData.TaskId("0", 0)))
                     && Long.valueOf(200L).equals(s.get(new StreamsRebalanceData.TaskId("1", 0)));
@@ -701,15 +725,67 @@ class DefaultStateUpdaterTest {
         );
     }
 
+    @Test
+    public void shouldPublishTheOffsetSumOfARestoringTaskWithItsEndOffsetSumAndDropBothOnceRestored() throws Exception {
+        final StreamTask task = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
+        when(task.changelogOffsets()).thenReturn(Map.of(TOPIC_PARTITION_A_0, 42L));
+        when(changelogReader.logicalChangelogEndOffsets()).thenReturn(Map.of(TOPIC_PARTITION_A_0, 100L));
+        final AtomicBoolean restored = new AtomicBoolean(false);
+        final AtomicBoolean allChangelogsCompleted = new AtomicBoolean(false);
+        when(changelogReader.completedChangelogs()).thenAnswer(invocation -> {
+            allChangelogsCompleted.set(restored.get());
+            return restored.get() ? Set.of(TOPIC_PARTITION_A_0) : Set.of();
+        });
+        when(changelogReader.allChangelogsCompleted()).thenAnswer(invocation -> allChangelogsCompleted.get());
+        stateUpdater.add(task);
+        stateUpdater.start();
+
+        final StreamsRebalanceData.TaskId taskId = new StreamsRebalanceData.TaskId("0", 0);
+        final StreamsRebalanceData.TaskOffsetSums restoring =
+            new StreamsRebalanceData.TaskOffsetSums(Map.of(taskId, 42L), Map.of(taskId, 100L));
+        waitForCondition(
+            () -> stateUpdater.taskOffsetSumsSnapshot().equals(restoring),
+            VERIFICATION_TIMEOUT,
+            () -> "The snapshot did not publish the restoring task's offset sum with its end-offset sum; got "
+                + stateUpdater.taskOffsetSumsSnapshot()
+        );
+
+        restored.set(true);
+        verifyRestoredActiveTasks(task);
+        waitForCondition(
+            () -> stateUpdater.taskOffsetSumsSnapshot().equals(StreamsRebalanceData.TaskOffsetSums.EMPTY),
+            VERIFICATION_TIMEOUT,
+            () -> "The snapshot still reports the restored task; got " + stateUpdater.taskOffsetSumsSnapshot()
+        );
+    }
+
+    @Test
+    public void shouldPublishTheOffsetSumOfAPausedTask() throws Exception {
+        final StandbyTask task = standbyTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
+        when(task.changelogOffsets()).thenReturn(Map.of(TOPIC_PARTITION_A_0, 42L));
+        when(topologyMetadata.isPaused()).thenReturn(false).thenReturn(true);
+        stateUpdater.add(task);
+        stateUpdater.start();
+
+        verifyPausedTasks(task);
+        final StreamsRebalanceData.TaskOffsetSums paused =
+            new StreamsRebalanceData.TaskOffsetSums(Map.of(new StreamsRebalanceData.TaskId("0", 0), 42L), Map.of());
+        waitForCondition(
+            () -> stateUpdater.taskOffsetSumsSnapshot().equals(paused),
+            VERIFICATION_TIMEOUT,
+            () -> "The snapshot did not publish the paused task's offset sum; got " + stateUpdater.taskOffsetSumsSnapshot()
+        );
+    }
+
     private void assertEndOffsetSnapshotEntry(final TaskId taskId, final long expectedSum) throws Exception {
         final StreamsRebalanceData.TaskId key = new StreamsRebalanceData.TaskId(String.valueOf(taskId.subtopology()), taskId.partition());
         waitForCondition(
             () -> {
-                final Map<StreamsRebalanceData.TaskId, Long> s = stateUpdater.taskEndOffsetSumSnapshot();
+                final Map<StreamsRebalanceData.TaskId, Long> s = stateUpdater.taskOffsetSumsSnapshot().taskEndOffsetSum();
                 return s.size() == 1 && Long.valueOf(expectedSum).equals(s.get(key));
             },
             VERIFICATION_TIMEOUT,
-            () -> "End-offset snapshot did not publish expected entry " + key + "=" + expectedSum + "; got " + stateUpdater.taskEndOffsetSumSnapshot()
+            () -> "End-offset snapshot did not publish expected entry " + key + "=" + expectedSum + "; got " + stateUpdater.taskOffsetSumsSnapshot().taskEndOffsetSum()
         );
     }
 
@@ -755,7 +831,7 @@ class DefaultStateUpdaterTest {
             mkEntry(activeTask2.id(), activeTask2),
             mkEntry(standbyTask.id(), standbyTask)
         );
-        doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(updatingTasks1);
+        doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(eq(updatingTasks1), anyLong());
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
         stateUpdater.start();
 
@@ -782,7 +858,7 @@ class DefaultStateUpdaterTest {
         final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(task1.id()));
         final ExceptionAndTask expectedExceptionAndTasks = new ExceptionAndTask(taskCorruptedException, task1);
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
-        doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(updatingTasks);
+        doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(eq(updatingTasks), anyLong());
 
         stateUpdater.start();
         stateUpdater.add(task1);
@@ -790,6 +866,38 @@ class DefaultStateUpdaterTest {
 
         verifyExceptionsAndFailedTasks(expectedExceptionAndTasks);
         verify(changelogReader, times(1)).transitToUpdateStandby();
+    }
+
+    @Test
+    public void shouldRestoreActiveModeAfterLastStandbyTaskFailed() throws Exception {
+        final StandbyTask task = standbyTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
+        final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(task.id()));
+        final Map<TaskId, Task> updatingTasks = Map.of(task.id(), task);
+        when(changelogReader.allChangelogsCompleted()).thenReturn(false);
+        doThrow(taskCorruptedException).when(changelogReader).restore(eq(updatingTasks), anyLong());
+
+        stateUpdater.start();
+        stateUpdater.add(task);
+
+        verifyExceptionsAndFailedTasks(new ExceptionAndTask(taskCorruptedException, task));
+        verify(changelogReader).enforceRestoreActive();
+    }
+
+    @Test
+    public void shouldRestoreActiveModeAfterLastStandbyTaskRemoved() throws Exception {
+        final StandbyTask task = standbyTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
+        when(changelogReader.completedChangelogs()).thenReturn(Collections.emptySet());
+        when(changelogReader.allChangelogsCompleted()).thenReturn(false);
+
+        stateUpdater.start();
+        stateUpdater.add(task);
+        verifyUpdatingTasks(task);
+
+        final StateUpdater.RemovedTaskResult removedTask =
+            stateUpdater.remove(task.id(), StandbyUpdateListener.SuspendReason.MIGRATED).get();
+
+        assertEquals(new StateUpdater.RemovedTaskResult(task), removedTask);
+        verify(changelogReader).enforceRestoreActive();
     }
 
     @Test
@@ -946,6 +1054,134 @@ class DefaultStateUpdaterTest {
     }
 
     @Test
+    public void shouldFailPendingRemovalsWhenStateUpdaterThreadDies() throws Exception {
+        final StreamTask taskWithFailingRemoval = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
+        final StreamTask otherTask = statefulTask(TASK_1_0, Set.of(TOPIC_PARTITION_B_0)).inState(State.RESTORING).build();
+        final RuntimeException fatalException = new RuntimeException("Something happened");
+        when(changelogReader.completedChangelogs()).thenReturn(Collections.emptySet());
+        when(changelogReader.allChangelogsCompleted()).thenReturn(false);
+        final Collection<TopicPartition> changelogPartitions = taskWithFailingRemoval.changelogPartitions();
+        doThrow(fatalException).when(changelogReader)
+            .unregister(changelogPartitions, StandbyUpdateListener.SuspendReason.MIGRATED);
+        stateUpdater.start();
+        stateUpdater.add(taskWithFailingRemoval);
+        stateUpdater.add(otherTask);
+        verifyUpdatingTasks(taskWithFailingRemoval, otherTask);
+
+        final CompletableFuture<StateUpdater.RemovedTaskResult> futureOfFailingRemoval =
+            stateUpdater.remove(taskWithFailingRemoval.id(), StandbyUpdateListener.SuspendReason.MIGRATED);
+        final CompletableFuture<StateUpdater.RemovedTaskResult> futureOfOtherTask =
+            stateUpdater.remove(otherTask.id(), StandbyUpdateListener.SuspendReason.MIGRATED);
+
+        assertInstanceOf(
+            StreamsException.class,
+            assertThrows(ExecutionException.class, futureOfFailingRemoval::get).getCause()
+        );
+        assertInstanceOf(
+            StreamsException.class,
+            assertThrows(ExecutionException.class, futureOfOtherTask::get).getCause()
+        );
+        verifyExceptionsAndFailedTasks(
+            new ExceptionAndTask(fatalException, taskWithFailingRemoval),
+            new ExceptionAndTask(fatalException, otherTask)
+        );
+        // the exception that made the thread die is reported separately, so that the stream thread can fail the
+        // application even if the thread did not own any task
+        assertEquals(Optional.of(fatalException), stateUpdater.fatalException());
+        assertFalse(stateUpdater.isRunning());
+    }
+
+    @Test
+    public void shouldFailRemovalOfTaskWhenStateUpdaterThreadDiesWhilePerformingIt() throws Exception {
+        final StreamTask task = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
+        when(changelogReader.completedChangelogs()).thenReturn(Collections.emptySet());
+        when(changelogReader.allChangelogsCompleted()).thenReturn(false);
+        final Collection<TopicPartition> changelogPartitions = task.changelogPartitions();
+        doThrow(new Error("Something happened")).when(changelogReader)
+            .unregister(changelogPartitions, StandbyUpdateListener.SuspendReason.MIGRATED);
+        stateUpdater.start();
+        stateUpdater.add(task);
+        verifyUpdatingTasks(task);
+
+        final CompletableFuture<StateUpdater.RemovedTaskResult> future =
+            stateUpdater.remove(task.id(), StandbyUpdateListener.SuspendReason.MIGRATED);
+
+        assertInstanceOf(StreamsException.class, assertThrows(ExecutionException.class, future::get).getCause());
+        verifyFailedTasks(StreamsException.class, task);
+        assertFalse(stateUpdater.isRunning());
+    }
+
+    @Test
+    public void shouldFailRemovalOfTaskWhenStateUpdaterThreadIsNotRunningAnymore() throws Exception {
+        killStateUpdaterThread();
+
+        final CompletableFuture<StateUpdater.RemovedTaskResult> future =
+            stateUpdater.remove(TASK_0_1, StandbyUpdateListener.SuspendReason.MIGRATED);
+
+        assertInstanceOf(StreamsException.class, assertThrows(ExecutionException.class, future::get).getCause());
+    }
+
+    @Test
+    public void shouldFailRemovalOfTaskAfterStateUpdaterWasShutDown() {
+        stateUpdater.start();
+        stateUpdater.shutdown(Duration.ofMinutes(1));
+
+        final CompletableFuture<StateUpdater.RemovedTaskResult> future =
+            stateUpdater.remove(TASK_0_0, StandbyUpdateListener.SuspendReason.MIGRATED);
+
+        assertInstanceOf(StreamsException.class, assertThrows(ExecutionException.class, future::get).getCause());
+    }
+
+    @Test
+    public void shouldReportTaskAsFailedWhenStateUpdaterThreadIsNotRunningAnymore() throws Exception {
+        final StreamTask task = statefulTask(TASK_0_1, Set.of(TOPIC_PARTITION_B_0)).inState(State.RESTORING).build();
+        killStateUpdaterThread();
+
+        stateUpdater.add(task);
+
+        verifyFailedTasks(StreamsException.class, task);
+        verifyUpdatingTasks();
+    }
+
+    @Test
+    public void shouldReportFatalExceptionWhenStateUpdaterThreadDied() throws Exception {
+        final StreamTask task = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
+        final RuntimeException fatalException = new RuntimeException("Something happened");
+        doThrow(fatalException).when(changelogReader).restore(eq(mkMap(mkEntry(TASK_0_0, task))), anyLong());
+        assertEquals(Optional.empty(), stateUpdater.fatalException());
+        stateUpdater.start();
+        assertEquals(Optional.empty(), stateUpdater.fatalException());
+
+        stateUpdater.add(task);
+
+        verifyExceptionsAndFailedTasks(new ExceptionAndTask(fatalException, task));
+        assertEquals(Optional.of(fatalException), stateUpdater.fatalException());
+    }
+
+    @Test
+    public void shouldNotReportFatalExceptionWhenStateUpdaterWasShutDown() {
+        stateUpdater.start();
+
+        stateUpdater.shutdown(Duration.ofMinutes(1));
+
+        assertEquals(Optional.empty(), stateUpdater.fatalException());
+    }
+
+    private void killStateUpdaterThread() throws Exception {
+        final StreamTask task = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
+        final RuntimeException fatalException = new RuntimeException("Something happened");
+        doThrow(fatalException).when(changelogReader).restore(eq(mkMap(mkEntry(TASK_0_0, task))), anyLong());
+        stateUpdater.start();
+        stateUpdater.add(task);
+        verifyExceptionsAndFailedTasks(new ExceptionAndTask(fatalException, task));
+        // the changelog reader is cleared at the very end of the state updater thread, so this ensures that the thread
+        // stopped completely
+        verify(changelogReader, timeout(VERIFICATION_TIMEOUT)).clear();
+        assertFalse(stateUpdater.isRunning());
+        stateUpdater.drainExceptionsAndFailedTasks();
+    }
+
+    @Test
     public void shouldRemovePausedTask() throws Exception {
         final StreamTask statefulTask = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
         final StandbyTask standbyTask = standbyTask(TASK_0_1, Set.of(TOPIC_PARTITION_B_0)).inState(State.RUNNING).build();
@@ -953,7 +1189,7 @@ class DefaultStateUpdaterTest {
         stateUpdater.add(statefulTask);
         stateUpdater.add(standbyTask);
         verifyUpdatingTasks(statefulTask, standbyTask);
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
         verifyPausedTasks(statefulTask, standbyTask);
         verifyUpdatingTasks();
 
@@ -979,7 +1215,7 @@ class DefaultStateUpdaterTest {
         stateUpdater.start();
         stateUpdater.add(statefulTask);
         verifyUpdatingTasks(statefulTask);
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
         verifyPausedTasks(statefulTask);
         verifyUpdatingTasks();
 
@@ -1042,7 +1278,7 @@ class DefaultStateUpdaterTest {
         final Map<TaskId, Task> updatingTasks = mkMap(mkEntry(task.id(), task));
         doThrow(streamsException)
             .doReturn(0L)
-            .when(changelogReader).restore(updatingTasks);
+            .when(changelogReader).restore(eq(updatingTasks), anyLong());
         stateUpdater.start();
 
         stateUpdater.add(task);
@@ -1064,10 +1300,10 @@ class DefaultStateUpdaterTest {
         final StreamTask restoredTask = statefulTask(TASK_0_1, Set.of(TOPIC_PARTITION_B_0)).inState(State.RESTORING).build();
         final StreamTask failedTask = statefulTask(TASK_0_2, Set.of(TOPIC_PARTITION_C_0)).inState(State.RESTORING).build();
         final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(TASK_0_2));
-        doThrow(taskCorruptedException).when(changelogReader).restore(mkMap(
+        doThrow(taskCorruptedException).when(changelogReader).restore(eq(mkMap(
             mkEntry(TASK_0_0, updatingTask),
             mkEntry(TASK_0_2, failedTask)
-        ));
+        )), anyLong());
         when(changelogReader.completedChangelogs()).thenReturn(Set.of(TOPIC_PARTITION_B_0));
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
         stateUpdater.start();
@@ -1112,51 +1348,12 @@ class DefaultStateUpdaterTest {
         verify(changelogReader, times(1)).transitToUpdateStandby();
     }
 
-    @Test
-    public void shouldPauseActiveTaskAndTransitToUpdateStandby() throws Exception {
-        final StreamTask task1 = statefulTask(TASK_A_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
-        final StandbyTask task2 = standbyTask(TASK_B_0_0, Set.of(TOPIC_PARTITION_B_0)).inState(State.RUNNING).build();
-
-        when(topologyMetadata.isPaused(task1.id().topologyName())).thenReturn(false).thenReturn(true);
-
-        stateUpdater.start();
-        stateUpdater.add(task1);
-        stateUpdater.add(task2);
-
-        verifyPausedTasks(task1);
-        verifyCheckpointTasks(task1);
-        verifyRestoredActiveTasks();
-        verifyUpdatingTasks(task2);
-        verifyExceptionsAndFailedTasks();
-        // shutdown ensures that the test does not end before changelog reader methods verified below are called
-        stateUpdater.shutdown(Duration.ofMinutes(1));
-        verify(changelogReader, times(1)).enforceRestoreActive();
-        verify(changelogReader, times(1)).transitToUpdateStandby();
-    }
-
-    @Test
-    public void shouldPauseStandbyTaskAndNotTransitToRestoreActive() throws Exception {
-        final StandbyTask task1 = standbyTask(TASK_A_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
-        final StandbyTask task2 = standbyTask(TASK_B_0_0, Set.of(TOPIC_PARTITION_B_0)).inState(State.RUNNING).build();
-
-        when(topologyMetadata.isPaused(task1.id().topologyName())).thenReturn(false).thenReturn(true);
-
-        stateUpdater.start();
-        stateUpdater.add(task1);
-        stateUpdater.add(task2);
-
-        verifyPausedTasks(task1);
-        verifyUpdatingTasks(task2);
-        verifyCheckpointTasks(task1);
-        verify(changelogReader, never()).enforceRestoreActive();
-    }
-
     private void shouldPauseStatefulTask(final Task task) throws Exception {
         stateUpdater.start();
         stateUpdater.add(task);
         verifyUpdatingTasks(task);
 
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
 
         verifyPausedTasks(task);
         verifyCheckpointTasks(task);
@@ -1168,7 +1365,7 @@ class DefaultStateUpdaterTest {
     @Test
     public void shouldNotPausingNonExistTasks() throws Exception {
         stateUpdater.start();
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
 
         verifyPausedTasks();
         verifyRestoredActiveTasks();
@@ -1189,7 +1386,7 @@ class DefaultStateUpdaterTest {
         verifyRestoredActiveTasks(task);
         verifyUpdatingTasks(controlTask);
 
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
 
         verifyPausedTasks(controlTask);
         verifyRestoredActiveTasks(task);
@@ -1221,7 +1418,7 @@ class DefaultStateUpdaterTest {
         );
         doThrow(streamsException)
             .doReturn(0L)
-            .when(changelogReader).restore(updatingTasks);
+            .when(changelogReader).restore(eq(updatingTasks), anyLong());
         stateUpdater.start();
 
         stateUpdater.add(task);
@@ -1230,7 +1427,7 @@ class DefaultStateUpdaterTest {
         verifyExceptionsAndFailedTasks(expectedExceptionAndTasks);
         verifyUpdatingTasks(controlTask);
 
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
 
         verifyPausedTasks(controlTask);
         verifyExceptionsAndFailedTasks(expectedExceptionAndTasks);
@@ -1251,12 +1448,12 @@ class DefaultStateUpdaterTest {
         stateUpdater.start();
         stateUpdater.add(task);
 
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
 
         verifyPausedTasks(task);
         verifyIdle();
 
-        when(topologyMetadata.isPaused(null)).thenReturn(false);
+        when(topologyMetadata.isPaused()).thenReturn(false);
         stateUpdater.signalResume();
 
         verifyPausedTasks();
@@ -1267,9 +1464,12 @@ class DefaultStateUpdaterTest {
     public void shouldResumeStandbyTask() throws Exception {
         final StandbyTask task = standbyTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
         shouldResumeStatefulTask(task);
-        // shutdown ensures that the test does not end before changelog reader methods verified below are called
+        // Shutdown waits for the resumed standby transition and contributes the second enforceRestoreActive call
+        // during cleanup.
         stateUpdater.shutdown(Duration.ofMinutes(1));
+        assertEquals(Optional.empty(), stateUpdater.fatalException());
         verify(changelogReader, times(2)).transitToUpdateStandby();
+        verify(changelogReader, times(2)).enforceRestoreActive();
     }
 
     private void shouldResumeStatefulTask(final Task task) throws Exception {
@@ -1277,12 +1477,12 @@ class DefaultStateUpdaterTest {
         stateUpdater.add(task);
         verifyUpdatingTasks(task);
 
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
 
         verifyPausedTasks(task);
         verifyUpdatingTasks();
 
-        when(topologyMetadata.isPaused(null)).thenReturn(false);
+        when(topologyMetadata.isPaused()).thenReturn(false);
         stateUpdater.signalResume();
 
         verifyPausedTasks();
@@ -1340,7 +1540,7 @@ class DefaultStateUpdaterTest {
         );
         doThrow(streamsException)
             .doReturn(0L)
-            .when(changelogReader).restore(updatingTasks);
+            .when(changelogReader).restore(eq(updatingTasks), anyLong());
         stateUpdater.start();
 
         stateUpdater.add(task);
@@ -1355,7 +1555,7 @@ class DefaultStateUpdaterTest {
 
     @Test
     public void shouldAddFailedTasksToQueueWhenRestoreThrowsStreamsExceptionWithoutTask() throws Exception {
-        final StreamTask task1 = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
+        final StandbyTask task1 = standbyTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
         final StandbyTask task2 = standbyTask(TASK_0_2, Set.of(TOPIC_PARTITION_B_0)).inState(State.RUNNING).build();
         final String exceptionMessage = "The Streams were crossed!";
         final StreamsException streamsException = new StreamsException(exceptionMessage);
@@ -1363,7 +1563,7 @@ class DefaultStateUpdaterTest {
             mkEntry(task1.id(), task1),
             mkEntry(task2.id(), task2)
         );
-        doReturn(0L).doThrow(streamsException).when(changelogReader).restore(updatingTasks);
+        doReturn(0L).doThrow(streamsException).when(changelogReader).restore(eq(updatingTasks), anyLong());
         stateUpdater.start();
 
         stateUpdater.add(task1);
@@ -1375,6 +1575,7 @@ class DefaultStateUpdaterTest {
         verifyPausedTasks();
         verifyUpdatingTasks();
         verifyRestoredActiveTasks();
+        verify(changelogReader).enforceRestoreActive();
         assertTrue(stateUpdater.isRunning());
     }
 
@@ -1397,10 +1598,10 @@ class DefaultStateUpdaterTest {
         );
         doReturn(0L)
             .doThrow(streamsException1)
-            .when(changelogReader).restore(updatingTasksBeforeFirstThrow);
+            .when(changelogReader).restore(eq(updatingTasksBeforeFirstThrow), anyLong());
         doReturn(0L)
             .doThrow(streamsException2)
-            .when(changelogReader).restore(updatingTasksBeforeSecondThrow);
+            .when(changelogReader).restore(eq(updatingTasksBeforeSecondThrow), anyLong());
         stateUpdater.start();
 
         stateUpdater.add(task1);
@@ -1428,7 +1629,7 @@ class DefaultStateUpdaterTest {
             mkEntry(task2.id(), task2),
             mkEntry(task3.id(), task3)
         );
-        doReturn(0L).doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(updatingTasks);
+        doReturn(0L).doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(eq(updatingTasks), anyLong());
         stateUpdater.start();
 
         stateUpdater.add(task1);
@@ -1455,7 +1656,7 @@ class DefaultStateUpdaterTest {
             mkEntry(task1.id(), task1),
             mkEntry(task2.id(), task2)
         );
-        doThrow(illegalStateException).when(changelogReader).restore(updatingTasks);
+        doThrow(illegalStateException).when(changelogReader).restore(eq(updatingTasks), anyLong());
         stateUpdater.start();
 
         stateUpdater.add(task1);
@@ -1485,7 +1686,7 @@ class DefaultStateUpdaterTest {
             mkEntry(task1.id(), task1)
         );
         doThrow(streamsException1)
-            .when(changelogReader).restore(updatingTasks1);
+            .when(changelogReader).restore(eq(updatingTasks1), anyLong());
         final StreamsException streamsException2 = new StreamsException(exceptionMessage, task2.id());
         final StreamsException streamsException3 = new StreamsException(exceptionMessage, task3.id());
         final StreamsException streamsException4 = new StreamsException(exceptionMessage, task4.id());
@@ -1494,16 +1695,16 @@ class DefaultStateUpdaterTest {
             mkEntry(task3.id(), task3),
             mkEntry(task4.id(), task4)
         );
-        doThrow(streamsException2).when(changelogReader).restore(updatingTasks2);
+        doThrow(streamsException2).when(changelogReader).restore(eq(updatingTasks2), anyLong());
         final Map<TaskId, Task> updatingTasks3 = mkMap(
             mkEntry(task3.id(), task3),
             mkEntry(task4.id(), task4)
         );
-        doThrow(streamsException3).when(changelogReader).restore(updatingTasks3);
+        doThrow(streamsException3).when(changelogReader).restore(eq(updatingTasks3), anyLong());
         final Map<TaskId, Task> updatingTasks4 = mkMap(
             mkEntry(task4.id(), task4)
         );
-        doThrow(streamsException4).when(changelogReader).restore(updatingTasks4);
+        doThrow(streamsException4).when(changelogReader).restore(eq(updatingTasks4), anyLong());
         stateUpdater.start();
 
         stateUpdater.add(task1);
@@ -1541,6 +1742,37 @@ class DefaultStateUpdaterTest {
 
         verifyExceptionsAndFailedTasks();
         verifyCheckpointTasks(task1, task2, task3, task4);
+    }
+
+    @Test
+    @Timeout(30)
+    public void shouldWaitForStateUpdaterThreadToStopWhenTheCallingThreadIsInterrupted() throws Exception {
+        final StreamTask statefulTask = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0))
+            .inState(State.RESTORING).build();
+        // make the updater thread take a moment to finish its shutdown, so that giving up on the
+        // join would leave it running
+        doAnswer(invocation -> {
+            Thread.sleep(500L);
+            return null;
+        }).when(changelogReader).clear();
+
+        stateUpdater.add(statefulTask);
+        stateUpdater.start();
+        verifyUpdatingTasks(statefulTask);
+
+        final boolean interruptStatusRestored;
+        try {
+            Thread.currentThread().interrupt();
+            stateUpdater.shutdown(Duration.ofMinutes(1));
+            interruptStatusRestored = Thread.currentThread().isInterrupted();
+        } finally {
+            Thread.interrupted();
+        }
+
+        assertTrue(interruptStatusRestored, "shutdown should restore the interrupt status for the caller");
+        // the updater thread must have run to completion before shutdown() returned, otherwise the
+        // caller would close the tasks it left behind while it is still running
+        assertThrows(IllegalStateException.class, stateUpdater::start);
     }
 
     @Test
@@ -1651,11 +1883,11 @@ class DefaultStateUpdaterTest {
             mkEntry(standbyTask1.id(), standbyTask1),
             mkEntry(standbyTask2.id(), standbyTask2)
         );
-        doReturn(0L).doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(updatingTasks1);
+        doReturn(0L).doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(eq(updatingTasks1), anyLong());
         final Map<TaskId, Task> updatingTasks2 = mkMap(
             mkEntry(activeTask1.id(), activeTask1)
         );
-        doReturn(0L).doThrow(streamsException).doReturn(0L).when(changelogReader).restore(updatingTasks2);
+        doReturn(0L).doThrow(streamsException).doReturn(0L).when(changelogReader).restore(eq(updatingTasks2), anyLong());
         stateUpdater.start();
         stateUpdater.add(standbyTask1);
         stateUpdater.add(activeTask1);
@@ -1673,6 +1905,100 @@ class DefaultStateUpdaterTest {
     }
 
     @Test
+    public void shouldDrainQueuedTasks() throws Exception {
+        final StreamTask restoredTask = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
+        final StreamTask failedTask = statefulTask(TASK_1_0, Set.of(TOPIC_PARTITION_B_0)).inState(State.RESTORING).build();
+        final StreamsException streamsException = new StreamsException("Something happened", failedTask.id());
+        when(changelogReader.completedChangelogs()).thenReturn(Set.of(TOPIC_PARTITION_A_0));
+        doThrow(streamsException).when(changelogReader).restore(eq(mkMap(mkEntry(TASK_1_0, failedTask))), anyLong());
+        stateUpdater.start();
+        // the restored task waits in the queue of restored tasks, the failed task in the queue of failed tasks
+        stateUpdater.add(restoredTask);
+        verifyRestoredActiveTasks(restoredTask);
+        stateUpdater.add(failedTask);
+        verifyExceptionsAndFailedTasks(new ExceptionAndTask(streamsException, failedTask));
+        assertEquals(
+            Set.of(restoredTask.id(), failedTask.id()),
+            stateUpdater.tasks().stream().map(Task::id).collect(Collectors.toSet())
+        );
+
+        final Set<Task> drainedTasks = stateUpdater.drainQueuedTasks();
+
+        // in contrast to tasks(), the tasks themselves are returned, so that the caller can close them
+        assertEquals(Set.of(restoredTask, failedTask), drainedTasks);
+        assertTrue(stateUpdater.tasks().isEmpty());
+    }
+
+    @Test
+    public void shouldDrainQueuedTaskThatWasNotPickedUpFromTheInputQueue() {
+        final StreamTask taskInInputQueue = statefulTask(TASK_1_1, Set.of(TOPIC_PARTITION_C_0)).inState(State.RESTORING).build();
+        // the state updater thread was never started, so nothing ever picks this task up from the input queue
+        stateUpdater.add(taskInInputQueue);
+        assertEquals(
+            Set.of(taskInInputQueue.id()),
+            stateUpdater.tasks().stream().map(Task::id).collect(Collectors.toSet())
+        );
+
+        final Set<Task> drainedTasks = stateUpdater.drainQueuedTasks();
+
+        assertEquals(Set.of(taskInInputQueue), drainedTasks);
+        assertTrue(stateUpdater.tasks().isEmpty());
+    }
+
+    @Test
+    public void shouldFailTaskAddedWhileStateUpdaterThreadIsStopping() throws Exception {
+        final StreamTask taskBeingUpdated = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
+        final StreamTask taskAddedWhileStopping = statefulTask(TASK_1_1, Set.of(TOPIC_PARTITION_C_0)).inState(State.RESTORING).build();
+        // clear() is the last call of failRemainingTasks(), so blocking it parks the stopping thread in the window
+        // between shutdown() setting isRunning to false and failPendingActions() publishing threadStopped
+        final CountDownLatch stoppingThreadInWindow = new CountDownLatch(1);
+        final CountDownLatch releaseStoppingThread = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            stoppingThreadInWindow.countDown();
+            releaseStoppingThread.await();
+            return null;
+        }).when(changelogReader).clear();
+        stateUpdater.start();
+        stateUpdater.add(taskBeingUpdated);
+        verifyUpdatingTasks(taskBeingUpdated);
+
+        final AtomicReference<RuntimeException> shutdownException = new AtomicReference<>();
+        final Thread shutdownThread = new Thread(() -> {
+            try {
+                stateUpdater.shutdown(Duration.ofMinutes(1));
+            } catch (final RuntimeException shutdownFailed) {
+                shutdownException.set(shutdownFailed);
+            }
+        });
+        shutdownThread.start();
+        try {
+            assertTrue(stoppingThreadInWindow.await(VERIFICATION_TIMEOUT, TimeUnit.MILLISECONDS));
+
+            // threadStopped is not published yet, so this task goes into the input queue that nobody polls anymore
+            stateUpdater.add(taskAddedWhileStopping);
+            // verify that the window was really hit, i.e. that the task is queued and not already reported as failed,
+            // because after threadStopped is published add() fails the task immediately and the queue stays empty
+            assertTrue(stateUpdater.tasks().stream().anyMatch(task -> task.id().equals(taskAddedWhileStopping.id())));
+            assertTrue(stateUpdater.exceptionsAndFailedTasks().stream()
+                .noneMatch(exceptionAndTask -> exceptionAndTask.task().id().equals(taskAddedWhileStopping.id())));
+        } finally {
+            // release the parked thread even if an assertion failed, so that the failure is not masked by the
+            // shutdown and the tearDown each waiting a minute for a thread that never leaves clear()
+            releaseStoppingThread.countDown();
+        }
+
+        shutdownThread.join();
+        assertNull(shutdownException.get());
+
+        // the task did not stay behind in the input queue, the stopping thread reported it as failed instead
+        final Set<Task> failedTasks = stateUpdater.drainExceptionsAndFailedTasks().stream()
+            .map(ExceptionAndTask::task)
+            .collect(Collectors.toSet());
+        assertEquals(Set.of(taskBeingUpdated, taskAddedWhileStopping), failedTasks);
+        assertTrue(stateUpdater.tasks().isEmpty());
+    }
+
+    @Test
     public void shouldGetTasksFromPausedTasks() throws Exception {
         final StreamTask activeTask = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
         final StandbyTask standbyTask = standbyTask(TASK_0_1, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
@@ -1681,7 +2007,7 @@ class DefaultStateUpdaterTest {
         stateUpdater.add(standbyTask);
         verifyUpdatingTasks(activeTask, standbyTask);
 
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
 
         verifyPausedTasks(activeTask, standbyTask);
 
@@ -1700,17 +2026,10 @@ class DefaultStateUpdaterTest {
             mkEntry(standbyTask3.id(), standbyTask3),
             mkEntry(standbyTask4.id(), standbyTask4)
         );
-        final Map<TaskId, Task> tasks13 = mkMap(
-            mkEntry(activeTask1.id(), activeTask1),
-            mkEntry(standbyTask3.id(), standbyTask3)
-        );
 
-        when(topologyMetadata.isPaused(activeTask2.id().topologyName())).thenReturn(true);
-        when(topologyMetadata.isPaused(standbyTask4.id().topologyName())).thenReturn(true);
         when(changelogReader.completedChangelogs()).thenReturn(Collections.emptySet());
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
-        when(changelogReader.restore(tasks1234)).thenReturn(1L);
-        when(changelogReader.restore(tasks13)).thenReturn(1L);
+        when(changelogReader.restore(eq(tasks1234), anyLong())).thenReturn(1L);
         when(changelogReader.isRestoringActive()).thenReturn(true);
 
         stateUpdater.start();
@@ -1719,74 +2038,81 @@ class DefaultStateUpdaterTest {
         stateUpdater.add(standbyTask3);
         stateUpdater.add(standbyTask4);
 
-        verifyPausedTasks(activeTask2, standbyTask4);
-        assertThat(metrics.metrics().size(), is(11));
+        verifyUpdatingTasks(activeTask1, activeTask2, standbyTask3, standbyTask4);
+        assertEquals(11, metrics.metrics().size());
 
         final Map<String, String> tagMap = new LinkedHashMap<>();
         tagMap.put("thread-id", "test-state-updater");
 
-        MetricName metricName = new MetricName("active-restoring-tasks",
+        final MetricName activeRestoringTasks = new MetricName("active-restoring-tasks",
             "stream-state-updater-metrics",
             "The number of active tasks currently undergoing restoration",
             tagMap);
-        verifyMetric(metrics, metricName, is(1.0));
-
-        metricName = new MetricName("standby-updating-tasks",
+        final MetricName standbyUpdatingTasks = new MetricName("standby-updating-tasks",
             "stream-state-updater-metrics",
             "The number of standby tasks currently undergoing state update",
             tagMap);
-        verifyMetric(metrics, metricName, is(1.0));
-
-        metricName = new MetricName("active-paused-tasks",
+        final MetricName activePausedTasks = new MetricName("active-paused-tasks",
             "stream-state-updater-metrics",
             "The number of active tasks paused restoring",
             tagMap);
-        verifyMetric(metrics, metricName, is(1.0));
-
-        metricName = new MetricName("standby-paused-tasks",
+        final MetricName standbyPausedTasks = new MetricName("standby-paused-tasks",
             "stream-state-updater-metrics",
             "The number of standby tasks paused state update",
             tagMap);
-        verifyMetric(metrics, metricName, is(1.0));
+        verifyMetric(metrics, activeRestoringTasks, value -> assertEquals(2.0, value));
+        verifyMetric(metrics, standbyUpdatingTasks, value -> assertEquals(2.0, value));
+        verifyMetric(metrics, activePausedTasks, value -> assertEquals(0.0, value));
+        verifyMetric(metrics, standbyPausedTasks, value -> assertEquals(0.0, value));
+        verify(changelogReader, timeout(VERIFICATION_TIMEOUT).atLeast(1)).restore(eq(tasks1234), anyLong());
 
-        metricName = new MetricName("idle-ratio",
+        when(topologyMetadata.isPaused()).thenReturn(true);
+
+        verifyPausedTasks(activeTask1, activeTask2, standbyTask3, standbyTask4);
+        verifyUpdatingTasks();
+        verifyMetric(metrics, activeRestoringTasks, value -> assertEquals(0.0, value));
+        verifyMetric(metrics, standbyUpdatingTasks, value -> assertEquals(0.0, value));
+        verifyMetric(metrics, activePausedTasks, value -> assertEquals(2.0, value));
+        verifyMetric(metrics, standbyPausedTasks, value -> assertEquals(2.0, value));
+
+        MetricName metricName = new MetricName("idle-ratio",
             "stream-state-updater-metrics",
             "The ratio, over a rolling measurement window, of the time this thread spent being idle",
             tagMap);
-        verifyMetric(metrics, metricName, greaterThanOrEqualTo(0.0d));
+        verifyMetric(metrics, metricName, value -> assertTrue(Double.compare((Double) value, 0.0d) >= 0));
 
         metricName = new MetricName("active-restore-ratio",
             "stream-state-updater-metrics",
             "The ratio, over a rolling measurement window, of the time this thread spent restoring active tasks",
             tagMap);
-        verifyMetric(metrics, metricName, greaterThanOrEqualTo(0.0d));
+        verifyMetric(metrics, metricName, value -> assertTrue(Double.compare((Double) value, 0.0d) >= 0));
 
         metricName = new MetricName("standby-update-ratio",
             "stream-state-updater-metrics",
             "The ratio, over a rolling measurement window, of the time this thread spent updating standby tasks",
             tagMap);
-        verifyMetric(metrics, metricName, is(0.0d));
+        verifyMetric(metrics, metricName, value -> assertEquals(0.0d, value));
 
         metricName = new MetricName("checkpoint-ratio",
             "stream-state-updater-metrics",
             "The ratio, over a rolling measurement window, of the time this thread spent checkpointing tasks restored progress",
             tagMap);
-        verifyMetric(metrics, metricName, greaterThanOrEqualTo(0.0d));
+        verifyMetric(metrics, metricName, value -> assertTrue(Double.compare((Double) value, 0.0d) >= 0));
 
         metricName = new MetricName("restore-records-rate",
             "stream-state-updater-metrics",
             "The average per-second number of records restored",
             tagMap);
-        verifyMetric(metrics, metricName, not(0.0d));
+        verifyMetric(metrics, metricName, value -> assertNotEquals(0.0d, value));
 
         metricName = new MetricName("restore-call-rate",
             "stream-state-updater-metrics",
             "The average per-second number of restore calls triggered",
             tagMap);
-        verifyMetric(metrics, metricName, not(0.0d));
+        verifyMetric(metrics, metricName, value -> assertNotEquals(0.0d, value));
 
         stateUpdater.shutdown(Duration.ofMinutes(1));
-        assertThat(metrics.metrics().size(), is(1));
+        assertEquals(1, metrics.metrics().size());
     }
 
     @Test
@@ -1852,9 +2178,9 @@ class DefaultStateUpdaterTest {
         doThrow(processorStateException).when(failedStatefulTask).maybeCheckpoint();
 
         final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(TASK_0_2));
-        when(changelogReader.restore(Map.of(
+        when(changelogReader.restore(eq(Map.of(
                 TASK_0_0, activeTask1,
-                TASK_0_2, failedStatefulTask))
+                TASK_0_2, failedStatefulTask)), anyLong())
         ).thenThrow(taskCorruptedException);
 
         stateUpdater.add(failedStatefulTask);
@@ -1902,7 +2228,7 @@ class DefaultStateUpdaterTest {
         final StreamTask failedStatefulTask = statefulTask(TASK_0_2, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
         final ProcessorStateException processorStateException = new ProcessorStateException("flush");
         doThrow(processorStateException).when(failedStatefulTask).maybeCheckpoint();
-        when(topologyMetadata.isPaused(null)).thenReturn(false).thenReturn(false).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(false).thenReturn(false).thenReturn(true);
 
         stateUpdater.add(failedStatefulTask);
         stateUpdater.add(activeTask1);
@@ -1933,6 +2259,121 @@ class DefaultStateUpdaterTest {
         verifyUpdatingTasks(activeTask1, activeTask2);
     }
 
+    @Test
+    public void shouldNotListTheSameTaskTwiceWhilePausingAStandbyTask() throws Exception {
+        final StandbyTask task = standbyTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
+        stateUpdater.start();
+        stateUpdater.add(task);
+        verifyUpdatingTasks(task);
+
+        // pauseTask() moves the task from the updating tasks to the paused tasks
+        shouldNotListTheSameTaskTwiceWhileMovingIt(
+            "updatingTasks",
+            () -> when(topologyMetadata.isPaused()).thenReturn(true)
+        );
+    }
+
+    @Test
+    public void shouldNotListTheSameTaskTwiceWhileResumingAStandbyTask() throws Exception {
+        final StandbyTask task = standbyTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
+        when(topologyMetadata.isPaused()).thenReturn(true);
+        stateUpdater.start();
+        stateUpdater.add(task);
+        verifyPausedTasks(task);
+
+        // resumeTask() moves the task from the paused tasks to the updating tasks
+        shouldNotListTheSameTaskTwiceWhileMovingIt(
+            "pausedTasks",
+            () -> {
+                when(topologyMetadata.isPaused()).thenReturn(false);
+                stateUpdater.signalResume();
+            }
+        );
+    }
+
+    private void shouldNotListTheSameTaskTwiceWhileMovingIt(final String mapToFreeze,
+                                                            final Runnable triggerMove) throws Exception {
+        final CountDownLatch removeInitiatedLatch = new CountDownLatch(1);
+        final CountDownLatch removeCompletedLatch = new CountDownLatch(1);
+        // Replacing the map in the state updater to be able to synchronize the calls so that they happen in the right order
+        replaceTasksMap(mapToFreeze, removeInitiatedLatch, removeCompletedLatch);
+
+        final AtomicReference<List<TaskId>> taskIds = new AtomicReference<>();
+        // Calling tasks() concurrently to avoid a deadlock
+        final Thread reader = new Thread(
+                () -> taskIds.set(stateUpdater.tasks().stream().map(Task::id).collect(Collectors.toList()))
+        );
+        try {
+            triggerMove.run();
+            assertTrue(
+                removeInitiatedLatch.await(VERIFICATION_TIMEOUT, TimeUnit.MILLISECONDS),
+                "State updater thread never reached the put->remove window of " + mapToFreeze + "!"
+            );
+
+            reader.start();
+            waitForCondition(
+                () -> !reader.isAlive() || reader.getState() == Thread.State.WAITING,
+                VERIFICATION_TIMEOUT,
+                "Reader thread neither completed nor got blocked on the state updater lock!"
+            );
+        } finally {
+            removeCompletedLatch.countDown();
+        }
+
+        reader.join(VERIFICATION_TIMEOUT);
+        assertFalse(reader.isAlive(), "Reader thread did not finish within " + VERIFICATION_TIMEOUT + " ms!");
+
+        assertEquals(
+                taskIds.get().size(),
+                taskIds.get().stream().distinct().count(),
+                "tasks() returned duplicate task IDs while the task was moved between the maps: " + taskIds.get()
+        );
+    }
+
+    private void replaceTasksMap(final String fieldName,
+                                 final CountDownLatch removeInitiatedLatch,
+                                 final CountDownLatch removeCompletedLatch) throws Exception {
+        final Object stateUpdaterThread = TestUtils.fieldValue(stateUpdater, DefaultStateUpdater.class, "stateUpdaterThread");
+        final Map<TaskId, Task> tasks =
+                TestUtils.fieldValue(stateUpdaterThread, stateUpdaterThread.getClass(), fieldName);
+        TestUtils.setFieldValue(
+                stateUpdaterThread,
+                fieldName,
+                new SynchronizedTestMap(tasks, removeInitiatedLatch, removeCompletedLatch)
+        );
+    }
+
+    private static class SynchronizedTestMap extends ConcurrentHashMap<TaskId, Task> {
+
+        private final CountDownLatch removeInitiatedLatch;
+        private final CountDownLatch removeCompletedLatch;
+        private boolean frozen = false;
+
+        SynchronizedTestMap(final Map<TaskId, Task> oldMap,
+                            final CountDownLatch removeInitiatedLatch,
+                            final CountDownLatch removeCompletedLatch) {
+            super(oldMap);
+            this.removeInitiatedLatch = removeInitiatedLatch;
+            this.removeCompletedLatch = removeCompletedLatch;
+        }
+
+        @Override
+        public Task remove(final Object key) {
+            // Freeze the first removal (the one that moves the task between the maps), holding the task in both
+            // maps until the test releases us. Time out instead of blocking forever if the test never does.
+            if (!frozen) {
+                frozen = true;
+                removeInitiatedLatch.countDown();
+                try {
+                    assertTrue(removeCompletedLatch.await(VERIFICATION_TIMEOUT, TimeUnit.MILLISECONDS));
+                } catch (final InterruptedException e) {
+                    throw new RuntimeException(e);
+                }
+            }
+            return super.remove(key);
+        }
+    }
+
     private static List<MetricName> getMetricNames(final String threadId) {
         final Map<String, String> tagMap = Map.of("thread-id", threadId);
         return List.of(
@@ -1948,13 +2389,12 @@ class DefaultStateUpdaterTest {
         );
     }
 
-    @SuppressWarnings("unchecked")
-    private static <T> void verifyMetric(final StreamsMetricsImpl metrics,
-                                         final MetricName metricName,
-                                         final Matcher<T> matcher) {
-        assertThat(metrics.metrics().get(metricName).metricName().description(), is(metricName.description()));
-        assertThat(metrics.metrics().get(metricName).metricName().tags(), is(metricName.tags()));
-        assertThat((T) metrics.metrics().get(metricName).metricValue(), matcher);
+    private static void verifyMetric(final StreamsMetricsImpl metrics,
+                                     final MetricName metricName,
+                                     final Consumer<Object> valueAssertion) {
+        assertEquals(metricName.description(), metrics.metrics().get(metricName).metricName().description());
+        assertEquals(metricName.tags(), metrics.metrics().get(metricName).metricName().tags());
+        valueAssertion.accept(metrics.metrics().get(metricName).metricValue());
     }
 
     private void verifyGetTasks(final Set<StreamTask> expectedActiveTasks,

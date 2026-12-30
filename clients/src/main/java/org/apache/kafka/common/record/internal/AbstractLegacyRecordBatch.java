@@ -34,7 +34,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
-import java.util.Iterator;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.OptionalLong;
@@ -137,7 +136,9 @@ public abstract class AbstractLegacyRecordBatch extends AbstractRecordBatch impl
 
     @Override
     public long baseOffset() {
-        return iterator().next().offset();
+        try (var records = streamingIterator(BufferSupplier.NO_CACHING)) {
+            return records.next().offset();
+        }
     }
 
     @Override
@@ -222,19 +223,17 @@ public abstract class AbstractLegacyRecordBatch extends AbstractRecordBatch impl
     }
 
     /**
-     * Get an iterator for the nested entries contained within this batch. Note that
-     * if the batch is not compressed, then this method will return an iterator over the
-     * shallow record only (i.e. this object).
+     * Get an iterator over the records contained within this legacy batch.
+     * Compressed batches are fully decompressed and their decompression stream
+     * is closed before this method returns. For uncompressed batches, the iterator
+     * returns only the shallow record (this object).
+     *
      * @return An iterator over the records contained within this batch
      */
     @Override
-    public Iterator<Record> iterator() {
-        return iterator(BufferSupplier.NO_CACHING);
-    }
-
-    CloseableIterator<Record> iterator(BufferSupplier bufferSupplier) {
+    public CloseableIterator<Record> streamingIterator(BufferSupplier bufferSupplier, int maxRecordBodySize) {
         if (isCompressed())
-            return new DeepRecordsIterator(this, false, Integer.MAX_VALUE, bufferSupplier);
+            return new DeepRecordsIterator(this, false, Integer.MAX_VALUE, bufferSupplier, maxRecordBodySize);
 
         return new CloseableIterator<>() {
             private boolean hasNext = true;
@@ -264,8 +263,7 @@ public abstract class AbstractLegacyRecordBatch extends AbstractRecordBatch impl
 
     @Override
     public CloseableIterator<Record> streamingIterator(BufferSupplier bufferSupplier) {
-        // the older message format versions do not support streaming, so we return the normal iterator
-        return iterator(bufferSupplier);
+        return streamingIterator(bufferSupplier, Records.SOFT_MAX_ARRAY_LENGTH);
     }
 
     static void writeHeader(ByteBuffer buffer, long offset, int size) {
@@ -281,14 +279,17 @@ public abstract class AbstractLegacyRecordBatch extends AbstractRecordBatch impl
     private static final class DataLogInputStream implements LogInputStream<AbstractLegacyRecordBatch> {
         private final InputStream stream;
         private final int maxMessageSize;
+        private final int maxRecordBodySize;
         private final ByteBuffer offsetAndSizeBuffer;
 
-        DataLogInputStream(InputStream stream, int maxMessageSize) {
+        DataLogInputStream(InputStream stream, int maxMessageSize, int maxRecordBodySize) {
             this.stream = stream;
             this.maxMessageSize = maxMessageSize;
+            this.maxRecordBodySize = maxRecordBodySize;
             this.offsetAndSizeBuffer = ByteBuffer.allocate(Records.LOG_OVERHEAD);
         }
 
+        @Override
         public AbstractLegacyRecordBatch nextBatch() throws IOException {
             offsetAndSizeBuffer.clear();
             Utils.readFully(stream, offsetAndSizeBuffer);
@@ -301,6 +302,15 @@ public abstract class AbstractLegacyRecordBatch extends AbstractRecordBatch impl
                 throw new CorruptRecordException(String.format("Record size is less than the minimum record overhead (%d)", LegacyRecord.RECORD_OVERHEAD_V0));
             if (size > maxMessageSize)
                 throw new CorruptRecordException(String.format("Record size exceeds the largest allowable message size (%d).", maxMessageSize));
+            // The maxMessageSize check above does not bound the allocation on the compressed deep-decode
+            // path, where maxMessageSize can be up to Integer.MAX_VALUE. Reject, before allocating, any
+            // inner record whose declared size exceeds the configured per-record maximum. maxRecordBodySize
+            // never exceeds SOFT_MAX_ARRAY_LENGTH (the default here, and the config's upper bound), so this
+            // also stops an adversarial inner size from triggering an OutOfMemoryError (see the equivalent
+            // guard in DefaultRecord for the V2 format).
+            if (size > maxRecordBodySize)
+                throw new InvalidRecordException("Invalid record size: " + size +
+                    " exceeds the configured maximum record size of " + maxRecordBodySize + ".");
 
             ByteBuffer batchBuffer = ByteBuffer.allocate(size);
             Utils.readFully(stream, batchBuffer);
@@ -320,7 +330,8 @@ public abstract class AbstractLegacyRecordBatch extends AbstractRecordBatch impl
         private DeepRecordsIterator(AbstractLegacyRecordBatch wrapperEntry,
                                     boolean ensureMatchingMagic,
                                     int maxMessageSize,
-                                    BufferSupplier bufferSupplier) {
+                                    BufferSupplier bufferSupplier,
+                                    int maxRecordBodySize) {
             LegacyRecord wrapperRecord = wrapperEntry.outerRecord();
             this.wrapperMagic = wrapperRecord.magic();
             if (wrapperMagic != RecordBatch.MAGIC_VALUE_V0 && wrapperMagic != RecordBatch.MAGIC_VALUE_V1)
@@ -335,7 +346,7 @@ public abstract class AbstractLegacyRecordBatch extends AbstractRecordBatch impl
                         wrapperMagic + ")");
 
             InputStream stream = Compression.of(compressionType).build().wrapForInput(wrapperValue, wrapperRecord.magic(), bufferSupplier);
-            LogInputStream<AbstractLegacyRecordBatch> logStream = new DataLogInputStream(stream, maxMessageSize);
+            LogInputStream<AbstractLegacyRecordBatch> logStream = new DataLogInputStream(stream, maxMessageSize, maxRecordBodySize);
 
             long lastOffsetFromWrapper = wrapperEntry.lastOffset();
             long timestampFromWrapper = wrapperRecord.timestamp();
@@ -509,13 +520,19 @@ public abstract class AbstractLegacyRecordBatch extends AbstractRecordBatch impl
         }
 
         /**
-         * LegacyRecordBatch does not implement this iterator and would hence fallback to the normal iterator.
+         * Legacy batches cannot skip record bodies and decode the full records.
          *
          * @return An iterator over the records contained within this batch
          */
         @Override
         public CloseableIterator<Record> skipKeyValueIterator(BufferSupplier bufferSupplier) {
-            return CloseableIterator.wrap(iterator(bufferSupplier));
+            return streamingIterator(bufferSupplier);
+        }
+
+        @Override
+        public CloseableIterator<Record> skipKeyValueIterator(BufferSupplier bufferSupplier, int maxRecordBodySize) {
+            // legacy batches cannot cheaply skip the record body, so this is a full decode
+            return streamingIterator(bufferSupplier, maxRecordBodySize);
         }
 
         @Override

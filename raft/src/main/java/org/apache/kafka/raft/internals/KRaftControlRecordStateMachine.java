@@ -28,7 +28,6 @@ import org.apache.kafka.raft.LogFetchInfo;
 import org.apache.kafka.raft.RaftLog;
 import org.apache.kafka.raft.VoterSet;
 import org.apache.kafka.server.common.KRaftVersion;
-import org.apache.kafka.server.common.serialization.RecordSerde;
 import org.apache.kafka.snapshot.RawSnapshotReader;
 import org.apache.kafka.snapshot.RecordsSnapshotReader;
 import org.apache.kafka.snapshot.SnapshotReader;
@@ -54,7 +53,6 @@ public final class KRaftControlRecordStateMachine {
 
     private final LogContext logContext;
     private final RaftLog log;
-    private final RecordSerde<?> serde;
     private final Logger logger;
     private final int maxBatchSizeBytes;
 
@@ -65,8 +63,10 @@ public final class KRaftControlRecordStateMachine {
     private final LogHistory<KRaftVersion> kraftVersionHistory = new TreeMapLogHistory<>();
 
     // This synchronization is enough because
-    // 1. The write operation updateState only sets the value without reading it and updates to
-    // voterSetHistory or kraftVersionHistory are done before setting the nextOffset
+    // 1. The write operations updateState and truncateNewEntries are only called by the raft
+    // thread. updateState sets the value without reading it and updates to voterSetHistory or
+    // kraftVersionHistory are done before setting the nextOffset. truncateNewEntries truncates
+    // voterSetHistory and kraftVersionHistory before lowering the nextOffset.
     //
     // 2. The read operations lastVoterSet, voterSetAtOffset and kraftVersionAtOffset read
     // the nextOffset first before reading voterSetHistory or kraftVersionHistory
@@ -80,14 +80,12 @@ public final class KRaftControlRecordStateMachine {
      *
      * @param staticVoterSet the set of voter statically configured
      * @param log the on disk topic partition
-     * @param serde the record decoder for data records
      * @param maxBatchSizeBytes the maximum size of record batch
      * @param logContext the log context
      */
     public KRaftControlRecordStateMachine(
         VoterSet staticVoterSet,
         RaftLog log,
-        RecordSerde<?> serde,
         int maxBatchSizeBytes,
         LogContext logContext,
         KafkaRaftMetrics kafkaRaftMetrics,
@@ -96,7 +94,6 @@ public final class KRaftControlRecordStateMachine {
         this.logContext = logContext;
         this.log = log;
         this.voterSetHistory = new VoterSetHistory(staticVoterSet, logContext);
-        this.serde = serde;
         this.maxBatchSizeBytes = maxBatchSizeBytes;
         this.logger = logContext.logger(getClass());
         this.kafkaRaftMetrics = kafkaRaftMetrics;
@@ -126,6 +123,9 @@ public final class KRaftControlRecordStateMachine {
         synchronized (kraftVersionHistory) {
             kraftVersionHistory.truncateNewEntries(endOffset);
         }
+
+        // Rewind the read cursor so that records appended in the truncated range are read again
+        nextOffset = Math.min(nextOffset, endOffset);
 
         kafkaRaftMetrics.updateNumVoters(voterSetHistory.lastValue().size());
         if (!staticVoterSet.isEmpty() && voterSetHistory.lastEntry().isEmpty()) {
@@ -237,7 +237,7 @@ public final class KRaftControlRecordStateMachine {
                 );
                 try (RecordsIterator<?> iterator = new RecordsIterator<>(
                         info.records,
-                        serde,
+                        RecordsDecodingStrategy.controlOnly(),
                         bufferSupplier,
                         maxBatchSizeBytes,
                         true, // Validate batch CRC
@@ -267,9 +267,8 @@ public final class KRaftControlRecordStateMachine {
 
             // Load the snapshot since the listener is at the start of the log or the log doesn't have the next entry.
             try (BufferSupplier bufferSupplier = BufferSupplier.create();
-                 SnapshotReader<?> reader = RecordsSnapshotReader.of(
+                 SnapshotReader<?> reader = RecordsSnapshotReader.ofControlOnly(
                     rawSnapshot,
-                    serde,
                     bufferSupplier,
                     maxBatchSizeBytes,
                     true, // Validate batch CRC

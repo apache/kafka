@@ -171,6 +171,7 @@ import org.apache.kafka.common.message.MetadataRequestData;
 import org.apache.kafka.common.message.RemoveRaftVoterRequestData;
 import org.apache.kafka.common.message.RenewDelegationTokenRequestData;
 import org.apache.kafka.common.message.UnregisterBrokerRequestData;
+import org.apache.kafka.common.message.UnregisterControllerRequestData;
 import org.apache.kafka.common.message.UpdateFeaturesRequestData;
 import org.apache.kafka.common.message.UpdateFeaturesResponseData.UpdatableFeatureResult;
 import org.apache.kafka.common.metrics.KafkaMetric;
@@ -252,6 +253,8 @@ import org.apache.kafka.common.requests.RenewDelegationTokenRequest;
 import org.apache.kafka.common.requests.RenewDelegationTokenResponse;
 import org.apache.kafka.common.requests.UnregisterBrokerRequest;
 import org.apache.kafka.common.requests.UnregisterBrokerResponse;
+import org.apache.kafka.common.requests.UnregisterControllerRequest;
+import org.apache.kafka.common.requests.UnregisterControllerResponse;
 import org.apache.kafka.common.requests.UpdateFeaturesRequest;
 import org.apache.kafka.common.requests.UpdateFeaturesResponse;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
@@ -270,6 +273,7 @@ import org.apache.kafka.common.utils.internals.ProducerIdAndEpoch;
 
 import org.slf4j.Logger;
 
+import java.net.InetSocketAddress;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
@@ -578,6 +582,7 @@ public class KafkaAdminClient extends AdminClient {
             boolean usingBootstrapControllers = determineBootstrapType(config);
             AdminMetadataManager metadataManager = new AdminMetadataManager(logContext,
                 config.getLong(AdminClientConfig.RETRY_BACKOFF_MS_CONFIG),
+                config.getLong(AdminClientConfig.RETRY_BACKOFF_MAX_MS_CONFIG),
                 config.getLong(AdminClientConfig.METADATA_MAX_AGE_CONFIG),
                 usingBootstrapControllers);
 
@@ -586,10 +591,21 @@ public class KafkaAdminClient extends AdminClient {
                 ? config.getList(AdminClientConfig.BOOTSTRAP_CONTROLLERS_CONFIG)
                 : config.getList(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG);
 
-            // Don't create bootstrap cluster here - let NetworkClient.ensureBootstrapped() handle it
-            // during the first poll after DNS resolution succeeds
+            // bootstrap.resolve.timeout.ms=0 resolves DNS synchronously here and primes the
+            // metadata manager, so any DNS failure surfaces as a ConfigException and no admin
+            // client instance is created. A positive value opts in to asynchronous bootstrap
+            // resolution, where resolution is deferred to the first poll.
+            if (config.getLong(CommonClientConfigs.BOOTSTRAP_RESOLVE_TIMEOUT_MS_CONFIG) == 0L) {
+                List<InetSocketAddress> addresses = ClientUtils.parseAndValidateAddresses(
+                    bootstrapAddressesToUse,
+                    config.getString(CommonClientConfigs.CLIENT_DNS_LOOKUP_CONFIG));
+                metadataManager.update(Cluster.bootstrap(addresses), time.milliseconds());
+            }
+            // Otherwise, let NetworkClient.ensureBootstrapped() handle it during the first poll
+            // after DNS resolution succeeds.
             List<MetricsReporter> reporters = CommonClientConfigs.metricsReporters(clientId, config);
-            clientTelemetryReporter = CommonClientConfigs.telemetryReporter(clientId, config);
+            Uuid clientInstanceId = Uuid.randomUuid();
+            clientTelemetryReporter = CommonClientConfigs.telemetryReporter(clientId, clientInstanceId, config);
             clientTelemetryReporter.ifPresent(reporters::add);
             Map<String, String> metricTags = Collections.singletonMap("client-id", clientId);
             MetricConfig metricConfig = new MetricConfig().samples(config.getInt(AdminClientConfig.METRICS_NUM_SAMPLES_CONFIG))
@@ -603,6 +619,7 @@ public class KafkaAdminClient extends AdminClient {
             networkClient = ClientUtils.createNetworkClient(config,
                 bootstrapAddressesToUse,
                 clientId,
+                clientInstanceId,
                 metrics,
                 "admin-client",
                 logContext,
@@ -628,11 +645,12 @@ public class KafkaAdminClient extends AdminClient {
     static KafkaAdminClient createInternal(AdminClientConfig config,
                                            AdminMetadataManager metadataManager,
                                            KafkaClient client,
+                                           Uuid clientInstanceId,
                                            Time time) {
         Metrics metrics = null;
         String clientId = generateClientId(config);
         List<MetricsReporter> reporters = CommonClientConfigs.metricsReporters(clientId, config);
-        Optional<ClientTelemetryReporter> clientTelemetryReporter = CommonClientConfigs.telemetryReporter(clientId, config);
+        Optional<ClientTelemetryReporter> clientTelemetryReporter = CommonClientConfigs.telemetryReporter(clientId, clientInstanceId, config);
         clientTelemetryReporter.ifPresent(reporters::add);
 
         try {
@@ -779,7 +797,8 @@ public class KafkaAdminClient extends AdminClient {
             if (metadataRecoveryStrategy == MetadataRecoveryStrategy.REBOOTSTRAP
                 && metadataManager.isBootstrapped()
                 && !leastLoadedNode.hasNodeAvailableOrConnectionReady()) {
-                metadataManager.rebootstrap(now);
+                // NetworkClient rebootstraps on its next poll, closing all connections
+                metadataManager.initiateRebootstrap();
             }
 
             return leastLoadedNode.node();
@@ -815,7 +834,7 @@ public class KafkaAdminClient extends AdminClient {
             // metadata update and hope it appears.  This behavior is useful for avoiding
             // flaky behavior in tests when the cluster is starting up and not all nodes
             // have appeared.
-            metadataManager.requestUpdate();
+            metadataManager.requestUpdate(false);
             return null;
         }
 
@@ -845,7 +864,7 @@ public class KafkaAdminClient extends AdminClient {
                 (metadataManager.controller() != null)) {
                 return metadataManager.controller();
             }
-            metadataManager.requestUpdate();
+            metadataManager.requestUpdate(false);
             return null;
         }
 
@@ -866,7 +885,7 @@ public class KafkaAdminClient extends AdminClient {
                 // In that case, we will postpone node assignment.
                 return client.leastLoadedNode(time.milliseconds()).node();
             }
-            metadataManager.requestUpdate();
+            metadataManager.requestUpdate(false);
             return null;
         }
 
@@ -881,19 +900,13 @@ public class KafkaAdminClient extends AdminClient {
      * bootstrap.controllers.
      */
     private class LeastLoadedBrokerOrActiveKController implements NodeProvider {
+        private final NodeProvider delegate = metadataManager.usingBootstrapControllers()
+                ? new ControllerNodeProvider()
+                : new LeastLoadedNodeProvider();
+
         @Override
         public Node provide() {
-            if (metadataManager.isReady()) {
-                if (metadataManager.usingBootstrapControllers()) {
-                    return metadataManager.controller();
-                } else {
-                    // This may return null if all nodes are busy.
-                    // In that case, we will postpone node assignment.
-                    return client.leastLoadedNode(time.milliseconds()).node();
-                }
-            }
-            metadataManager.requestUpdate();
-            return null;
+            return delegate.provide();
         }
 
         @Override
@@ -1579,6 +1592,11 @@ public class KafkaAdminClient extends AdminClient {
 
                 // Choose nodes for our pending calls.
                 pollTimeout = Math.min(pollTimeout, maybeDrainPendingCalls(now));
+                // The metadata refresh backoff only grows while calls are waiting for a node
+                // assignment. Once no call is waiting, whether the calls were assigned nodes
+                // or timed out, the next call to wait starts from the initial backoff.
+                if (pendingCalls.isEmpty())
+                    metadataManager.resetEquivalentResponseBackoff();
                 long metadataFetchDelayMs = metadataManager.metadataFetchDelayMs(now);
                 if (metadataFetchDelayMs == 0) {
                     metadataManager.transitionToUpdatePending(now);
@@ -1775,10 +1793,14 @@ public class KafkaAdminClient extends AdminClient {
                     MetadataResponse response = (MetadataResponse) abstractResponse;
                     long now = time.milliseconds();
 
-                    if (response.topLevelError() == Errors.REBOOTSTRAP_REQUIRED)
-                        metadataManager.initiateRebootstrap();
-                    else
+                    if (response.topLevelError() == Errors.REBOOTSTRAP_REQUIRED) {
+                        if (metadataRecoveryStrategy == MetadataRecoveryStrategy.REBOOTSTRAP)
+                            metadataManager.initiateRebootstrap();
+                        else
+                            metadataManager.updateFailed(Errors.REBOOTSTRAP_REQUIRED.exception());
+                    } else {
                         metadataManager.update(response.buildCluster(), now);
+                    }
 
                     // Unassign all unsent requests after a metadata refresh to allow for a new
                     // destination to be selected from the new metadata
@@ -3609,6 +3631,7 @@ public class KafkaAdminClient extends AdminClient {
                             return new ListGroupsRequest.Builder(new ListGroupsRequestData()
                                 .setTypesFilter(groupTypes)
                                 .setStatesFilter(groupStates)
+                                .setRequireCommittedOffsets(options.requireCommittedOffsets())
                             );
                         }
 
@@ -4264,7 +4287,7 @@ public class KafkaAdminClient extends AdminClient {
 
     private void handleNotControllerError(Errors error) throws ApiException {
         metadataManager.clearController();
-        metadataManager.requestUpdate();
+        metadataManager.requestUpdate(true);
         throw error.exception();
     }
 
@@ -4933,6 +4956,48 @@ public class KafkaAdminClient extends AdminClient {
         };
         runnable.call(call, now);
         return new UnregisterBrokerResult(future);
+    }
+
+    @Override
+    public UnregisterControllerResult unregisterController(int controllerId, UnregisterControllerOptions options) {
+        final KafkaFutureImpl<Void> future = new KafkaFutureImpl<>();
+        final long now = time.milliseconds();
+        final Call call = new Call("unregisterController", calcDeadlineMs(now, options.timeoutMs()),
+            new LeastLoadedBrokerOrActiveKController()) {
+
+            @Override
+            UnregisterControllerRequest.Builder createRequest(int timeoutMs) {
+                UnregisterControllerRequestData data =
+                    new UnregisterControllerRequestData().setControllerId(controllerId);
+                return new UnregisterControllerRequest.Builder(data);
+            }
+
+            @Override
+            void handleResponse(AbstractResponse abstractResponse) {
+                final UnregisterControllerResponse response =
+                    (UnregisterControllerResponse) abstractResponse;
+                Errors error = Errors.forCode(response.data().errorCode());
+                switch (error) {
+                    case NONE:
+                        future.complete(null);
+                        break;
+                    case REQUEST_TIMED_OUT:
+                        throw error.exception(response.data().errorMessage());
+                    default:
+                        log.error("Unregister controller request for controller ID {} failed: {}",
+                            controllerId, response.data().errorMessage());
+                        future.completeExceptionally(error.exception(response.data().errorMessage()));
+                        break;
+                }
+            }
+
+            @Override
+            void handleFailure(Throwable throwable) {
+                future.completeExceptionally(throwable);
+            }
+        };
+        runnable.call(call, now);
+        return new UnregisterControllerResult(future);
     }
 
     @Override

@@ -24,7 +24,6 @@ import org.apache.kafka.clients.admin.UserScramCredentialUpsertion;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.GroupProtocol;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
-import org.apache.kafka.common.errors.SaslAuthenticationException;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.test.ClusterInstance;
@@ -38,7 +37,6 @@ import org.junit.jupiter.api.function.Executable;
 
 import java.io.File;
 import java.io.IOException;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -59,6 +57,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
     serverProperties = {
         @ClusterConfigProperty(key = OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG, value = "1"),
         @ClusterConfigProperty(key = SASL_ENABLED_MECHANISMS_CONFIG, value = "PLAIN,SCRAM-SHA-256"),
+        @ClusterConfigProperty(key = "listener.name.external.scram-sha-256.sasl.jaas.config",
+            value = "org.apache.kafka.common.security.scram.ScramLoginModule required;"),
         @ClusterConfigProperty(key = ALLOW_EVERYONE_IF_NO_ACL_IS_FOUND_CONFIG, value = "true"),
     }
 )
@@ -113,19 +113,13 @@ public class ConsumerGroupCommandSaslAuthenticationTest {
         createScramCredential(SCRAM_USER, SCRAM_PASSWORD);
         try (
             ConsumerGroupCommand.ConsumerGroupService consumerGroupService = prepareConsumerGroupService();
-            KafkaConsumer<byte[], byte[]> consumer = createScramConsumer(groupProtocol)
+            AutoCloseable consumerExecutor = ConsumerGroupCommandTestUtils.buildConsumers(
+                1,
+                false,
+                TOPIC,
+                () -> createScramConsumer(groupProtocol)
+            )
         ) {
-            consumer.subscribe(List.of(TOPIC));
-
-            TestUtils.waitForCondition(() -> {
-                try {
-                    consumer.poll(Duration.ofMillis(1000));
-                    return true;
-                } catch (SaslAuthenticationException ignored) {
-                    return false;
-                }
-            }, "failed to poll data with authentication");
-
             TestUtils.waitForCondition(
                 () -> consumerGroupService.listConsumerGroups().size() == 1,
                 "failed to find consumer group after successful poll"

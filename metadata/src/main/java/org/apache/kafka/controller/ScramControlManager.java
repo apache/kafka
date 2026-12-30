@@ -30,12 +30,12 @@ import org.apache.kafka.common.security.scram.internals.ScramFormatter;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
 import org.apache.kafka.server.common.MetadataVersion;
+import org.apache.kafka.server.mutable.BoundedList;
 import org.apache.kafka.timeline.SnapshotRegistry;
 import org.apache.kafka.timeline.TimelineHashMap;
 
 import org.slf4j.Logger;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -56,10 +56,12 @@ import static org.apache.kafka.common.protocol.Errors.UNSUPPORTED_VERSION;
  */
 public class ScramControlManager {
     static final int MAX_ITERATIONS = 16384;
+    static final int MAX_SALT_LENGTH = 1024;
 
     static class Builder {
         private LogContext logContext = null;
         private SnapshotRegistry snapshotRegistry = null;
+        private int maxRecordsPerBatch;
 
         Builder setLogContext(LogContext logContext) {
             this.logContext = logContext;
@@ -71,11 +73,20 @@ public class ScramControlManager {
             return this;
         }
 
+        Builder setMaxRecordsPerBatch(int maxRecordsPerBatch) {
+            this.maxRecordsPerBatch = maxRecordsPerBatch;
+            return this;
+        }
+
         ScramControlManager build() {
+            if (maxRecordsPerBatch <= 0) {
+                throw new IllegalStateException("Max records per batch must be greater than zero");
+            }
             if (logContext == null) logContext = new LogContext();
             if (snapshotRegistry == null) snapshotRegistry = new SnapshotRegistry(logContext);
             return new ScramControlManager(logContext,
-                snapshotRegistry);
+                snapshotRegistry,
+                maxRecordsPerBatch);
         }
     }
 
@@ -163,13 +174,16 @@ public class ScramControlManager {
 
     private final Logger log;
     private final TimelineHashMap<ScramCredentialKey, ScramCredentialValue> credentials;
+    private final int maxRecordsPerBatch;
 
     private ScramControlManager(
         LogContext logContext,
-        SnapshotRegistry snapshotRegistry
+        SnapshotRegistry snapshotRegistry,
+        int maxRecordsPerBatch
     ) {
         this.log = logContext.logger(ScramControlManager.class);
         this.credentials = new TimelineHashMap<>(snapshotRegistry, 0);
+        this.maxRecordsPerBatch = maxRecordsPerBatch;
     }
 
     /*
@@ -227,7 +241,7 @@ public class ScramControlManager {
             }
         }
         AlterUserScramCredentialsResponseData response = new AlterUserScramCredentialsResponseData();
-        List<ApiMessageAndVersion> records = new ArrayList<>();
+        List<ApiMessageAndVersion> records = BoundedList.newArrayBacked(maxRecordsPerBatch);
         for (ScramCredentialDeletion deletion : userToDeletion.values()) {
             response.results().add(new AlterUserScramCredentialsResult().
                 setUser(deletion.name()).
@@ -291,8 +305,20 @@ public class ScramControlManager {
             return new ApiError(UNACCEPTABLE_CREDENTIAL, "Too few iterations");
         } else if (upsertion.iterations() > MAX_ITERATIONS) {
             return new ApiError(UNACCEPTABLE_CREDENTIAL, "Too many iterations");
+        } else if (upsertion.salt().length > MAX_SALT_LENGTH) {
+            return new ApiError(UNACCEPTABLE_CREDENTIAL, "Salt is too long");
+        } else if (upsertion.saltedPassword().length != saltedPasswordLength(mechanism)) {
+            return new ApiError(UNACCEPTABLE_CREDENTIAL, "Invalid salted password length");
         }
         return ApiError.NONE;
+    }
+
+    private static int saltedPasswordLength(ScramMechanism mechanism) {
+        return switch (mechanism) {
+            case SCRAM_SHA_256 -> 32;
+            case SCRAM_SHA_512 -> 64;
+            default -> -1;
+        };
     }
 
     ApiError validateDeletion(ScramCredentialDeletion deletion) {

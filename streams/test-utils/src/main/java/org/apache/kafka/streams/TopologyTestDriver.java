@@ -261,7 +261,7 @@ public class TopologyTestDriver implements Closeable {
         public void onRestoreStart(final TopicPartition topicPartition, final String storeName, final long startingOffset, final long endingOffset) {}
 
         @Override
-        public void onBatchRestored(final TopicPartition topicPartition, final String storeName, final long batchEndOffset, final long numRestored) {}
+        public void onBatchRestored(final TopicPartition topicPartition, final String storeName, final long lastBatchOffset, final long numRestored) {}
 
         @Override
         public void onRestoreEnd(final TopicPartition topicPartition, final String storeName, final long totalRestored) {}
@@ -376,8 +376,36 @@ public class TopologyTestDriver implements Closeable {
             logContext
         );
 
-        setupGlobalTask(mockWallClockTime, streamsConfig, streamsMetrics, cache);
-        setupTask(streamsConfig, streamsMetrics, cache, internalTopologyBuilder.topologyConfigs().getTaskConfig());
+        try {
+            setupGlobalTask(mockWallClockTime, streamsConfig, streamsMetrics, cache);
+            setupTask(streamsConfig, streamsMetrics, cache, internalTopologyBuilder.topologyConfigs().getTaskConfig());
+        } catch (final Throwable e) {
+            // the caller gets no driver to close
+            closeStateManagers(e);
+            throw e;
+        }
+    }
+
+    private void closeStateManagers(final Throwable cause) {
+        if (task != null) {
+            // not the task, as its dirty close deletes the task directory under exactly-once
+            closeAndSuppress(task.stateManager()::close, cause);
+        }
+        if (globalStateManager != null) {
+            closeAndSuppress(globalStateManager::close, cause);
+        }
+    }
+
+    // a step that fails does not keep the next ones from running
+    private static void closeAndSuppress(final AutoCloseable step, final Throwable cause) {
+        try {
+            step.close();
+        } catch (final Throwable e) {
+            // an exception cannot suppress itself
+            if (e != cause) {
+                cause.addSuppressed(e);
+            }
+        }
     }
 
     private static void logIfTaskIdleEnabled(final StreamsConfig streamsConfig) {
@@ -427,7 +455,7 @@ public class TopologyTestDriver implements Closeable {
             offsetsByTopicOrPatternPartition.put(tp, new AtomicLong());
         }
 
-        stateDirectory = new StateDirectory(streamsConfig, mockWallClockTime, internalTopologyBuilder.hasPersistentStores(), false);
+        stateDirectory = new StateDirectory(streamsConfig, mockWallClockTime, internalTopologyBuilder.hasPersistentStores());
     }
 
     private void setupGlobalTask(final Time mockWallClockTime,
@@ -453,7 +481,8 @@ public class TopologyTestDriver implements Closeable {
                 globalConsumer,
                 stateDirectory,
                 stateRestoreListener,
-                streamsConfig
+                streamsConfig,
+                () -> false
             );
 
             final GlobalProcessorContextImpl globalProcessorContext =
@@ -616,6 +645,10 @@ public class TopologyTestDriver implements Closeable {
             while (task.hasRecordsQueued() && task.isProcessable(mockWallClockTime.milliseconds())) {
                 // Process the record ...
                 task.process(mockWallClockTime.milliseconds());
+                // flush terminal e2e latency for the record just processed, mirroring the end-of-batch
+                // flush in TaskExecutor; the mock clock only advances via advanceWallClockTime, so this
+                // second read returns the same value the record was processed with
+                task.maybeFlushTerminalE2ELatency(mockWallClockTime.milliseconds());
                 task.maybePunctuateStreamTime();
                 commit(task.prepareCommit(true));
                 task.postCommit(true);

@@ -265,6 +265,17 @@ public interface RaftClient<T> extends AutoCloseable {
     KRaftVersion kraftVersion();
 
     /**
+     * Returns the latest set of voters, even if it hasn't been committed durably to Raft.
+     *
+     * When the kraft.version is 0, the set of voters is the one configured in
+     * {@code controller.quorum.voters} and it never changes. When the kraft.version is 1, the set
+     * of voters is the one from the latest {@code VotersRecord} in the log or snapshot.
+     *
+     * @return the latest set of voters
+     */
+    VoterSet latestVoterSet();
+
+    /**
      * Request that the leader to upgrade the kraft version.
      *
      * @param epoch the current epoch
@@ -277,4 +288,16 @@ public interface RaftClient<T> extends AutoCloseable {
         KRaftVersion version,
         boolean validateOnly
     );
+
+    /**
+     * Returns the node information of the current leader for a given listener.
+     *
+     * @param listenerName the name of the listener
+     * @return the node information if the leader is known and has an endpoint for the listener,
+     *         otherwise {@code Optional.empty()}
+     */
+    default Optional<Node> leaderNode(ListenerName listenerName) {
+        var leaderId = leaderAndEpoch().leaderId();
+        return leaderId.isPresent() ? voterNode(leaderId.getAsInt(), listenerName) : Optional.empty();
+    }
 }

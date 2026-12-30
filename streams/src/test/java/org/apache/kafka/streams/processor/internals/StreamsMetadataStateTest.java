@@ -22,7 +22,7 @@ import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.common.serialization.Serializer;
-import org.apache.kafka.common.utils.internals.LogContext;
+import org.apache.kafka.streams.FixedPartitionPartitioner;
 import org.apache.kafka.streams.KeyQueryMetadata;
 import org.apache.kafka.streams.StreamsBuilder;
 import org.apache.kafka.streams.StreamsMetadata;
@@ -78,7 +78,6 @@ public class StreamsMetadataStateTest {
     private TopicPartition topic4P0;
     private Map<TopicPartition, PartitionInfo> partitionInfos;
     private final String globalTable = "global-table";
-    private final LogContext logContext = new LogContext(String.format("test [%s] ", "StreamsMetadataStateTest"));
     private StreamPartitioner<String, Object> partitioner;
     private Set<String> storeNames;
 
@@ -134,9 +133,9 @@ public class StreamsMetadataStateTest {
 
         final TopologyMetadata topologyMetadata = new TopologyMetadata(TopologyWrapper.getInternalTopologyBuilder(builder.build()), new DummyStreamsConfig());
         topologyMetadata.buildAndRewriteTopology();
-        metadataState = new StreamsMetadataState(topologyMetadata, hostOne, logContext);
+        metadataState = new StreamsMetadataState(topologyMetadata, hostOne);
         metadataState.onChange(hostToActivePartitions, hostToStandbyPartitions, partitionInfos);
-        partitioner = new FixedPartitionPartitioner(1);
+        partitioner = new FixedPartitionPartitioner<>(1);
         storeNames = Set.of("table-one", "table-two", "merged-table", globalTable);
     }
 
@@ -144,8 +143,7 @@ public class StreamsMetadataStateTest {
     public void shouldNotThrowExceptionWhenOnChangeNotCalled() {
         final Collection<StreamsMetadata> metadata = new StreamsMetadataState(
             new TopologyMetadata(TopologyWrapper.getInternalTopologyBuilder(builder.build()), new DummyStreamsConfig()),
-            hostOne,
-            logContext
+            hostOne
         ).allMetadataForStore("store");
         assertEquals(0, metadata.size());
     }
@@ -307,7 +305,7 @@ public class StreamsMetadataStateTest {
                 "merged-table",
                 "the-key",
                 new RecordHeaders(),
-                new FixedPartitionPartitioner(2)
+                new FixedPartitionPartitioner<>(2)
         );
 
         assertEquals(expected, actual);
@@ -410,8 +408,7 @@ public class StreamsMetadataStateTest {
     public void shouldGetAnyHostForGlobalStoreByKeyIfMyHostUnknown() {
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(TopologyWrapper.getInternalTopologyBuilder(builder.build()), new DummyStreamsConfig()),
-            StreamsMetadataState.UNKNOWN_HOST,
-            logContext
+            StreamsMetadataState.UNKNOWN_HOST
         );
         streamsMetadataState.onChange(hostToActivePartitions, hostToStandbyPartitions, partitionInfos);
         assertNotNull(streamsMetadataState.keyQueryMetadataForKey(
@@ -438,8 +435,7 @@ public class StreamsMetadataStateTest {
     public void shouldGetAnyHostForGlobalStoreByKeyAndPartitionerIfMyHostUnknown() {
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(TopologyWrapper.getInternalTopologyBuilder(builder.build()), new DummyStreamsConfig()),
-            StreamsMetadataState.UNKNOWN_HOST,
-            logContext
+            StreamsMetadataState.UNKNOWN_HOST
         );
         streamsMetadataState.onChange(hostToActivePartitions, hostToStandbyPartitions, partitionInfos);
         assertNotNull(streamsMetadataState.keyQueryMetadataForKey(
@@ -518,25 +514,6 @@ public class StreamsMetadataStateTest {
             partitions.add(0);
             partitions.add(1);
             return Optional.of(partitions);
-        }
-    }
-
-    private static class FixedPartitionPartitioner implements StreamPartitioner<String, Object> {
-        private final int partition;
-
-        FixedPartitionPartitioner(final int partition) {
-            this.partition = partition;
-        }
-
-        @SuppressWarnings("removal")
-        @Override
-        public Optional<Set<Integer>> partitions(final String topic, final String key, final Object value, final int numPartitions) {
-            throw new AssertionError("Deprecated 4-argument partitions method was called instead of 5-argument method containing headers.");
-        }
-
-        @Override
-        public Optional<Set<Integer>> partitions(final String topic, final String key, final Object value, final Headers headers, final int numPartitions) {
-            return Optional.of(Collections.singleton(partition));
         }
     }
 }

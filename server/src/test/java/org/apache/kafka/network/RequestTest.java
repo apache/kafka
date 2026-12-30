@@ -22,32 +22,49 @@ import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.config.TopicConfig;
 import org.apache.kafka.common.config.types.Password;
 import org.apache.kafka.common.memory.MemoryPool;
+import org.apache.kafka.common.message.AlterUserScramCredentialsRequestData;
+import org.apache.kafka.common.message.AlterUserScramCredentialsRequestData.ScramCredentialUpsertion;
+import org.apache.kafka.common.message.CreateDelegationTokenResponseData;
 import org.apache.kafka.common.message.CreateTopicsRequestData;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopic;
 import org.apache.kafka.common.message.CreateTopicsResponseData;
+import org.apache.kafka.common.message.DescribeDelegationTokenResponseData;
+import org.apache.kafka.common.message.DescribeDelegationTokenResponseData.DescribedDelegationToken;
+import org.apache.kafka.common.message.ExpireDelegationTokenRequestData;
 import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData;
 import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData.AlterConfigsResource;
 import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData.AlterableConfig;
 import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData.AlterableConfigCollection;
+import org.apache.kafka.common.message.RenewDelegationTokenRequestData;
+import org.apache.kafka.common.message.SaslAuthenticateRequestData;
+import org.apache.kafka.common.message.SaslAuthenticateResponseData;
 import org.apache.kafka.common.network.ClientInformation;
 import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.network.Send;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.protocol.Message;
 import org.apache.kafka.common.requests.AbstractRequest;
 import org.apache.kafka.common.requests.AbstractResponse;
 import org.apache.kafka.common.requests.AlterConfigsRequest;
 import org.apache.kafka.common.requests.AlterConfigsRequest.Config;
 import org.apache.kafka.common.requests.AlterConfigsRequest.ConfigEntry;
+import org.apache.kafka.common.requests.AlterUserScramCredentialsRequest;
 import org.apache.kafka.common.requests.ByteBufferChannel;
+import org.apache.kafka.common.requests.CreateDelegationTokenResponse;
 import org.apache.kafka.common.requests.CreateTopicsRequest;
 import org.apache.kafka.common.requests.CreateTopicsResponse;
+import org.apache.kafka.common.requests.DescribeDelegationTokenResponse;
 import org.apache.kafka.common.requests.EnvelopeRequest;
 import org.apache.kafka.common.requests.EnvelopeResponse;
+import org.apache.kafka.common.requests.ExpireDelegationTokenRequest;
 import org.apache.kafka.common.requests.IncrementalAlterConfigsRequest;
 import org.apache.kafka.common.requests.MetadataRequest;
+import org.apache.kafka.common.requests.RenewDelegationTokenRequest;
 import org.apache.kafka.common.requests.RequestContext;
 import org.apache.kafka.common.requests.RequestHeader;
+import org.apache.kafka.common.requests.SaslAuthenticateRequest;
+import org.apache.kafka.common.requests.SaslAuthenticateResponse;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.security.auth.KafkaPrincipalSerde;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
@@ -66,6 +83,9 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -92,6 +112,7 @@ import static org.mockito.Mockito.mock;
 public class RequestTest {
 
     private static final String SENSITIVE_VALUE = "secret";
+    private static final byte[] SENSITIVE_BYTES = Utils.utf8(SENSITIVE_VALUE);
 
     private final RequestChannelMetrics requestChannelMetrics = mock(RequestChannelMetrics.class);
     private final KafkaPrincipalSerde principalSerde = new KafkaPrincipalSerde() {
@@ -281,6 +302,68 @@ public class RequestTest {
         assertTrue(isValidJson(RequestConvertToJson.request(alterConfigs.loggableRequest()).toString()));
     }
 
+    @Test
+    public void testLoggableRequests() {
+        List<AbstractRequest> requests = new ArrayList<>(forwardableRequestsWithSensitiveBytes());
+        requests.add(new SaslAuthenticateRequest.Builder(
+            new SaslAuthenticateRequestData().setAuthBytes(SENSITIVE_BYTES)).build());
+        for (AbstractRequest body : requests) {
+            Request req = request(body);
+            assertSensitiveBytesNotLogged(req);
+            assertEquals(body.data(), req.body().data());
+        }
+    }
+
+    @Test
+    public void testLoggableForwardedRequests() throws UnknownHostException {
+        for (AbstractRequest body : forwardableRequestsWithSensitiveBytes()) {
+            Request forwarded = buildUnwrappedEnvelopeRequest(body);
+            assertSensitiveBytesNotLogged(forwarded);
+            assertEquals(body.data(), forwarded.body().data());
+
+            Request envelope = forwarded.envelope().orElseThrow();
+            assertEquals("", RequestConvertToJson.request(envelope.loggableRequest()).get("requestData").asText());
+            assertTrue(envelope.body(EnvelopeRequest.class).requestData().hasRemaining());
+        }
+    }
+
+    @Test
+    public void testLoggableResponses() {
+        String tokenId = "token-id";
+        List<AbstractResponse> responses = List.of(
+            new CreateDelegationTokenResponse(new CreateDelegationTokenResponseData()
+                .setTokenId(tokenId).setHmac(SENSITIVE_BYTES)),
+            new DescribeDelegationTokenResponse(new DescribeDelegationTokenResponseData()
+                .setTokens(List.of(new DescribedDelegationToken().setTokenId(tokenId).setHmac(SENSITIVE_BYTES)))),
+            new SaslAuthenticateResponse(new SaslAuthenticateResponseData().setAuthBytes(SENSITIVE_BYTES)));
+        for (AbstractResponse response : responses) {
+            Message original = response.data().duplicate();
+            String json = RequestConvertToJson.response(
+                Request.loggableResponse(response), response.apiKey().latestVersion()).toString();
+            assertFalse(json.contains(Base64.getEncoder().encodeToString(SENSITIVE_BYTES)), json);
+            assertFalse(json.contains(tokenId), json);
+            assertEquals(original, response.data());
+        }
+    }
+
+    private List<AbstractRequest> forwardableRequestsWithSensitiveBytes() {
+        AlterUserScramCredentialsRequestData scramData = new AlterUserScramCredentialsRequestData();
+        scramData.upsertions().add(new ScramCredentialUpsertion()
+            .setName("user").setMechanism((byte) 1).setIterations(4096)
+            .setSalt(SENSITIVE_BYTES).setSaltedPassword(SENSITIVE_BYTES));
+        return List.of(
+            new AlterUserScramCredentialsRequest.Builder(scramData).build(),
+            new RenewDelegationTokenRequest.Builder(new RenewDelegationTokenRequestData().setHmac(SENSITIVE_BYTES)).build(),
+            new ExpireDelegationTokenRequest.Builder(new ExpireDelegationTokenRequestData().setHmac(SENSITIVE_BYTES)).build());
+    }
+
+    private void assertSensitiveBytesNotLogged(Request req) {
+        String desc = req.requestDesc(true);
+        assertFalse(desc.contains(Arrays.toString(SENSITIVE_BYTES)), desc);
+        String json = RequestConvertToJson.request(req.loggableRequest()).toString();
+        assertFalse(json.contains(Base64.getEncoder().encodeToString(SENSITIVE_BYTES)), json);
+    }
+
     @ParameterizedTest
     @EnumSource(value = Errors.class, names = {"NONE", "CLUSTER_AUTHORIZATION_FAILED", "NOT_CONTROLLER"})
     public void testBuildEnvelopeResponse(Errors error) throws UnknownHostException {
@@ -354,7 +437,8 @@ public class RequestTest {
         ByteBuffer envelopeBuffer = new EnvelopeRequest.Builder(
             requestBuffer,
             principalSerde.serialize(KafkaPrincipal.ANONYMOUS),
-            InetAddress.getLocalHost().getAddress()
+            InetAddress.getLocalHost().getAddress(),
+            ApiKeys.ENVELOPE.requestHeaderVersion(ApiKeys.ENVELOPE.latestVersion())
         ).build().serializeWithHeader(envelopeHeader);
 
         RequestHeader.parse(envelopeBuffer);

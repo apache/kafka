@@ -40,7 +40,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 public class ProducerMetadataTest {
     private static final long METADATA_IDLE_MS = 60 * 1000;
@@ -143,20 +142,10 @@ public class ProducerMetadataTest {
         metadata.updateWithCurrentRequestVersion(responseWithCurrentTopics(), false, time);
         assertTrue(metadata.timeToNextUpdate(time) > 0, "No update needed.");
         // first try with a max wait time of 0 and ensure that this returns back without waiting forever
-        try {
-            metadata.awaitUpdate(metadata.requestUpdate(true), Time.SYSTEM.timer(0));
-            fail("Wait on metadata update was expected to timeout, but it didn't");
-        } catch (TimeoutException te) {
-            // expected
-        }
+        assertThrows(TimeoutException.class, () -> metadata.awaitUpdate(metadata.requestUpdate(true), Time.SYSTEM.timer(0)), "Wait on metadata update was expected to timeout, but it didn't");
         // now try with a higher timeout value once
         final long twoSecondWait = 2000;
-        try {
-            metadata.awaitUpdate(metadata.requestUpdate(true), Time.SYSTEM.timer(twoSecondWait));
-            fail("Wait on metadata update was expected to timeout, but it didn't");
-        } catch (TimeoutException te) {
-            // expected
-        }
+        assertThrows(TimeoutException.class, () -> metadata.awaitUpdate(metadata.requestUpdate(true), Time.SYSTEM.timer(twoSecondWait)), "Wait on metadata update was expected to timeout, but it didn't");
     }
 
     @Test
@@ -302,6 +291,37 @@ public class ProducerMetadataTest {
         now += 1000;
         metadata.updateWithCurrentRequestVersion(responseWithTopics(Set.of(topic1, topic2)), false, now);
         assertFalse(metadata.updateRequested());
+    }
+
+    @Test
+    public void testRecheckOrRequestUpdate() {
+        long now = 10000;
+        String topic = "topic-1";
+
+        // No metadata yet: an update is requested and a wait version is returned.
+        ProducerMetadata.RecheckResult result = metadata.recheckOrRequestUpdate(topic, null, now);
+        assertFalse(result.isUsable());
+        assertNull(result.cluster());
+        assertNull(result.partitionsCount());
+        assertTrue(metadata.updateRequested());
+        assertEquals(metadata.updateVersion(), result.version());
+
+        // Once metadata arrives, the recheck returns the usable cluster and does not
+        // request another update.
+        metadata.updateWithCurrentRequestVersion(responseWithTopics(Collections.singleton(topic)), false, now);
+        assertFalse(metadata.updateRequested());
+        result = metadata.recheckOrRequestUpdate(topic, null, now);
+        assertTrue(result.isUsable());
+        assertEquals(1, result.partitionsCount());
+        assertEquals(1, result.cluster().partitionCountForTopic(topic));
+        assertFalse(metadata.updateRequested());
+
+        // A partition beyond the known count is not usable, so an update is requested.
+        result = metadata.recheckOrRequestUpdate(topic, 1, now);
+        assertFalse(result.isUsable());
+        assertEquals(1, result.partitionsCount());
+        assertTrue(metadata.updateRequested());
+        assertEquals(metadata.updateVersion(), result.version());
     }
 
     @Test

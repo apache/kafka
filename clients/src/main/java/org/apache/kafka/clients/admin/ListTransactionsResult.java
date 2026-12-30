@@ -24,9 +24,10 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * The result of the {@link Admin#listTransactions()} call.
@@ -43,17 +44,23 @@ public class ListTransactionsResult {
     /**
      * Get all transaction listings. If any of the underlying requests fail, then the future
      * returned from this method will also fail with the first encountered error.
+     * <p>
+     * Each transactional id appears at most once. If several brokers list it, the listing from the
+     * broker with the lowest id is returned. Use {@link #allByBrokerId()} for each broker's listings.
      *
      * @return A future containing the collection of transaction listings. The future completes
      *         when all transaction listings are available and fails after any non-retriable error.
      */
     public KafkaFuture<Collection<TransactionListing>> all() {
         return allByBrokerId().thenApply(map -> {
-            List<TransactionListing> allListings = new ArrayList<>();
-            for (Collection<TransactionListing> listings : map.values()) {
-                allListings.addAll(listings);
+            // Brokers are visited in id order so the listing kept for a duplicated id is deterministic.
+            Map<String, TransactionListing> listingsByTransactionalId = new LinkedHashMap<>();
+            for (Collection<TransactionListing> listings : new TreeMap<>(map).values()) {
+                for (TransactionListing listing : listings) {
+                    listingsByTransactionalId.putIfAbsent(listing.transactionalId(), listing);
+                }
             }
-            return allListings;
+            return new ArrayList<>(listingsByTransactionalId.values());
         });
     }
 
