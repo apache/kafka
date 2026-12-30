@@ -30,7 +30,7 @@ import org.apache.kafka.metadata.bootstrap.BootstrapMetadata
 import org.apache.kafka.metadata.properties.MetaPropertiesEnsemble.VerificationFlag.{REQUIRE_AT_LEAST_ONE_VALID, REQUIRE_METADATA_LOG_DIR}
 import org.apache.kafka.metadata.properties.{MetaProperties, MetaPropertiesEnsemble}
 import org.apache.kafka.raft.QuorumConfig
-import org.apache.kafka.server.{ProcessRole, ServerSocketFactory}
+import org.apache.kafka.server.{ProcessRole, Server => JServer, ServerSocketFactory}
 import org.apache.kafka.server.config.ServerTopicConfigSynonyms
 import org.apache.kafka.storage.internals.log.{LogConfig, UnifiedLog}
 import org.slf4j.Logger
@@ -56,7 +56,7 @@ class KafkaRaftServer(
   private val (metaPropsEnsemble, bootstrapMetadata) =
     KafkaRaftServer.initializeLogDirs(config, this.logger.underlying, this.logIdent)
 
-  private val metrics = Server.initializeMetrics(
+  private val metrics = JServer.initializeMetrics(
     config,
     time,
     metaPropsEnsemble.clusterId().get()
@@ -95,7 +95,7 @@ class KafkaRaftServer(
     // the controller endpoints are passed to the KRaft manager
     controller.foreach(_.startup())
     broker.foreach(_.startup())
-    AppInfoParser.registerAppInfo(Server.MetricsPrefix, config.brokerId.toString, metrics, time.milliseconds())
+    AppInfoParser.registerAppInfo(JServer.METRICS_PREFIX, config.brokerId.toString, metrics, time.milliseconds())
     info(KafkaBroker.STARTED_MESSAGE)
   }
 
@@ -105,7 +105,7 @@ class KafkaRaftServer(
     // stops the raft client early on, which would disrupt broker shutdown.
     broker.foreach(_.shutdown())
     controller.foreach(_.shutdown())
-    Utils.swallow(this.logger.underlying, () => AppInfoParser.unregisterAppInfo(Server.MetricsPrefix, config.brokerId.toString, metrics))
+    Utils.swallow(this.logger.underlying, () => AppInfoParser.unregisterAppInfo(JServer.METRICS_PREFIX, config.brokerId.toString, metrics))
   }
 
   override def awaitShutdown(): Unit = {

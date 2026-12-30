@@ -29,7 +29,7 @@ import org.apache.kafka.coordinator.group.GroupCoordinator
 import org.apache.kafka.metadata.{BrokerState, MetadataCache}
 import org.apache.kafka.server.quota.QuotaFactory
 import org.apache.kafka.security.CredentialProvider
-import org.apache.kafka.server.BrokerLifecycleManager
+import org.apache.kafka.server.{BrokerLifecycleManager, Server => JServer}
 import org.apache.kafka.server.authorizer.Authorizer
 import org.apache.kafka.server.common.NodeToControllerChannelManager
 import org.apache.kafka.server.log.remote.storage.RemoteLogManager
@@ -56,7 +56,7 @@ object KafkaBroker {
   private[server] def notifyMetricsReporters(clusterId: String,
                                              config: KafkaConfig,
                                              metricsReporters: Seq[AnyRef]): Unit = {
-    val metricsContext = Server.createKafkaMetricsContext(config, clusterId)
+    val metricsContext = JServer.createKafkaMetricsContext(config, clusterId)
     metricsReporters.foreach {
       case x: MetricsReporter => x.contextChange(metricsContext)
       case _ => //do nothing
@@ -110,7 +110,7 @@ trait KafkaBroker extends Logging {
 
   // For backwards compatibility, we need to keep older metrics tied
   // to their original name when this class was named `KafkaServer`
-  private val metricsGroup = new KafkaMetricsGroup(Server.MetricsPrefix, KafkaBroker.MetricsTypeName)
+  private val metricsGroup = new KafkaMetricsGroup(JServer.METRICS_PREFIX, KafkaBroker.MetricsTypeName)
 
   metricsGroup.newGauge("BrokerState", () => brokerState.value)
   metricsGroup.newGauge("ClusterId", () => clusterId)
