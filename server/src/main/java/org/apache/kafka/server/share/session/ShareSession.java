@@ -45,6 +45,8 @@ public class ShareSession {
     // This is used by the ShareSessionCache to store the last known size of this session.
     // If this is -1, the Session is not in the cache.
     private int cachedSize = -1;
+    // Set once the session is removed from the ShareSessionCache. Read by waiting share fetches without a lock.
+    private volatile boolean removed = false;
 
     /**
      * The share session.
@@ -95,6 +97,18 @@ public class ShareSession {
 
     public String connectionId() {
         return connectionId;
+    }
+
+    /**
+     * Whether the session was removed from the cache, for example because the member opened a new one on another
+     * connection. A share fetch of a removed session must not acquire records, as its response can be lost.
+     */
+    public boolean isRemoved() {
+        return removed;
+    }
+
+    void markRemoved() {
+        removed = true;
     }
 
     // Update the cached partition data based on the request.

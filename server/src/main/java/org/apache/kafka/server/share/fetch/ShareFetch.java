@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
 
 /**
  * The ShareFetch class is used to store the fetch parameters for a share fetch request.
@@ -77,6 +78,10 @@ public class ShareFetch {
      * The handler to update the failed share fetch metrics.
      */
     private final BrokerTopicStats brokerTopicStats;
+    /**
+     * Whether the share session of this fetch was removed since the fetch was sent.
+     */
+    private final BooleanSupplier sessionRemoved;
 
     /**
      * The partitions that had an error during the fetch.
@@ -94,6 +99,22 @@ public class ShareFetch {
         int maxFetchRecords,
         BrokerTopicStats brokerTopicStats
     ) {
+        this(fetchParams, groupId, memberId, future, topicIdPartitions, shareAcquireMode, batchSize, maxFetchRecords,
+            brokerTopicStats, () -> false);
+    }
+
+    public ShareFetch(
+        FetchParams fetchParams,
+        String groupId,
+        String memberId,
+        CompletableFuture<Map<TopicIdPartition, PartitionData>> future,
+        List<TopicIdPartition> topicIdPartitions,
+        byte shareAcquireMode,
+        int batchSize,
+        int maxFetchRecords,
+        BrokerTopicStats brokerTopicStats,
+        BooleanSupplier sessionRemoved
+    ) {
         this.fetchParams = fetchParams;
         this.groupId = groupId;
         this.memberId = memberId;
@@ -103,6 +124,7 @@ public class ShareFetch {
         this.batchSize = batchSize;
         this.maxFetchRecords = maxFetchRecords;
         this.brokerTopicStats = brokerTopicStats;
+        this.sessionRemoved = sessionRemoved;
     }
 
     public String groupId() {
@@ -157,6 +179,15 @@ public class ShareFetch {
      */
     public boolean isCompleted() {
         return future.isDone();
+    }
+
+    /**
+     * Check if the share session of this fetch was removed, for example because the member has reconnected. The
+     * response can then be lost, so the fetch must not acquire records.
+     * @return true if the share session of this fetch was removed, false otherwise.
+     */
+    public boolean isSessionRemoved() {
+        return sessionRemoved.getAsBoolean();
     }
 
     /**

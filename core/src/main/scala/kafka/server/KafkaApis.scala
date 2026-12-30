@@ -3628,6 +3628,7 @@ class KafkaApis(val requestChannel: RequestChannel,
       sharePartitionManagerInstance.fetchMessages(
         groupId,
         shareFetchRequest.data.memberId,
+        request.context.connectionId,
         params,
         shareFetchRequest.data.shareAcquireMode,
         shareFetchRequest.data.maxRecords,

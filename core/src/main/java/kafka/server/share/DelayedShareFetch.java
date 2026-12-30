@@ -297,6 +297,10 @@ public class DelayedShareFetch extends DelayedOperation {
         LinkedHashMap<TopicIdPartition, Long> topicPartitionData;
         // If tryComplete did not invoke forceComplete, so we need to check if we have any partitions to fetch.
         if (partitionsAcquired.isEmpty()) {
+            if (shareFetch.isSessionRemoved()) {
+                shareFetch.maybeComplete(Map.of());
+                return;
+            }
             topicPartitionData = acquirablePartitions(sharePartitions);
             // The TopicPartitionsAcquireTimeMs metric signifies the tension when acquiring the locks
             // for the share partition, hence if no partitions are yet acquired by tryComplete,
@@ -420,6 +424,11 @@ public class DelayedShareFetch extends DelayedOperation {
         // Remote fetch can only happen after async fetch succeeds.
         if (pendingRemoteFetchesOpt.isPresent()) {
             return maybeCompletePendingRemoteFetch();
+        }
+
+        // The member does not wait for this response anymore, for example because it has reconnected.
+        if (shareFetch.isSessionRemoved()) {
+            return forceComplete();
         }
 
         // Try to acquire partition locks for all partitions in the request

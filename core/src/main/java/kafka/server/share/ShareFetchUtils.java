@@ -60,6 +60,11 @@ public class ShareFetchUtils {
         // the partitions for the subsequent fetch.
         Map<TopicIdPartition, ShareFetchResponseData.PartitionData> response = new LinkedHashMap<>();
 
+        // Records acquired now would stay locked until the acquisition lock times out, as the response is lost.
+        if (shareFetch.isSessionRemoved()) {
+            return response;
+        }
+
         // Acquired records count for the share fetch request.
         int acquiredRecordsCount = 0;
         for (ShareFetchPartitionData shareFetchPartitionData : shareFetchPartitionDataList) {

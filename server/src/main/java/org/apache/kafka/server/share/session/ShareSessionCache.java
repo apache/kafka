@@ -110,6 +110,7 @@ public class ShareSessionCache {
      * Remove all the share sessions from cache.
      */
     public synchronized void removeAllSessions() {
+        sessions.values().forEach(ShareSession::markRemoved);
         sessions.clear();
         numMembersPerGroup.clear();
         numPartitions = 0;
@@ -198,6 +199,7 @@ public class ShareSessionCache {
     private synchronized ShareSession remove(ShareSession session) {
         ShareSession removeResult = sessions.remove(session.key());
         if (removeResult != null) {
+            removeResult.markRemoved();
             numPartitions = numPartitions - session.cachedSize();
             numMembersPerGroup.compute(session.key().groupId(), (k, v) -> v != null ? v - 1 : 0);
             // Mark the session as stale in the connectionIdToSessionMap to avoid removing

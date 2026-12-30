@@ -22,10 +22,11 @@ import org.apache.kafka.clients.consumer.internals.ShareAcquireMode
 import org.apache.kafka.common.test.api.{ClusterConfigProperty, ClusterFeature, ClusterTest, ClusterTestDefaults, ClusterTests, Type}
 import org.apache.kafka.common.message.ShareFetchResponseData.AcquiredRecords
 import org.apache.kafka.common.message.{FindCoordinatorRequestData, ShareAcknowledgeRequestData, ShareAcknowledgeResponseData, ShareFetchRequestData, ShareFetchResponseData, ShareGroupHeartbeatRequestData}
-import org.apache.kafka.common.protocol.Errors
+import org.apache.kafka.common.protocol.{ApiKeys, Errors}
 import org.apache.kafka.common.{TopicIdPartition, TopicPartition, Uuid}
 import org.apache.kafka.common.requests.{FindCoordinatorRequest, FindCoordinatorResponse, ShareAcknowledgeRequest, ShareAcknowledgeResponse, ShareFetchRequest, ShareFetchResponse, ShareGroupHeartbeatRequest, ShareGroupHeartbeatResponse, ShareRequestMetadata}
 import org.apache.kafka.common.test.ClusterInstance
+import org.apache.kafka.common.utils.Utils
 import org.apache.kafka.server.common.Feature
 import org.apache.kafka.server.IntegrationTestUtils
 import org.junit.jupiter.api.Assertions.{assertEquals, assertTrue}
@@ -2500,6 +2501,47 @@ class ShareFetchAcknowledgeRequestTest(cluster: ClusterInstance) extends GroupCo
 
     val partitionData = shareFetchResponseData.responses.stream().findFirst().get().partitions.get(0)
     compareFetchResponsePartitions(expectedPartitionData, partitionData)
+  }
+
+  @ClusterTest(
+    serverProperties = Array(
+      new ClusterConfigProperty(key = "offsets.topic.num.partitions", value = "1"),
+      new ClusterConfigProperty(key = "offsets.topic.replication.factor", value = "1")
+    )
+  )
+  def testReconnectedMemberGetsRecordProducedWhileOldFetchIsPending(): Unit = {
+    createTopicAndReturnLeaders(TOPIC)
+    val topicIdPartition = new TopicIdPartition(getTopicIds.get(TOPIC), new TopicPartition(TOPIC, PARTITION))
+    val send = util.List.of(topicIdPartition)
+    val oldSocket: Socket = connectAny()
+
+    createOffsetsTopic()
+    shareHeartbeat(MEMBER_ID, GROUP_ID, util.Map.of[String, Int](TOPIC, 3))
+    sendFirstShareFetchRequest(MEMBER_ID, GROUP_ID, send, oldSocket)
+    initProducer()
+
+    // The connection closes while a share fetch is waiting for records on the broker.
+    val pendingFetch = createShareFetchRequest(GROUP_ID, new ShareRequestMetadata(MEMBER_ID, 1), send, util.List.of, util.Map.of, maxWaitMs = 20000, minBytes = 1)
+    val header = IntegrationTestUtils.nextRequestHeader(ApiKeys.SHARE_FETCH, pendingFetch.version)
+    IntegrationTestUtils.sendRequest(oldSocket, Utils.toArray(pendingFetch.serializeWithHeader(header)))
+    TestUtils.waitUntilTrue(() => cluster.brokers.values.iterator.next().replicaManager.delayedShareFetchPurgatory.numDelayed > 0, "The share fetch is not waiting")
+    oldSocket.close()
+
+    // The same member opens a new share session on another connection.
+    val newSocket: Socket = connectAny()
+    val firstFetch = createShareFetchRequest(GROUP_ID, new ShareRequestMetadata(MEMBER_ID, ShareRequestMetadata.INITIAL_EPOCH), send, util.List.of, util.Map.of, maxWaitMs = 100)
+    assertEquals(Errors.NONE.code, IntegrationTestUtils.sendAndReceive[ShareFetchResponse](firstFetch, newSocket).data.errorCode)
+
+    produceData(topicIdPartition, 1)
+
+    // The member must get the record now, and not after the acquisition lock timeout of 30 seconds.
+    val fetch = createShareFetchRequest(GROUP_ID, new ShareRequestMetadata(MEMBER_ID, 1), send, util.List.of, util.Map.of, minBytes = 1)
+    val responses = IntegrationTestUtils.sendAndReceive[ShareFetchResponse](fetch, newSocket).data.responses
+    assertEquals(1, responses.size, s"No record within $MAX_WAIT_MS ms")
+    val acquired = responses.stream().findFirst().get().partitions.get(0).acquiredRecords
+    assertEquals(1, acquired.size)
+    assertEquals(0, acquired.get(0).firstOffset)
+    assertEquals(0, acquired.get(0).lastOffset)
   }
 
   // For initial fetch request, the response may not be available in the first attempt when the share

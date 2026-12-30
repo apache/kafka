@@ -311,12 +311,15 @@ public class ShareSessionCacheTest {
         // A connection id that does not own the current session must not remove it.
         assertNull(cache.removeIfConnectionMatches(key, "conn-2"));
         assertNotNull(cache.get(key));
+        assertFalse(cache.get(key).isRemoved());
 
         // A key with no session present is a no-op.
         assertNull(cache.removeIfConnectionMatches(new ShareSessionKey(groupId, Uuid.randomUuid().toString()), "conn-1"));
 
         // The owning connection id can remove the session.
-        assertNotNull(cache.removeIfConnectionMatches(key, "conn-1"));
+        ShareSession removedSession = cache.removeIfConnectionMatches(key, "conn-1");
+        assertNotNull(removedSession);
+        assertTrue(removedSession.isRemoved());
         assertNull(cache.get(key));
     }
 

@@ -103,6 +103,26 @@ public class ShareFetchUtilsTest {
     }
 
     @Test
+    public void testProcessFetchResponseDoesNotAcquireWhenSessionRemoved() {
+        TopicIdPartition tp0 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
+        SharePartition sp0 = mock(SharePartition.class);
+        LinkedHashMap<TopicIdPartition, SharePartition> sharePartitions = new LinkedHashMap<>();
+        sharePartitions.put(tp0, sp0);
+
+        ShareFetch shareFetch = new ShareFetch(FETCH_PARAMS, "grp", Uuid.randomUuid().toString(),
+            new CompletableFuture<>(), List.of(tp0), BATCH_OPTIMIZED, BATCH_SIZE, 100, BROKER_TOPIC_STATS, () -> true);
+        MemoryRecords records = MemoryRecords.withRecords(Compression.NONE, new SimpleRecord("0".getBytes(), "v".getBytes()));
+        List<ShareFetchPartitionData> responseData = List.of(
+            new ShareFetchPartitionData(tp0, 0, new FetchPartitionData(Errors.NONE, 0L, 0L,
+                records, Optional.empty(), OptionalLong.empty(), Optional.empty(),
+                OptionalInt.empty(), false)));
+
+        assertTrue(ShareFetchUtils.processFetchResponse(shareFetch, responseData, sharePartitions,
+            mock(PartitionMetadataProvider.class), EXCEPTION_HANDLER).isEmpty());
+        Mockito.verifyNoInteractions(sp0);
+    }
+
+    @Test
     public void testProcessFetchResponse() {
         String groupId = "grp";
         String memberId = Uuid.randomUuid().toString();
