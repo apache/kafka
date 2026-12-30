@@ -65,7 +65,7 @@ public class ShareFetchTest {
         assertEquals(7L, acknowledgement.offset());
         assertTrue(fetch.checkAllInFlightAreAcknowledged());
         assertTrue(batch.hasTransactionalAcknowledgements());
-        Map<TopicIdPartition, NodeAcknowledgements> gaps = fetch.takeGapAcknowledgements();
+        Map<TopicIdPartition, NodeAcknowledgements> gaps = fetch.takeAcknowledgedRecords();
         assertEquals(1, gaps.get(partition0).acknowledgements().size());
         assertNull(gaps.get(partition0).acknowledgements().get(6L));
         assertTrue(fetch.takeAcknowledgedRecords().isEmpty());
@@ -89,16 +89,6 @@ public class ShareFetchTest {
         fetch.add(partition1, legacy);
         assertThrows(UnsupportedVersionException.class, () -> fetch.transactionalAcknowledgement(legacyRecord, AcknowledgeType.ACCEPT));
         assertEquals(2, fetch.numRecords());
-    }
-
-    @Test
-    public void testTransactionalDrainRejectsInternallyGeneratedTerminalAcknowledgements() {
-        ShareFetch<String, String> fetch = ShareFetch.empty();
-        ShareInFlightBatch<String, String> batch = batchWithRecords(partition0, 0L, 1);
-        fetch.add(partition0, batch);
-        batch.addAcknowledgement(0L, AcknowledgeType.RELEASE);
-        assertThrows(IllegalStateException.class, fetch::takeGapAcknowledgements);
-        assertEquals(AcknowledgeType.RELEASE, batch.getAcknowledgements().get(0L));
     }
 
     @Test

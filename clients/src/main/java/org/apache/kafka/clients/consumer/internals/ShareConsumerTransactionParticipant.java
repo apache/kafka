@@ -18,6 +18,7 @@ package org.apache.kafka.clients.consumer.internals;
 
 import org.apache.kafka.clients.consumer.AcknowledgeType;
 import org.apache.kafka.clients.consumer.internals.events.ApplicationEventHandler;
+import org.apache.kafka.clients.consumer.internals.events.ShareAcknowledgeAsyncEvent;
 import org.apache.kafka.clients.consumer.internals.events.ShareAcknowledgeTransactionalEvent;
 import org.apache.kafka.clients.consumer.internals.events.ShareAcknowledgementEvent;
 import org.apache.kafka.clients.consumer.internals.events.ShareAcknowledgementEventHandler;
@@ -77,6 +78,7 @@ final class ShareConsumerTransactionParticipant implements ShareTransactionParti
             failure.completeExceptionally(new KafkaException("Every record in the poll unit must be acknowledged before committing"));
             return failure;
         }
+        cohort.staged = true;
         ShareAcknowledgeTransactionalEvent event = new ShareAcknowledgeTransactionalEvent(
             transaction, cohort.acknowledgements, time.milliseconds() + timeoutMs);
         try {
@@ -100,15 +102,29 @@ final class ShareConsumerTransactionParticipant implements ShareTransactionParti
             KafkaException error = outcome == Outcome.COMMITTED ? null :
                 new KafkaException("The producer transaction completed with outcome " + outcome, exception);
             completed.values().forEach(acknowledgements -> acknowledgements.complete(error));
+            // The broker does not know about these acknowledgements, so the records would stay locked until the timeout.
+            if (!cohort.staged && !closed) {
+                releaseRecords(cohort.acknowledgements);
+            }
             cohort = null;
             acknowledgementEventHandler.add(new ShareAcknowledgementEvent(completed, false, Optional.empty()));
         }
+    }
+
+    private void releaseRecords(List<TransactionalShareAcknowledgement> acknowledgements) {
+        Map<TopicIdPartition, NodeAcknowledgements> released = new HashMap<>();
+        for (TransactionalShareAcknowledgement acknowledgement : acknowledgements) {
+            released.computeIfAbsent(acknowledgement.partition(), ignored -> new NodeAcknowledgements(acknowledgement.nodeId(), Acknowledgements.empty()))
+                .acknowledgements().add(acknowledgement.offset(), AcknowledgeType.RELEASE);
+        }
+        eventHandler.add(new ShareAcknowledgeAsyncEvent(released, time.milliseconds() + timeoutMs));
     }
 
     private static final class Cohort {
         private final TransactionContext transaction;
         private final List<TransactionalShareAcknowledgement> acknowledgements = new ArrayList<>();
         private boolean unitComplete;
+        private boolean staged;
 
         private Cohort(TransactionContext transaction) {
             this.transaction = transaction;

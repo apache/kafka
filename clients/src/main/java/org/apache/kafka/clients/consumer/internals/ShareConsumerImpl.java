@@ -499,7 +499,7 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
         this.applicationEventHandler = applicationEventHandler;
         this.kafkaShareConsumerMetrics = new KafkaShareConsumerMetrics(metrics);
         this.clientTelemetryReporter = Optional.empty();
-        this.completedAcknowledgements = List.of();
+        this.completedAcknowledgements = new LinkedList<>();
         this.asyncConsumerMetrics = new AsyncConsumerMetrics(metrics, CONSUMER_SHARE_METRIC_GROUP);
         this.acknowledgementEventHandler = new ShareAcknowledgementEventHandler(acknowledgementEventQueue);
         this.backgroundEventHandler = new BackgroundEventHandler(
@@ -710,7 +710,7 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
     private ShareFetch<K, V> pollForFetches(final Timer timer) {
         long pollTimeout = Math.min(applicationEventHandler.maximumTimeToWait(), timer.remainingMs());
 
-        Map<TopicIdPartition, NodeAcknowledgements> acknowledgementsMap = acknowledgementsToSend();
+        Map<TopicIdPartition, NodeAcknowledgements> acknowledgementsMap = currentFetch.takeAcknowledgedRecords();
 
         // If data is available already, return it immediately
         final ShareFetch<K, V> fetch = collect(acknowledgementsMap);
@@ -751,7 +751,7 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
 
             if (fetch.isEmpty()) {
                 // Check for any acknowledgements which could have come from control records (GAP) and send them.
-                Map<TopicIdPartition, NodeAcknowledgements> controlRecordAcknowledgements = drainAcknowledgements(fetch);
+                Map<TopicIdPartition, NodeAcknowledgements> controlRecordAcknowledgements = fetch.takeAcknowledgedRecords();
                 if (!controlRecordAcknowledgements.isEmpty()) {
                     // Asynchronously commit any waiting acknowledgements from control records.
                     sendShareAcknowledgeAsyncEvent(controlRecordAcknowledgements);
@@ -934,20 +934,25 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
         try {
             if (callback != null) {
                 if (acknowledgementCommitCallbackHandler == null) {
-                    ShareAcknowledgementCommitCallbackRegistrationEvent event = new ShareAcknowledgementCommitCallbackRegistrationEvent(true);
-                    applicationEventHandler.add(event);
+                    sendAcknowledgementCommitCallbackRegistration(true);
                 }
                 acknowledgementCommitCallbackHandler = new AcknowledgementCommitCallbackHandler(callback);
             } else {
                 if (acknowledgementCommitCallbackHandler != null) {
-                    ShareAcknowledgementCommitCallbackRegistrationEvent event = new ShareAcknowledgementCommitCallbackRegistrationEvent(false);
-                    applicationEventHandler.add(event);
+                    sendAcknowledgementCommitCallbackRegistration(false);
                 }
                 completedAcknowledgements.clear();
                 acknowledgementCommitCallbackHandler = null;
             }
         } finally {
             release();
+        }
+    }
+
+    private void sendAcknowledgementCommitCallbackRegistration(boolean registered) {
+        // Transactional outcomes come from the participant; the network thread only sends internal gaps and releases.
+        if (acknowledgementMode != ShareAcknowledgementMode.TRANSACTIONAL) {
+            applicationEventHandler.add(new ShareAcknowledgementCommitCallbackRegistrationEvent(registered));
         }
     }
 
@@ -1051,10 +1056,7 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
 
     private void close(final Duration timeout, final boolean swallowException) {
         log.trace("Closing the Kafka consumer");
-        if (transactionRegistration != null) {
-            transactionRegistration.close();
-            transactionParticipant.close();
-        }
+        closeTransactionParticipant();
         AtomicReference<Throwable> firstException = new AtomicReference<>();
 
         // We are already closing with a timeout, don't allow wake-ups from here on.
@@ -1125,7 +1127,7 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
             return;
         }
         completeQuietly(
-                () -> applicationEventHandler.addAndGet(new ShareAcknowledgeOnCloseEvent(acknowledgementMode == ShareAcknowledgementMode.TRANSACTIONAL ? Map.of() : acknowledgementsToSend(), calculateDeadlineMs(timer))),
+                () -> applicationEventHandler.addAndGet(new ShareAcknowledgeOnCloseEvent(acknowledgementsToSend(), calculateDeadlineMs(timer))),
                 "Failed to send pending acknowledgements with a timeout(ms)=" + timer.timeoutMs(), firstException);
         timer.update();
 
@@ -1265,11 +1267,7 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
      * Returns any ready acknowledgements to be sent to the cluster.
      */
     private Map<TopicIdPartition, NodeAcknowledgements> acknowledgementsToSend() {
-        return drainAcknowledgements(currentFetch);
-    }
-
-    private Map<TopicIdPartition, NodeAcknowledgements> drainAcknowledgements(ShareFetch<K, V> fetch) {
-        return acknowledgementMode == ShareAcknowledgementMode.TRANSACTIONAL ? fetch.takeGapAcknowledgements() : fetch.takeAcknowledgedRecords();
+        return currentFetch.takeAcknowledgedRecords();
     }
 
     @Override
@@ -1283,16 +1281,23 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
             if (transactionContextProvider == producer) {
                 return;
             }
-            if (transactionContextProvider != null) {
-                throw new IllegalStateException("The share consumer already has a transaction context provider");
-            }
+            ensureNoPendingTransaction();
             ShareConsumerTransactionParticipant participant = new ShareConsumerTransactionParticipant(
                 applicationEventHandler, acknowledgementEventHandler, time, defaultApiTimeoutMs);
-            transactionRegistration = producer.registerShareTransactionParticipant(participant);
+            ShareTransactionParticipant.Registration registration = producer.registerShareTransactionParticipant(participant);
+            closeTransactionParticipant();
+            transactionRegistration = registration;
             transactionParticipant = participant;
             transactionContextProvider = producer;
         } finally {
             release();
+        }
+    }
+
+    private void closeTransactionParticipant() {
+        if (transactionRegistration != null) {
+            transactionRegistration.close();
+            transactionParticipant.close();
         }
     }
 
@@ -1357,7 +1362,7 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
         String s = config.getString(ConsumerConfig.SHARE_ACKNOWLEDGEMENT_MODE_CONFIG);
         ShareAcknowledgementMode mode = ShareAcknowledgementMode.fromString(s);
         if (mode == ShareAcknowledgementMode.TRANSACTIONAL &&
-            !"record_limit".equals(config.getString(ConsumerConfig.SHARE_ACQUIRE_MODE_CONFIG))) {
+            ShareAcquireMode.of(config.getString(ConsumerConfig.SHARE_ACQUIRE_MODE_CONFIG)) != ShareAcquireMode.RECORD_LIMIT) {
             throw new IllegalArgumentException("Transactional acknowledgement mode requires share.acquire.mode=record_limit");
         }
         return mode;

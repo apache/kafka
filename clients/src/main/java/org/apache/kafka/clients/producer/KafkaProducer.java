@@ -47,6 +47,7 @@ import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.annotation.InterfaceAudience;
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.errors.ApiException;
@@ -774,6 +775,10 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
         producerMetrics.recordBeginTxn(time.nanoseconds() - now);
     }
 
+    /**
+     * Internal hook used by {@link org.apache.kafka.clients.consumer.KafkaShareConsumer#setTransactionContextProvider(KafkaProducer)}.
+     */
+    @SuppressKafkaInternalApiUsage("KIP-1289: internal hook used by KafkaShareConsumer, pending the final provider API")
     public ShareTransactionParticipant.Registration registerShareTransactionParticipant(ShareTransactionParticipant participant) {
         throwIfNoTransactionManager();
         throwIfProducerClosed();

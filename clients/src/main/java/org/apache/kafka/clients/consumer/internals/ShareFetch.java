@@ -199,17 +199,6 @@ public class ShareFetch<K, V> {
         throw new IllegalStateException("The record cannot be acknowledged.");
     }
 
-    Map<TopicIdPartition, NodeAcknowledgements> takeGapAcknowledgements() {
-        for (List<ShareInFlightBatch<K, V>> partitionBatches : batches.values()) {
-            for (ShareInFlightBatch<K, V> batch : partitionBatches) {
-                if (batch.getAcknowledgements().getAcknowledgementsTypeMap().values().stream().anyMatch(Objects::nonNull)) {
-                    throw new IllegalStateException("Terminal acknowledgements cannot be sent outside the producer transaction");
-                }
-            }
-        }
-        return takeAcknowledgedRecords();
-    }
-
     /**
      * Acknowledge a single record which experienced an exception during its delivery by its topic, partition
      * and offset in the current batch. This method is specifically for overriding the default acknowledge

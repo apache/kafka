@@ -52,11 +52,14 @@ import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.errors.InvalidGroupIdException;
 import org.apache.kafka.common.errors.InvalidRecordStateException;
 import org.apache.kafka.common.errors.InvalidTopicException;
+import org.apache.kafka.common.errors.ProducerFencedException;
+import org.apache.kafka.common.errors.RecordDeserializationException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.telemetry.internals.ClientTelemetryReporter;
@@ -71,6 +74,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
 import org.mockito.MockedStatic;
@@ -111,9 +115,12 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -508,11 +515,149 @@ public class ShareConsumerImplTest {
     }
 
     @Test
-    public void testTransactionalModeRejectsBatchOptimizedAcquisition() {
+    public void testTransactionalModeRequiresRecordLimitAcquisition() {
         Properties properties = requiredConsumerPropertiesAndGroupId("group-id");
         properties.put(ConsumerConfig.SHARE_ACKNOWLEDGEMENT_MODE_CONFIG, "transactional");
         properties.put(ConsumerConfig.SHARE_ACQUIRE_MODE_CONFIG, "batch_optimized");
-        assertThrows(KafkaException.class, () -> newConsumer(properties));
+        KafkaException e = assertThrows(KafkaException.class, () -> newConsumer(shareConsumerConfig(properties)));
+        assertInstanceOf(IllegalArgumentException.class, e.getCause());
+        properties.put(ConsumerConfig.SHARE_ACQUIRE_MODE_CONFIG, "RECORD_LIMIT");
+        consumer = assertDoesNotThrow(() -> newConsumer(shareConsumerConfig(properties)));
+    }
+
+    private static ConsumerConfig shareConsumerConfig(Properties properties) {
+        return new ConsumerConfig(properties) {
+            @Override
+            protected void checkUnsupportedConfigsPostProcess() {
+            }
+        };
+    }
+
+    @Test
+    public void testTransactionalModeContinuesAfterRecordDeserializationException() {
+        TopicIdPartition partition = new TopicIdPartition(Uuid.randomUuid(), 0, "transactional-input");
+        TransactionBinding binding = newTransactionalConsumer(partition);
+        ShareInFlightBatch<String, String> batch = new ShareInFlightBatch<>(0, partition, Optional.empty(), Uuid.randomUuid());
+        batch.addAcknowledgement(0L, AcknowledgeType.RELEASE);
+        ShareFetch<String, String> failedFetch = ShareFetch.empty();
+        failedFetch.add(partition, batch);
+        doThrow(new ShareFetchException(failedFetch, new RecordDeserializationException(
+            RecordDeserializationException.DeserializationExceptionOrigin.VALUE, partition.topicPartition(), 0L, 0L,
+            TimestampType.CREATE_TIME, null, null, null, "poison", null)))
+            .doReturn(ShareFetch.empty()).when(fetchCollector).collect(any(ShareFetchBuffer.class));
+
+        assertThrows(RecordDeserializationException.class, () -> consumer.poll(Duration.ZERO));
+        assertEquals(0, consumer.poll(Duration.ZERO).count());
+        verify(applicationEventHandler).add(argThat(event -> event instanceof ShareFetchEvent &&
+            ((ShareFetchEvent) event).acknowledgementsMap().get(partition).acknowledgements().get(0L) == AcknowledgeType.RELEASE));
+        verify(binding.registration, never()).reserve();
+    }
+
+    @Test
+    public void testTransactionalAbortReportsOneFailureAndReleasesRecords() {
+        TopicIdPartition partition = new TopicIdPartition(Uuid.randomUuid(), 0, "transactional-input");
+        TransactionBinding binding = newTransactionalConsumer(partition);
+        AcknowledgementCommitCallback callback = mock(AcknowledgementCommitCallback.class);
+        consumer.setAcknowledgementCommitCallback(callback);
+        List<ConsumerRecord<String, String>> records = returnRecordsFromNextPoll(partition, 1);
+        assertEquals(1, consumer.poll(Duration.ofMillis(100)).count());
+
+        consumer.acknowledge(records.get(0));
+        binding.participant.complete(binding.transaction, ShareTransactionParticipant.Outcome.ABORTED, null);
+        verify(applicationEventHandler).add(argThat(event -> event instanceof ShareAcknowledgeAsyncEvent &&
+            ((ShareAcknowledgeAsyncEvent) event).acknowledgementsMap().get(partition).acknowledgements().get(0L) == AcknowledgeType.RELEASE));
+        consumer.poll(Duration.ZERO);
+        verify(callback).onComplete(eq(Map.of(partition, Set.of(0L))), isA(KafkaException.class));
+
+        consumer.setAcknowledgementCommitCallback(null);
+        verify(applicationEventHandler, never()).add(isA(ShareAcknowledgementCommitCallbackRegistrationEvent.class));
+    }
+
+    @Test
+    public void testTransactionContextProviderCanBeReplacedWhenNoTransactionIsPending() {
+        TopicIdPartition partition = new TopicIdPartition(Uuid.randomUuid(), 0, "transactional-input");
+        TransactionBinding first = newTransactionalConsumer(partition);
+        List<ConsumerRecord<String, String>> records = returnRecordsFromNextPoll(partition, 2);
+        assertEquals(2, consumer.poll(Duration.ofMillis(100)).count());
+        consumer.acknowledge(records.get(0));
+
+        TransactionBinding second = new TransactionBinding();
+        assertThrows(IllegalStateException.class, () -> consumer.setTransactionContextProvider(second.producer));
+        verify(second.producer, never()).registerShareTransactionParticipant(any());
+        first.participant.complete(first.transaction, ShareTransactionParticipant.Outcome.UNKNOWN, new ProducerFencedException("fenced"));
+
+        TransactionBinding refused = new TransactionBinding();
+        doThrow(new IllegalStateException("already bound")).when(refused.producer).registerShareTransactionParticipant(any());
+        assertThrows(IllegalStateException.class, () -> consumer.setTransactionContextProvider(refused.producer));
+        verify(first.registration, never()).close();
+
+        consumer.setTransactionContextProvider(second.producer);
+        verify(first.registration).close();
+        consumer.acknowledge(records.get(1));
+        verify(second.reservation).complete();
+        assertFalse(second.participant.stage(second.transaction).isDone());
+    }
+
+    @Test
+    public void testTransactionalCloseSendsInternalAcknowledgements() {
+        TopicIdPartition partition = new TopicIdPartition(Uuid.randomUuid(), 0, "transactional-input");
+        newTransactionalConsumer(partition);
+        ShareInFlightBatch<String, String> batch = new ShareInFlightBatch<>(0, partition, Optional.empty(), Uuid.randomUuid());
+        batch.addRecord(new ConsumerRecord<>(partition.topic(), 0, 1L, "key", "value"), Uuid.randomUuid());
+        batch.addGap(0L);
+        ShareFetch<String, String> fetch = ShareFetch.empty();
+        fetch.add(partition, batch);
+        doReturn(fetch).when(fetchCollector).collect(any(ShareFetchBuffer.class));
+        assertEquals(1, consumer.poll(Duration.ofMillis(100)).count());
+
+        consumer.close(Duration.ZERO);
+        ArgumentCaptor<ShareAcknowledgeOnCloseEvent> event = ArgumentCaptor.forClass(ShareAcknowledgeOnCloseEvent.class);
+        verify(applicationEventHandler).addAndGet(event.capture());
+        assertEquals(Set.of(0L), event.getValue().acknowledgementsMap().get(partition).acknowledgements().getAcknowledgementsTypeMap().keySet());
+    }
+
+    private TransactionBinding newTransactionalConsumer(TopicIdPartition partition) {
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
+        consumer = newConsumer(mock(ShareFetchBuffer.class), subscriptions, "group-id", "client-id", "transactional");
+        TransactionBinding binding = new TransactionBinding();
+        consumer.setTransactionContextProvider(binding.producer);
+        completeShareSubscriptionChangeApplicationEventSuccessfully(subscriptions, List.of(partition.topic()));
+        consumer.subscribe(List.of(partition.topic()));
+        return binding;
+    }
+
+    private List<ConsumerRecord<String, String>> returnRecordsFromNextPoll(TopicIdPartition partition, int count) {
+        ShareInFlightBatch<String, String> batch = new ShareInFlightBatch<>(0, partition, Optional.empty(), Uuid.randomUuid());
+        for (int offset = 0; offset < count; offset++) {
+            batch.addRecord(new ConsumerRecord<>(partition.topic(), partition.partition(), offset, "key", "value"), Uuid.randomUuid());
+        }
+        ShareFetch<String, String> fetch = ShareFetch.empty();
+        fetch.add(partition, batch);
+        doReturn(fetch).doReturn(ShareFetch.empty()).when(fetchCollector).collect(any(ShareFetchBuffer.class));
+        return batch.getInFlightRecords();
+    }
+
+    private static final class TransactionBinding {
+        private final KafkaProducer<?, ?> producer = mock(KafkaProducer.class);
+        private final ShareTransactionParticipant.Registration registration = mock(ShareTransactionParticipant.Registration.class);
+        private final ShareTransactionParticipant.Reservation reservation = mock(ShareTransactionParticipant.Reservation.class);
+        private ShareTransactionParticipant.TransactionContext transaction;
+        private ShareTransactionParticipant participant;
+
+        private TransactionBinding() {
+            doAnswer(invocation -> {
+                participant = invocation.getArgument(0);
+                return registration;
+            }).when(producer).registerShareTransactionParticipant(any());
+            doReturn(reservation).when(registration).reserve();
+            beginTransaction(1);
+        }
+
+        private void beginTransaction(long sequence) {
+            transaction = mock(ShareTransactionParticipant.TransactionContext.class);
+            doReturn(sequence).when(transaction).sequence();
+            doReturn(transaction).when(reservation).transaction();
+        }
     }
 
     @Test

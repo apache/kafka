@@ -697,6 +697,21 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
         delegate.setAcknowledgementCommitCallback(callback);
     }
 
+    /**
+     * Binds the transactional producer which commits the acknowledgements of this consumer. This is required before
+     * calling {@link #poll(Duration)} when <code>share.acknowledgement.mode</code> is <code>transactional</code>.
+     * <p>
+     * All records returned by one poll must be acknowledged in the same transaction, which must complete before the next
+     * poll. The acquisition locks start when the records are fetched and cannot be renewed in this mode, so use a small
+     * <code>max.poll.records</code> if processing is slow.
+     * <p>
+     * A different producer can be bound when no transaction is pending, for example after the previous producer was fenced.
+     *
+     * @param producer the transactional producer
+     *
+     * @throws IllegalStateException if the acknowledgement mode is not transactional, or a transaction with
+     *                               acknowledgements of this consumer has not completed
+     */
     @Override
     public void setTransactionContextProvider(KafkaProducer<?, ?> producer) {
         delegate.setTransactionContextProvider(producer);
