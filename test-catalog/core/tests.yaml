@@ -1137,6 +1137,7 @@ kafka.server.ConfigAdminManagerTest:
 - testCopyWithoutPreprocessedForIncremental
 - testCopyWithoutPreprocessedForLegacy
 - testPrepareIncrementalConfigsWithNonExistentKey
+- testPreprocessIncrementalValidationFailureLogging
 - testPreprocessIncrementalWithDuplicates
 - testPreprocessIncrementalWithLoggerChanges
 - testPreprocessIncrementalWithNulls
