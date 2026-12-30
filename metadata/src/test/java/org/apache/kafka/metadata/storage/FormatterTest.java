@@ -39,6 +39,7 @@ import org.apache.kafka.server.common.ShareVersion;
 import org.apache.kafka.server.common.StreamsVersion;
 import org.apache.kafka.server.common.TestFeatureVersion;
 import org.apache.kafka.server.common.TransactionVersion;
+import org.apache.kafka.snapshot.Snapshots;
 import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.Test;
@@ -54,6 +55,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -201,6 +204,33 @@ public class FormatterTest {
             new File(testEnv.directory(0)).setReadOnly();
             FormatterContext formatter1 = testEnv.newFormatter();
             assertThrows(Exception.class, formatter1.formatter::run);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testCheckpointWithoutMetaProperties(boolean legacyCheckpoint) throws Exception {
+        try (TestEnv testEnv = new TestEnv(2)) {
+            Path metadataDir = Path.of(testEnv.directory(0));
+            Path metadataProperties = metadataDir.resolve(MetaPropertiesEnsemble.META_PROPERTIES_NAME);
+            Path dataProperties = Path.of(testEnv.directory(1), MetaPropertiesEnsemble.META_PROPERTIES_NAME);
+            Path zeroCheckpoint = Snapshots.snapshotPath(clusterMetadataDir(testEnv.directory(0)).toPath(),
+                Snapshots.BOOTSTRAP_SNAPSHOT_ID);
+            Path checkpoint = legacyCheckpoint ?
+                metadataDir.resolve(BootstrapMetadata.BINARY_BOOTSTRAP_FILENAME) : zeroCheckpoint;
+            Files.createDirectories(checkpoint.getParent());
+            Files.writeString(checkpoint, "original");
+
+            assertThrows(FormatterException.class, testEnv.newFormatter().formatter::run);
+            assertFalse(Files.exists(dataProperties));
+            assertFalse(Files.exists(metadataProperties));
+            assertEquals("original", Files.readString(checkpoint));
+
+            testEnv.newFormatter().formatter.setIgnoreFormatted(true).run();
+            assertTrue(Files.exists(dataProperties));
+            assertFalse(Files.exists(metadataProperties));
+            assertEquals("original", Files.readString(checkpoint));
+            assertEquals(!legacyCheckpoint, Files.exists(zeroCheckpoint));
         }
     }
 
