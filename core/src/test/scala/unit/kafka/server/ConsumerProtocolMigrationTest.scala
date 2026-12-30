@@ -864,6 +864,66 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
 
   @ClusterTest(
     serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "upgrade"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MAX_SIZE_CONFIG, value = "1")
+    )
+  )
+  def testUpgradeBlockedWhenClassicGroupExceedsConsumerMaxSize(): Unit = {
+    createOffsetsTopic()
+    createTopic(topic = "foo", numPartitions = 2)
+
+    val groupId = "grp"
+    val (memberId1, _) = joinDynamicConsumerGroupWithOldProtocol(
+      groupId = groupId,
+      metadata = metadata(List.empty),
+      assignment = assignment(List(0, 1))
+    )
+
+    val joinFuture2 = Future {
+      joinDynamicConsumerGroupWithOldProtocol(
+        groupId = groupId,
+        metadata = metadata(List.empty),
+        completeRebalance = false
+      )
+    }
+    TestUtils.waitUntilTrue(() =>
+      describeGroups(List(groupId)).head.groupState == ClassicGroupState.PREPARING_REBALANCE.toString,
+      msg = "The group is not in PREPARING_REBALANCE state.")
+
+    val joinResponse1 = sendJoinRequest(groupId = groupId, memberId = memberId1, metadata = metadata(List.empty))
+    assertEquals(Errors.NONE.code, joinResponse1.errorCode)
+    val (memberId2, generationId) = Await.result(joinFuture2, Duration.Inf)
+    verifySyncGroupWithOldProtocol(
+      groupId = groupId,
+      memberId = memberId1,
+      generationId = generationId,
+      assignments = List(
+        new SyncGroupRequestData.SyncGroupRequestAssignment().setMemberId(memberId1).setAssignment(assignment(List(0))),
+        new SyncGroupRequestData.SyncGroupRequestAssignment().setMemberId(memberId2).setAssignment(assignment(List(1)))
+      ),
+      expectedAssignment = assignment(List(0))
+    )
+
+    val response = consumerGroupHeartbeat(
+      groupId = groupId,
+      memberId = Uuid.randomUuid.toString,
+      rebalanceTimeoutMs = 5 * 60 * 1000,
+      subscribedTopicNames = List("foo"),
+      topicPartitions = List.empty,
+      expectedError = Errors.GROUP_ID_NOT_FOUND
+    )
+    assertEquals(
+      s"Cannot upgrade classic group $groupId to consumer group because the group size exceeds the consumer group maximum size.",
+      response.errorMessage
+    )
+
+    val group = describeGroups(List(groupId)).head
+    assertEquals(ClassicGroupState.STABLE.toString, group.groupState)
+    assertEquals(Set(memberId1, memberId2), group.members.asScala.map(_.memberId).toSet)
+  }
+
+  @ClusterTest(
+    serverProperties = Array(
       new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "disabled")
     )
   )
