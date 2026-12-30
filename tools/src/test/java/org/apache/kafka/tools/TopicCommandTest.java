@@ -62,6 +62,10 @@ import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -311,8 +315,9 @@ public class TopicCommandTest {
         assertEquals(expectedAssignment, actualAssignment);
     }
 
-    @Test
-    public void testCreateTopicWithEmptyConfigValue() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"cleanup.policy=", "cleanup.policy = "})
+    public void testCreateTopicWithEmptyConfigValue(String config) throws Exception {
         Admin adminClient = mock(Admin.class);
         TopicCommand.TopicService topicService = new TopicCommand.TopicService(adminClient);
         CreateTopicsResult result = mock(CreateTopicsResult.class);
@@ -321,7 +326,7 @@ public class TopicCommandTest {
 
         topicService.createTopic(new TopicCommand.TopicCommandOptions(new String[] {
             "--bootstrap-server", bootstrapServer, "--create", "--topic", topicName,
-            "--config", "cleanup.policy="
+            "--config", config
         }));
 
         NewTopic expectedNewTopic = new NewTopic(topicName, Optional.empty(), Optional.empty())
@@ -329,30 +334,27 @@ public class TopicCommandTest {
         verify(adminClient).createTopics(eq(Set.of(expectedNewTopic)), any());
     }
 
-    @Test
-    public void testCreateTopicRejectsConfigWithoutEquals() {
+    @ParameterizedTest
+    @MethodSource("invalidTopicConfigs")
+    public void testCreateTopicRejectsInvalidConfig(String config, Class<? extends Throwable> expected) {
         Admin adminClient = mock(Admin.class);
         TopicCommand.TopicService topicService = new TopicCommand.TopicService(adminClient);
         TopicCommand.TopicCommandOptions opts = new TopicCommand.TopicCommandOptions(new String[] {
             "--bootstrap-server", bootstrapServer, "--create", "--topic", topicName,
-            "--config", "cleanup.policy"
+            "--config", config
         });
 
-        assertThrows(IllegalArgumentException.class, () -> topicService.createTopic(opts));
+        assertThrows(expected, () -> topicService.createTopic(opts));
         verifyNoInteractions(adminClient);
     }
 
-    @Test
-    public void testCreateTopicRejectsTrailingEqualsInNumericConfig() {
-        Admin adminClient = mock(Admin.class);
-        TopicCommand.TopicService topicService = new TopicCommand.TopicService(adminClient);
-        TopicCommand.TopicCommandOptions opts = new TopicCommand.TopicCommandOptions(new String[] {
-            "--bootstrap-server", bootstrapServer, "--create", "--topic", topicName,
-            "--config", "retention.ms=1000="
-        });
-
-        assertThrows(IllegalArgumentException.class, () -> topicService.createTopic(opts));
-        verifyNoInteractions(adminClient);
+    private static Stream<Arguments> invalidTopicConfigs() {
+        return Stream.of(
+            Arguments.of("cleanup.policy", IllegalArgumentException.class),
+            Arguments.of("retention.ms=1000=", IllegalArgumentException.class),
+            Arguments.of("compression.type=a=b", IllegalArgumentException.class),
+            Arguments.of("retention.ms=", ConfigException.class)
+        );
     }
 
     @Test

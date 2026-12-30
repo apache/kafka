@@ -47,6 +47,7 @@ type: docs
   * Altering SCRAM credentials now fails with `UNACCEPTABLE_CREDENTIAL` when the salt is longer than 1024 bytes, or when the salted password is not the digest length of the mechanism (32 bytes for `SCRAM-SHA-256` and 64 bytes for `SCRAM-SHA-512`). Credentials set from a password, for example with `kafka-configs.sh` or `Admin#alterUserScramCredentials`, are not affected, because the client generates the salt and the salted password.
   * The `Authorizer#aclCount` method is deprecated and will be removed in Kafka 5.0. Custom authorizers should implement `Monitorable` to register their own metrics instead. `StandardAuthorizer` no longer overrides this method, so `StandardAuthorizer#aclCount` now returns `-1`. For further details, please refer to [KIP-1342](https://cwiki.apache.org/confluence/x/i5QmGQ).
   * `kafka-delete-records.sh` now exits with status 1 if it fails to delete records for any partition ([KAFKA-21816](https://issues.apache.org/jira/browse/KAFKA-21816)). Previously, it printed the error but exited with status 0.
+  * `kafka-topics.sh --create` now rejects extra trailing equals signs in `--config` arguments. For example, `--config retention.ms=1000=` previously created a topic with `retention.ms=1000` and now fails. Update scripts to use `--config retention.ms=1000`. Explicit empty values such as `--config cleanup.policy=` are accepted when the setting allows them. See [KAFKA-21931](https://issues.apache.org/jira/browse/KAFKA-21931).
 
 ## Upgrading to 4.4.0
 
