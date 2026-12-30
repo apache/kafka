@@ -554,6 +554,26 @@ public class ShareConsumerImplTest {
     }
 
     @Test
+    public void testTransactionalPollUnitCanUseSeveralTransactions() {
+        TopicIdPartition partition = new TopicIdPartition(Uuid.randomUuid(), 0, "transactional-input");
+        TransactionBinding binding = newTransactionalConsumer(partition);
+        List<ConsumerRecord<String, String>> records = returnRecordsFromNextPoll(partition, 2);
+        assertEquals(2, consumer.poll(Duration.ofMillis(100)).count());
+
+        consumer.acknowledge(records.get(0));
+        assertFalse(binding.participant.stage(binding.transaction).isDone());
+        binding.participant.complete(binding.transaction, ShareTransactionParticipant.Outcome.COMMITTED, null);
+        assertThrows(IllegalStateException.class, () -> consumer.poll(Duration.ZERO));
+
+        binding.beginTransaction(2);
+        consumer.acknowledge(records.get(1), AcknowledgeType.REJECT);
+        assertFalse(binding.participant.stage(binding.transaction).isDone());
+        binding.participant.complete(binding.transaction, ShareTransactionParticipant.Outcome.COMMITTED, null);
+        assertDoesNotThrow(() -> consumer.poll(Duration.ZERO));
+        verify(applicationEventHandler, times(2)).add(isA(ShareAcknowledgeTransactionalEvent.class));
+    }
+
+    @Test
     public void testTransactionalAbortReportsOneFailureAndReleasesRecords() {
         TopicIdPartition partition = new TopicIdPartition(Uuid.randomUuid(), 0, "transactional-input");
         TransactionBinding binding = newTransactionalConsumer(partition);

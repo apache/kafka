@@ -50,17 +50,16 @@ final class ShareConsumerTransactionParticipant implements ShareTransactionParti
         this.timeoutMs = timeoutMs;
     }
 
-    synchronized void add(TransactionContext transaction, TransactionalShareAcknowledgement acknowledgement, boolean unitComplete) {
+    synchronized void add(TransactionContext transaction, TransactionalShareAcknowledgement acknowledgement) {
         if (closed || transaction.sequence() <= completedSequence) {
             throw new IllegalStateException("The share acknowledgement transaction has already completed or the consumer is closed");
         }
         if (cohort == null) {
             cohort = new Cohort(transaction);
         } else if (cohort.transaction != transaction) {
-            throw new IllegalStateException("A poll unit cannot span producer transactions");
+            throw new IllegalStateException("The previous transaction must complete before acknowledging in a new one");
         }
         cohort.acknowledgements.add(acknowledgement);
-        cohort.unitComplete = unitComplete;
     }
 
     synchronized boolean hasPendingTransaction() {
@@ -73,9 +72,9 @@ final class ShareConsumerTransactionParticipant implements ShareTransactionParti
 
     @Override
     public synchronized CompletableFuture<Void> stage(TransactionContext transaction) {
-        if (closed || cohort == null || cohort.transaction != transaction || !cohort.unitComplete) {
+        if (closed || cohort == null || cohort.transaction != transaction) {
             CompletableFuture<Void> failure = new CompletableFuture<>();
-            failure.completeExceptionally(new KafkaException("Every record in the poll unit must be acknowledged before committing"));
+            failure.completeExceptionally(new KafkaException("The share consumer is closed or has no acknowledgements in this transaction"));
             return failure;
         }
         cohort.staged = true;
@@ -123,7 +122,6 @@ final class ShareConsumerTransactionParticipant implements ShareTransactionParti
     private static final class Cohort {
         private final TransactionContext transaction;
         private final List<TransactionalShareAcknowledgement> acknowledgements = new ArrayList<>();
-        private boolean unitComplete;
         private boolean staged;
 
         private Cohort(TransactionContext transaction) {

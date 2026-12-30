@@ -1314,7 +1314,7 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
         ShareTransactionParticipant.Reservation reservation = transactionRegistration.reserve();
         try {
             currentFetch.removeTransactionalRecord(record, acknowledgement);
-            transactionParticipant.add(reservation.transaction(), acknowledgement, currentFetch.checkAllInFlightAreAcknowledged());
+            transactionParticipant.add(reservation.transaction(), acknowledgement);
             reservation.complete();
         } catch (RuntimeException e) {
             acknowledgement.complete();
@@ -1338,7 +1338,7 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
 
     private void ensureNoPendingTransaction() {
         if (transactionParticipant != null && transactionParticipant.hasPendingTransaction()) {
-            throw new IllegalStateException("The previous poll unit's producer transaction must complete first");
+            throw new IllegalStateException("The producer transaction with acknowledgements from this consumer must complete first");
         }
     }
 

@@ -62,9 +62,9 @@ public class ShareConsumerTransactionParticipantTest {
     public void testAbortBeforeAcknowledgementPublicationRejectsStaleCohort() {
         ShareTransactionParticipant.TransactionContext aborted = transaction(1);
         participant.complete(aborted, ShareTransactionParticipant.Outcome.ABORTED, null);
-        assertThrows(IllegalStateException.class, () -> participant.add(aborted, acknowledgement(0), true));
+        assertThrows(IllegalStateException.class, () -> participant.add(aborted, acknowledgement(0)));
         assertFalse(participant.hasPendingTransaction());
-        participant.add(transaction(2), acknowledgement(1), true);
+        participant.add(transaction(2), acknowledgement(1));
         assertTrue(participant.hasPendingTransaction());
     }
 
@@ -72,8 +72,8 @@ public class ShareConsumerTransactionParticipantTest {
     @EnumSource(value = ShareTransactionParticipant.Outcome.class, names = {"ABORTED", "UNKNOWN"})
     public void testRecordsAreReleasedIfTransactionEndsBeforeStaging(ShareTransactionParticipant.Outcome outcome) {
         ShareTransactionParticipant.TransactionContext transaction = transaction(1);
-        participant.add(transaction, acknowledgement(0), true);
-        participant.add(transaction, acknowledgement(1), true);
+        participant.add(transaction, acknowledgement(0));
+        participant.add(transaction, acknowledgement(1));
         participant.complete(transaction, outcome, null);
         assertFalse(participant.hasPendingTransaction());
         ArgumentCaptor<ShareAcknowledgeAsyncEvent> event = ArgumentCaptor.forClass(ShareAcknowledgeAsyncEvent.class);
@@ -89,7 +89,7 @@ public class ShareConsumerTransactionParticipantTest {
     @EnumSource(ShareTransactionParticipant.Outcome.class)
     public void testStagedRecordsAreNotReleased(ShareTransactionParticipant.Outcome outcome) {
         ShareTransactionParticipant.TransactionContext transaction = transaction(1);
-        participant.add(transaction, acknowledgement(0), true);
+        participant.add(transaction, acknowledgement(0));
         participant.stage(transaction);
         participant.complete(transaction, outcome, null);
         verify(events, never()).add(isA(ShareAcknowledgeAsyncEvent.class));
@@ -99,7 +99,7 @@ public class ShareConsumerTransactionParticipantTest {
     @Test
     public void testClosedConsumerDoesNotReleaseRecords() {
         ShareTransactionParticipant.TransactionContext transaction = transaction(1);
-        participant.add(transaction, acknowledgement(0), true);
+        participant.add(transaction, acknowledgement(0));
         participant.close();
         participant.complete(transaction, ShareTransactionParticipant.Outcome.ABORTED, null);
         verify(events, never()).add(any());
@@ -107,21 +107,10 @@ public class ShareConsumerTransactionParticipantTest {
     }
 
     @Test
-    public void testIncompletePollUnitCannotStage() {
-        ShareTransactionParticipant.TransactionContext transaction = transaction(1);
-        participant.add(transaction, acknowledgement(0), false);
-        assertTrue(participant.stage(transaction).isCompletedExceptionally());
-        verify(events, never()).add(any());
-        participant.complete(transaction, ShareTransactionParticipant.Outcome.ABORTED, null);
-        assertFalse(participant.hasPendingTransaction());
-        assertNotNull(completed.peek().acknowledgementsMap().get(partition).getAcknowledgeException());
-    }
-
-    @Test
     public void testClosedOrUnrelatedTransactionCannotStage() {
         ShareTransactionParticipant.TransactionContext transaction = transaction(1);
         assertTrue(participant.stage(transaction).isCompletedExceptionally());
-        participant.add(transaction, acknowledgement(0), true);
+        participant.add(transaction, acknowledgement(0));
         assertTrue(participant.stage(transaction(2)).isCompletedExceptionally());
         participant.close();
         assertTrue(participant.stage(transaction).isCompletedExceptionally());
@@ -131,7 +120,7 @@ public class ShareConsumerTransactionParticipantTest {
     @Test
     public void testStageDoesNotCompleteAcknowledgementsBeforeFinalTransactionOutcome() {
         ShareTransactionParticipant.TransactionContext transaction = transaction(1);
-        participant.add(transaction, acknowledgement(0), true);
+        participant.add(transaction, acknowledgement(0));
         participant.stage(transaction);
         ArgumentCaptor<ShareAcknowledgeTransactionalEvent> event = ArgumentCaptor.forClass(ShareAcknowledgeTransactionalEvent.class);
         verify(events).add(event.capture());
