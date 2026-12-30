@@ -1467,9 +1467,9 @@ class PartitionTest extends AbstractPartitionTest {
       // simulate topic is deleted at the moment
       partition.delete()
       val replica = new Replica(remoteBrokerId, topicPartition, metadataCache)
-      partition.updateFollowerFetchState(replica, mock(classOf[LogOffsetMetadata]), 0, initializeTimeMs, 0, defaultBrokerEpoch(remoteBrokerId))
+      partition.updateFollowerFetchState(replica, mock(classOf[LogOffsetMetadata]), 0, initializeTimeMs, 0, defaultBrokerEpoch(remoteBrokerId), new util.ArrayList())
       mock(classOf[LogReadInfo])
-    }).when(partition).fetchRecords(any(), any(), anyLong(), anyInt(), anyBoolean(), anyBoolean())
+    }).when(partition).fetchRecords(any(), any(), anyLong(), anyInt(), anyBoolean(), anyBoolean(), any())
 
     assertDoesNotThrow(() => fetchFollower(partition, replicaId = remoteBrokerId, fetchOffset = 3L))
   }
@@ -3680,7 +3680,8 @@ class PartitionTest extends AbstractPartitionTest {
       fetchTimeMs,
       maxBytes,
       minOneMessage = true,
-      updateFetchState = false
+      updateFetchState = false,
+      delayedFetchKeys = new util.ArrayList()
     )
   }
 
@@ -3717,7 +3718,8 @@ class PartitionTest extends AbstractPartitionTest {
       fetchTimeMs,
       maxBytes,
       minOneMessage = true,
-      updateFetchState = true
+      updateFetchState = true,
+      delayedFetchKeys = new util.ArrayList()
     )
   }
 

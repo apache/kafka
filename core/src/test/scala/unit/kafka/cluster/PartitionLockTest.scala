@@ -420,7 +420,8 @@ class PartitionLockTest extends Logging {
         mockTime.milliseconds(),
         maxBytes,
         minOneMessage = true,
-        updateFetchState = true
+        updateFetchState = true,
+        delayedFetchKeys = new util.ArrayList()
       )
 
       assertTrue(!logReadInfo.divergingEpoch.isPresent)

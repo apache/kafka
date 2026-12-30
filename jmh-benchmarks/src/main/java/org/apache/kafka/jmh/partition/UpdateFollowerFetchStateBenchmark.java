@@ -31,6 +31,7 @@ import org.apache.kafka.metadata.PartitionRegistration;
 import org.apache.kafka.server.config.ServerLogConfigs;
 import org.apache.kafka.server.partition.AlterPartitionListener;
 import org.apache.kafka.server.partition.AlterPartitionManager;
+import org.apache.kafka.server.purgatory.TopicPartitionOperationKey;
 import org.apache.kafka.server.replica.Replica;
 import org.apache.kafka.server.util.KafkaScheduler;
 import org.apache.kafka.storage.internals.checkpoint.OffsetCheckpoints;
@@ -59,9 +60,11 @@ import org.openjdk.jmh.annotations.Warmup;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -82,6 +85,8 @@ public class UpdateFollowerFetchStateBenchmark {
     private final BrokerTopicStats brokerTopicStats = new BrokerTopicStats(false);
     private final LogDirFailureChannel logDirFailureChannel = Mockito.mock(LogDirFailureChannel.class);
     private long nextOffset = 0;
+    // a set, so that it does not grow with the number of invocations
+    private final Set<TopicPartitionOperationKey> delayedFetchKeys = new HashSet<>();
     private LogManager logManager;
     private Partition partition;
     private Replica replica1;
@@ -165,9 +170,9 @@ public class UpdateFollowerFetchStateBenchmark {
     public void updateFollowerFetchStateBench() {
         // measure the impact of two follower fetches on the leader
         partition.updateFollowerFetchState(replica1, new LogOffsetMetadata(nextOffset, nextOffset, 0),
-                0, 1, nextOffset, -1);
+                0, 1, nextOffset, -1, delayedFetchKeys);
         partition.updateFollowerFetchState(replica2, new LogOffsetMetadata(nextOffset, nextOffset, 0),
-                0, 1, nextOffset, -1);
+                0, 1, nextOffset, -1, delayedFetchKeys);
         nextOffset++;
     }
 
@@ -177,8 +182,8 @@ public class UpdateFollowerFetchStateBenchmark {
         // measure the impact of two follower fetches on the leader when the follower didn't
         // end up fetching anything
         partition.updateFollowerFetchState(replica1, new LogOffsetMetadata(nextOffset, nextOffset, 0),
-                0, 1, 100, -1);
+                0, 1, 100, -1, delayedFetchKeys);
         partition.updateFollowerFetchState(replica2, new LogOffsetMetadata(nextOffset, nextOffset, 0),
-                0, 1, 100, -1);
+                0, 1, 100, -1, delayedFetchKeys);
     }
 }
