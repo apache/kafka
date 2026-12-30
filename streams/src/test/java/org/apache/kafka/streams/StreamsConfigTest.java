@@ -51,6 +51,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
@@ -2190,6 +2191,62 @@ public class StreamsConfigTest {
                 .anyMatch(msg -> msg.contains("Standby replicas are configured broker-side in the streams group " +
                     "protocol and will be ignored. Please use the admin client or kafka-configs.sh to set the streams " +
                     "groups's standby replicas.")));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "acceptable.recovery.lag, 5, streams.acceptable.recovery.lag",
+        "probing.rebalance.interval.ms, 120000, not supported",
+        "rack.aware.assignment.strategy, min_traffic, not supported",
+        "rack.aware.assignment.tags, zone, streams.rack.aware.assignment.tags",
+        "task.assignor.class, org.example.CustomAssignor, streams.assignor.name",
+        "session.timeout.ms, 30000, streams.session.timeout.ms",
+        "consumer.session.timeout.ms, 30000, streams.session.timeout.ms",
+        "main.consumer.heartbeat.interval.ms, 1000, streams.heartbeat.interval.ms"
+    })
+    public void shouldLogWarningForIgnoredConfigWithStreamsProtocol(final String config, final String value, final String expectedMessage) {
+        try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(StreamsConfig.class)) {
+            appender.setClassLogger(StreamsConfig.class, Level.WARN);
+            props.put(StreamsConfig.GROUP_PROTOCOL_CONFIG, "streams");
+            // rack.aware.assignment.tags requires a matching client tag
+            props.put(StreamsConfig.clientTagPrefix("zone"), "a");
+            props.put(config, value);
+
+            new StreamsConfig(props);
+
+            assertTrue(appender.getMessages().stream()
+                .anyMatch(msg -> msg.contains(config) && msg.contains("will be ignored") && msg.contains(expectedMessage)),
+                "Missing warning for " + config + ": " + appender.getMessages());
+        }
+    }
+
+    @Test
+    public void shouldNotLogWarningForDefaultConfigsWithStreamsProtocol() {
+        try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(StreamsConfig.class)) {
+            appender.setClassLogger(StreamsConfig.class, Level.WARN);
+            props.put(StreamsConfig.GROUP_PROTOCOL_CONFIG, "streams");
+            // 2 is the default, so writing it out must not log a warning either
+            props.put(StreamsConfig.MAX_WARMUP_REPLICAS_CONFIG, "2");
+
+            new StreamsConfig(props);
+
+            assertTrue(appender.getMessages().stream().noneMatch(msg -> msg.contains("will be ignored")),
+                "Unexpected warning(s): " + appender.getMessages());
+        }
+    }
+
+    @Test
+    public void shouldNotLogWarningForIgnoredConfigWithClassicProtocol() {
+        try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(StreamsConfig.class)) {
+            appender.setClassLogger(StreamsConfig.class, Level.WARN);
+            props.put(StreamsConfig.GROUP_PROTOCOL_CONFIG, "classic");
+            props.put(StreamsConfig.ACCEPTABLE_RECOVERY_LAG_CONFIG, 5);
+
+            new StreamsConfig(props);
+
+            assertTrue(appender.getMessages().stream().noneMatch(msg -> msg.contains("will be ignored")),
+                "Unexpected warning(s): " + appender.getMessages());
         }
     }
 
