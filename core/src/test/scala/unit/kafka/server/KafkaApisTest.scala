@@ -11916,6 +11916,65 @@ class KafkaApisTest extends Logging {
   }
 
   @Test
+  def testStreamsGroupHeartbeatRequestFiltersUnauthorizedEndpointPartitions(): Unit = {
+    val features = mock(classOf[FinalizedFeatures])
+    when(features.finalizedFeatures()).thenReturn(util.Map.of(StreamsVersion.FEATURE_NAME, 1.toShort))
+
+    metadataCache = mock(classOf[KRaftMetadataCache])
+    when(metadataCache.features()).thenReturn(features)
+
+    val groupId = "group"
+    val streamsGroupHeartbeatRequest = new StreamsGroupHeartbeatRequestData().setGroupId(groupId)
+    val requestChannelRequest = buildRequest(new StreamsGroupHeartbeatRequest.Builder(streamsGroupHeartbeatRequest).build())
+
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    val acls = Map(
+      groupId -> AuthorizationResult.ALLOWED,
+      "foo" -> AuthorizationResult.ALLOWED
+    )
+    when(authorizer.authorize(
+      any[RequestContext],
+      any[util.List[Action]]
+    )).thenAnswer { invocation =>
+      val actions = invocation.getArgument(1, classOf[util.List[Action]])
+      actions.stream()
+        .map(action => acls.getOrElse(action.resourcePattern.name, AuthorizationResult.DENIED))
+        .toList
+    }
+
+    val future = new CompletableFuture[StreamsGroupHeartbeatResult]()
+    when(groupCoordinator.streamsGroupHeartbeat(
+      requestChannelRequest.context,
+      streamsGroupHeartbeatRequest
+    )).thenReturn(future)
+    kafkaApis = createKafkaApis(
+      authorizer = Some(authorizer)
+    )
+    kafkaApis.handle(requestChannelRequest, RequestLocal.noCaching)
+
+    val endpointToPartitions = new StreamsGroupHeartbeatResponseData.EndpointToPartitions()
+      .setUserEndpoint(new StreamsGroupHeartbeatResponseData.Endpoint().setHost("localhost").setPort(8080))
+      .setActivePartitions(util.List.of(
+        new StreamsGroupHeartbeatResponseData.TopicPartition().setTopic("foo").setPartitions(util.List.of[Integer](0)),
+        new StreamsGroupHeartbeatResponseData.TopicPartition().setTopic("bar").setPartitions(util.List.of[Integer](0))))
+      .setStandbyPartitions(util.List.of(
+        new StreamsGroupHeartbeatResponseData.TopicPartition().setTopic("bar").setPartitions(util.List.of[Integer](1))))
+    val streamsGroupHeartbeatResponse = new StreamsGroupHeartbeatResponseData()
+      .setMemberId("member")
+      .setPartitionsByUserEndpoint(util.List.of(endpointToPartitions))
+
+    future.complete(new StreamsGroupHeartbeatResult(streamsGroupHeartbeatResponse, util.Map.of(), -1, -1, -1))
+    val response = verifyNoThrottling[StreamsGroupHeartbeatResponse](requestChannelRequest)
+    val endpoints = response.data.partitionsByUserEndpoint
+    assertEquals(1, endpoints.size)
+    assertEquals(endpointToPartitions.userEndpoint, endpoints.get(0).userEndpoint)
+    assertEquals(List("foo"), endpoints.get(0).activePartitions.asScala.map(_.topic).toList)
+    assertTrue(endpoints.get(0).standbyPartitions.isEmpty)
+    assertEquals(2, endpointToPartitions.activePartitions.size)
+    assertEquals(1, endpointToPartitions.standbyPartitions.size)
+  }
+
+  @Test
   def testStreamsGroupHeartbeatRequestFutureFailed(): Unit = {
     val features = mock(classOf[FinalizedFeatures])
     when(features.finalizedFeatures()).thenReturn(util.Map.of(StreamsVersion.FEATURE_NAME, 1.toShort))
