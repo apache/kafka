@@ -17,7 +17,7 @@ import os
 
 from kafkatest.services.kafka.util import fix_opts_for_new_jvm, get_log4j_config_param, get_log4j_config_for_tools
 from kafkatest.services.performance import PerformanceService
-from kafkatest.version import get_version, V_3_4_0, DEV_BRANCH
+from kafkatest.version import get_version, V_3_5_0, DEV_BRANCH
 
 
 
@@ -44,18 +44,17 @@ class EndToEndLatencyService(PerformanceService):
             "collect_default": True}
     }
 
-    def __init__(self, context, num_nodes, kafka, topic, num_records, compression_type="none", version=DEV_BRANCH, acks=1):
+    def __init__(self, context, num_nodes, kafka, topic, num_records, version=DEV_BRANCH, acks=1, settings=None):
         super(EndToEndLatencyService, self).__init__(context, num_nodes,
                                                      root=EndToEndLatencyService.PERSISTENT_ROOT)
         self.kafka = kafka
         self.security_config = kafka.security_config.client_config()
-        self.version = ''
+        self.settings = settings if settings is not None else {}
 
         self.args = {
             'topic': topic,
             'num_records': num_records,
             'acks': acks,
-            'compression_type': compression_type,
             'kafka_opts': self.security_config.kafka_opts,
             'message_bytes': EndToEndLatencyService.MESSAGE_BYTES
         }
@@ -65,12 +64,11 @@ class EndToEndLatencyService(PerformanceService):
 
     def start_cmd(self, node):
         args = self.args.copy()
-        self.version = get_version(node)
         args.update({
             'bootstrap_servers': self.kafka.bootstrap_servers(self.security_config.security_protocol),
             'config_file': EndToEndLatencyService.CONFIG_FILE,
             'kafka_run_class': self.path.script("kafka-run-class.sh", node),
-            'java_class_name': self.java_class_name()
+            'java_class_name': self.java_class_name(node)
         })
 
         cmd = fix_opts_for_new_jvm(node)
@@ -90,7 +88,7 @@ class EndToEndLatencyService(PerformanceService):
 
         node.account.create_file(get_log4j_config_for_tools(node), log_config)
         client_config = str(self.security_config)
-        client_config += "compression_type=%(compression_type)s" % self.args
+        client_config += "".join("%s=%s\n" % (str(key), str(value)) for key, value in self.settings.items())
         node.account.create_file(EndToEndLatencyService.CONFIG_FILE, client_config)
 
         self.security_config.setup_node(node)
@@ -107,8 +105,8 @@ class EndToEndLatencyService(PerformanceService):
                 results['latency_999th_ms'] = float(line.split()[9])
         self.results[idx-1] = results
 
-    def java_class_name(self):
-        if self.version <= V_3_4_0:
+    def java_class_name(self, node):
+        if get_version(node) < V_3_5_0:
             return "kafka.tools.EndToEndLatency"
         else:
             return "org.apache.kafka.tools.EndToEndLatency"

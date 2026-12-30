@@ -20,7 +20,6 @@ import org.apache.kafka.common.metrics.Sensor;
 import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.streams.KeyValue;
 import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
-import org.apache.kafka.streams.processor.internals.metrics.TaskMetrics;
 import org.apache.kafka.streams.state.internals.metrics.NamedCacheMetrics;
 
 import org.slf4j.Logger;
@@ -42,15 +41,17 @@ class NamedCache {
     private final String storeName;
     private final String taskName;
     private final NavigableMap<Bytes, LRUNode> cache = new TreeMap<>();
-    private final Set<Bytes> dirtyKeys = new LinkedHashSet<>();
+    private Set<Bytes> dirtyKeys = new LinkedHashSet<>();
+    private int dirtyKeysPeak;
     private ThreadCache.DirtyEntryFlushListener listener;
     private LRUNode tail;
     private LRUNode head;
     private long currentSizeBytes;
+    // the part of currentSizeBytes already applied to ThreadCache's thread and task totals
+    private long accountedSizeBytes;
 
     private final StreamsMetricsImpl streamsMetrics;
     private final Sensor hitRatioSensor;
-    private final Sensor totalCacheSizeSensor;
 
     // internal stats
     private long numReadHits = 0;
@@ -69,15 +70,14 @@ class NamedCache {
             taskName,
             storeName
         );
-        totalCacheSizeSensor = TaskMetrics.totalCacheSizeBytesSensor(
-                Thread.currentThread().getName(),
-                taskName,
-                streamsMetrics
-        );
     }
 
     final synchronized String name() {
         return name;
+    }
+
+    String taskName() {
+        return taskName;
     }
 
     synchronized long hits() {
@@ -130,6 +130,7 @@ class NamedCache {
         }
 
         if (dirtyKeys.isEmpty()) {
+            resetDirtyKeys();
             return;
         }
 
@@ -155,7 +156,7 @@ class NamedCache {
             }
         }
         // clear dirtyKeys before the listener is applied as it may be re-entrant.
-        dirtyKeys.clear();
+        resetDirtyKeys();
         listener.apply(entries);
         for (final Bytes key : deleted) {
             delete(key);
@@ -188,13 +189,27 @@ class NamedCache {
             // first remove and then add so we can maintain ordering as the arrival order of the records.
             dirtyKeys.remove(key);
             dirtyKeys.add(key);
+            dirtyKeysPeak = Math.max(dirtyKeysPeak, dirtyKeys.size());
         }
         currentSizeBytes += node.size();
-        totalCacheSizeSensor.record(currentSizeBytes);
     }
 
     synchronized long sizeInBytes() {
         return currentSizeBytes;
+    }
+
+    /**
+     * Returns the change in {@link #sizeInBytes()} since the previous call, and marks it as accounted.
+     * <p>
+     * {@link ThreadCache} keeps running totals of the cache sizes. A flush or eviction may call the flush
+     * listener, which may re-enter {@link ThreadCache} and mutate this same cache; that nested mutation
+     * accounts for its own change. Tracking what was accounted, rather than diffing against a size captured
+     * before the operation, makes the outer operation apply only the remaining change, so nothing is counted twice.
+     */
+    synchronized long takeUnaccountedSizeBytes() {
+        final long delta = currentSizeBytes - accountedSizeBytes;
+        accountedSizeBytes = currentSizeBytes;
+        return delta;
     }
 
     private LRUNode getInternal(final Bytes key) {
@@ -252,7 +267,6 @@ class NamedCache {
         if (eldest.entry.isDirty()) {
             flush(eldest);
         }
-        totalCacheSizeSensor.record(currentSizeBytes);
     }
 
     synchronized LRUCacheEntry putIfAbsent(final Bytes key, final LRUCacheEntry value) {
@@ -279,7 +293,6 @@ class NamedCache {
         remove(node);
         dirtyKeys.remove(key);
         currentSizeBytes -= node.size();
-        totalCacheSizeSensor.record(currentSizeBytes);
         return node.entry();
     }
 
@@ -353,6 +366,10 @@ class NamedCache {
         return tail;
     }
 
+    synchronized Set<Bytes> dirtyKeys() {
+        return dirtyKeys;
+    }
+
     synchronized void close() {
         head = tail = null;
         listener = null;
@@ -362,11 +379,15 @@ class NamedCache {
         streamsMetrics.removeAllCacheLevelSensors(Thread.currentThread().getName(), taskName, storeName);
     }
 
-    synchronized void clear() {
-        head = tail = null;
-        currentSizeBytes = 0;
-        dirtyKeys.clear();
-        cache.clear();
+    // HashMap#clear() nulls every slot of a table that never shrinks, so clearing a set that once held
+    // many keys costs as much as that peak. Replace the set once the load drops well below the peak.
+    private void resetDirtyKeys() {
+        if (dirtyKeys.size() < dirtyKeysPeak / 4) {
+            dirtyKeys = new LinkedHashSet<>();
+            dirtyKeysPeak = 0;
+        } else {
+            dirtyKeys.clear();
+        }
     }
 
     /**

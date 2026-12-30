@@ -36,6 +36,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 
@@ -45,10 +46,10 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 @SuppressWarnings("removal")
 public class MockProducerTest {
@@ -96,8 +97,10 @@ public class MockProducerTest {
             new StringSerializer()
         );
         ProducerRecord<String, String> record = new ProducerRecord<>(topic, "key", "value");
-        Future<RecordMetadata> metadata = producer.send(record);
-        assertEquals(0, metadata.get().partition(), "Partition should be correct");
+        Future<RecordMetadata> md1 = producer.send(record);
+        Future<RecordMetadata> md2 = producer.send(record);
+        assertNotEquals(md1.get().partition(), md2.get().partition(),
+            "MockProducer should delegate to the configured partitioner");
         producer.clear();
         assertEquals(0, producer.history().size(), "Clear should erase our history");
         producer.close();
@@ -115,12 +118,10 @@ public class MockProducerTest {
         assertFalse(md2.isDone(), "Second request still incomplete");
         IllegalArgumentException e = new IllegalArgumentException("blah");
         assertTrue(producer.errorNext(e), "Complete the second request with an error");
-        try {
-            md2.get();
-            fail("Expected error to be thrown");
-        } catch (ExecutionException err) {
-            assertEquals(e, err.getCause());
-        }
+
+        ExecutionException err = assertThrows(ExecutionException.class, md2::get);
+        assertEquals(e, err.getCause());
+
         assertFalse(producer.completeNext(), "No more requests to complete");
 
         Future<RecordMetadata> md3 = producer.send(record1);
@@ -732,11 +733,31 @@ public class MockProducerTest {
         });
         IllegalArgumentException e = new IllegalArgumentException("dummy exception");
         assertTrue(producer.errorNext(e), "Complete the second request with an error");
-        try {
-            metadata.get();
-            fail("Something went wrong, expected an error");
-        } catch (ExecutionException err) {
-            assertEquals(e, err.getCause());
+
+        ExecutionException err = assertThrows(ExecutionException.class, metadata::get);
+        assertEquals(e, err.getCause());
+    }
+
+    @Test
+    public void testSendWithDefaultConstructor() {
+        // KAFKA-12861: the default constructor passes null serializers
+        try (var producer = new MockProducer<String, String>()) {
+            var record = new ProducerRecord<>("topic", "key", "value");
+            producer.send(record);
+            assertEquals(List.of(record), producer.history());
+        }
+    }
+
+    @Test
+    public void testSendToKnownTopicWithNullSerializers() throws Exception {
+        // KAFKA-12861: partition() is only reached when the topic has partitions
+        var cluster = new Cluster(null, List.of(),
+                List.of(new PartitionInfo("topic", 0, null, null, null)), Set.of(), Set.of());
+        try (var producer = new MockProducer<String, String>(cluster, true, null, null, null)) {
+            var record = new ProducerRecord<>("topic", "key", "value");
+            var metadata = producer.send(record).get();
+            assertEquals(0, metadata.partition());
+            assertEquals(List.of(record), producer.history());
         }
     }
 

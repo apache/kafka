@@ -42,6 +42,7 @@ import org.apache.kafka.streams.kstream.TimeWindows;
 import org.apache.kafka.streams.state.SessionStore;
 import org.apache.kafka.streams.state.Stores;
 import org.apache.kafka.streams.state.WindowStore;
+import org.apache.kafka.test.StreamsTestUtils;
 import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.AfterAll;
@@ -52,7 +53,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -64,8 +65,6 @@ import java.util.Properties;
 import java.util.stream.Collectors;
 
 import static org.apache.kafka.streams.utils.TestUtils.safeUniqueTestName;
-import static org.hamcrest.CoreMatchers.is;
-import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
@@ -160,10 +159,6 @@ public class MetricsIntegrationTest {
     private static final String PROCESS_LATENCY_MAX = "process-latency-max";
     private static final String PUNCTUATE_LATENCY_AVG = "punctuate-latency-avg";
     private static final String PUNCTUATE_LATENCY_MAX = "punctuate-latency-max";
-    private static final String CREATE_LATENCY_AVG = "create-latency-avg";
-    private static final String CREATE_LATENCY_MAX = "create-latency-max";
-    private static final String DESTROY_LATENCY_AVG = "destroy-latency-avg";
-    private static final String DESTROY_LATENCY_MAX = "destroy-latency-max";
     private static final String PROCESS_RATE = "process-rate";
     private static final String PROCESS_TOTAL = "process-total";
     private static final String PROCESS_RATIO = "process-ratio";
@@ -174,12 +169,6 @@ public class MetricsIntegrationTest {
     private static final String PUNCTUATE_RATIO = "punctuate-ratio";
     private static final String THREAD_STATE = "thread-state";
     private static final String THREAD_STATE_JMX = "state";
-    private static final String CREATE_RATE = "create-rate";
-    private static final String CREATE_TOTAL = "create-total";
-    private static final String DESTROY_RATE = "destroy-rate";
-    private static final String DESTROY_TOTAL = "destroy-total";
-    private static final String FORWARD_TOTAL = "forward-total";
-    private static final String FORWARD_RATE = "forward-rate";
     private static final String STREAM_STRING = "stream";
     private static final String COMMIT_LATENCY_AVG = "commit-latency-avg";
     private static final String COMMIT_LATENCY_MAX = "commit-latency-max";
@@ -203,9 +192,8 @@ public class MetricsIntegrationTest {
     private static final String THREAD_START_TIME = "thread-start-time";
     private static final String ACTIVE_PROCESS_RATIO = "active-process-ratio";
     private static final String ACTIVE_BUFFER_COUNT = "active-buffer-count";
+    private static final String INPUT_BUFFER_BYTES_TOTAL = "input-buffer-bytes-total";
 
-    private static final String SKIPPED_RECORDS_RATE = "skipped-records-rate";
-    private static final String SKIPPED_RECORDS_TOTAL = "skipped-records-total";
     private static final String RECORD_LATENESS_AVG = "record-lateness-avg";
     private static final String RECORD_LATENESS_MAX = "record-lateness-max";
     private static final String HIT_RATIO_AVG = "hit-ratio-avg";
@@ -217,8 +205,6 @@ public class MetricsIntegrationTest {
     private static final String SUPPRESSION_BUFFER_COUNT_CURRENT = "suppression-buffer-count-current";
     private static final String SUPPRESSION_BUFFER_COUNT_AVG = "suppression-buffer-count-avg";
     private static final String SUPPRESSION_BUFFER_COUNT_MAX = "suppression-buffer-count-max";
-    private static final String EXPIRED_WINDOW_RECORD_DROP_RATE = "expired-window-record-drop-rate";
-    private static final String EXPIRED_WINDOW_RECORD_DROP_TOTAL = "expired-window-record-drop-total";
     private static final String RECORD_E2E_LATENCY_AVG = "record-e2e-latency-avg";
     private static final String RECORD_E2E_LATENCY_MIN = "record-e2e-latency-min";
     private static final String RECORD_E2E_LATENCY_MAX = "record-e2e-latency-max";
@@ -343,11 +329,12 @@ public class MetricsIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    public void shouldAddMetricsOnAllLevels(final boolean streamsProtocolEnabled) throws Exception {
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    public void shouldAddMetricsOnAllLevels(final boolean streamsProtocolEnabled, final boolean withHeaders) throws Exception {
         if (streamsProtocolEnabled) {
             streamsConfiguration.put(StreamsConfig.GROUP_PROTOCOL_CONFIG, GroupProtocol.STREAMS.name().toLowerCase(Locale.getDefault()));
         }
+        StreamsTestUtils.maybeSetDslStoreFormatHeaders(streamsConfiguration, withHeaders);
 
         builder.stream(STREAM_INPUT, Consumed.with(Serdes.Integer(), Serdes.String()))
             .to(STREAM_OUTPUT_1, Produced.with(Serdes.Integer(), Serdes.String()));
@@ -382,11 +369,12 @@ public class MetricsIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    public void shouldAddMetricsForWindowStoreAndSuppressionBuffer(final boolean streamsProtocolEnabled) throws Exception {
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    public void shouldAddMetricsForWindowStoreAndSuppressionBuffer(final boolean streamsProtocolEnabled, final boolean withHeaders) throws Exception {
         if (streamsProtocolEnabled) {
             streamsConfiguration.put(StreamsConfig.GROUP_PROTOCOL_CONFIG, GroupProtocol.STREAMS.name().toLowerCase(Locale.getDefault()));
         }
+        StreamsTestUtils.maybeSetDslStoreFormatHeaders(streamsConfiguration, withHeaders);
 
         final Duration windowSize = Duration.ofMillis(50);
         builder.stream(STREAM_INPUT, Consumed.with(Serdes.Integer(), Serdes.String()))
@@ -415,11 +403,12 @@ public class MetricsIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    public void shouldAddMetricsForSessionStore(final boolean streamsProtocolEnabled) throws Exception {
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    public void shouldAddMetricsForSessionStore(final boolean streamsProtocolEnabled, final boolean withHeaders) throws Exception {
         if (streamsProtocolEnabled) {
             streamsConfiguration.put(StreamsConfig.GROUP_PROTOCOL_CONFIG, GroupProtocol.STREAMS.name().toLowerCase(Locale.getDefault()));
         }
+        StreamsTestUtils.maybeSetDslStoreFormatHeaders(streamsConfiguration, withHeaders);
 
         final Duration inactivityGap = Duration.ofMillis(50);
         builder.stream(STREAM_INPUT, Consumed.with(Serdes.Integer(), Serdes.String()))
@@ -453,8 +442,8 @@ public class MetricsIntegrationTest {
             .filter(m -> m.metricName().name().equals(ALIVE_STREAM_THREADS) &&
                 m.metricName().group().equals(STREAM_CLIENT_NODE_METRICS))
             .collect(Collectors.toList());
-        assertThat(metricsList.size(), is(1));
-        assertThat(metricsList.get(0).metricValue(), is(NUM_THREADS));
+        assertEquals(1, metricsList.size());
+        assertEquals(NUM_THREADS, metricsList.get(0).metricValue());
     }
 
     private void verifyStateMetric(final String state) {
@@ -462,9 +451,9 @@ public class MetricsIntegrationTest {
             .filter(m -> m.metricName().name().equals(STATE) &&
                 m.metricName().group().equals(STREAM_CLIENT_NODE_METRICS))
             .collect(Collectors.toList());
-        assertThat(metricsList.size(), is(1));
-        assertThat(metricsList.get(0).metricValue(), is(state));
-        assertThat(metricsList.get(0).metricValue().toString(), is(state));
+        assertEquals(1, metricsList.size());
+        assertEquals(state, metricsList.get(0).metricValue());
+        assertEquals(state, metricsList.get(0).metricValue().toString());
     }
 
     private void verifyTopologyDescriptionMetric(final String topologyDescription) {
@@ -472,8 +461,8 @@ public class MetricsIntegrationTest {
             .filter(m -> m.metricName().name().equals(TOPOLOGY_DESCRIPTION) &&
                 m.metricName().group().equals(STREAM_CLIENT_NODE_METRICS))
             .collect(Collectors.toList());
-        assertThat(metricsList.size(), is(1));
-        assertThat(metricsList.get(0).metricValue(), is(topologyDescription));
+        assertEquals(1, metricsList.size());
+        assertEquals(topologyDescription, metricsList.get(0).metricValue());
     }
 
     private void verifyApplicationIdMetric() {
@@ -481,8 +470,8 @@ public class MetricsIntegrationTest {
             .filter(m -> m.metricName().name().equals(APPLICATION_ID) &&
                 m.metricName().group().equals(STREAM_CLIENT_NODE_METRICS))
             .collect(Collectors.toList());
-        assertThat(metricsList.size(), is(1));
-        assertThat(metricsList.get(0).metricValue(), is(appId));
+        assertEquals(1, metricsList.size());
+        assertEquals(appId, metricsList.get(0).metricValue());
     }
 
     private void checkClientLevelMetrics() {
@@ -548,6 +537,7 @@ public class MetricsIntegrationTest {
         checkMetricByName(listMetricTask, RECORD_LATENESS_MAX, 4);
         checkMetricByName(listMetricTask, ACTIVE_PROCESS_RATIO, 4);
         checkMetricByName(listMetricTask, ACTIVE_BUFFER_COUNT, 4);
+        checkMetricByName(listMetricTask, INPUT_BUFFER_BYTES_TOTAL, 4);
         checkMetricByName(listMetricTask, PROCESS_LATENCY_AVG, 4);
         checkMetricByName(listMetricTask, PROCESS_LATENCY_MAX, 4);
         checkMetricByName(listMetricTask, PUNCTUATE_LATENCY_AVG, 4);
@@ -650,7 +640,7 @@ public class MetricsIntegrationTest {
         final List<Metric> listMetricAfterClosingApp = new ArrayList<Metric>(kafkaStreams.metrics().values()).stream()
             .filter(m -> m.metricName().group().contains(STREAM_STRING))
             .collect(Collectors.toList());
-        assertThat(listMetricAfterClosingApp.size(), is(0));
+        assertEquals(0, listMetricAfterClosingApp.size());
     }
 
     private void checkCacheMetrics() {

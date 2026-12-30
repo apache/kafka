@@ -18,9 +18,8 @@ package kafka.server
 
 import com.yammer.metrics.core.Meter
 import kafka.cluster.Partition
-import kafka.log.LogManager
-import kafka.server.QuotaFactory.QuotaManagers
-import kafka.server.ReplicaManager.{AtMinIsrPartitionCountMetricName, FailedIsrUpdatesPerSecMetricName, IsrExpandsPerSecMetricName, IsrShrinksPerSecMetricName, LeaderCountMetricName, OfflineReplicaCountMetricName, PartitionCountMetricName, PartitionsWithLateTransactionsCountMetricName, ProducerIdCountMetricName, ReassigningPartitionsMetricName, UnderMinIsrPartitionCountMetricName, UnderReplicatedPartitionsMetricName, createLogReadResult, isListOffsetsTimestampUnsupported}
+import org.apache.kafka.server.quota.QuotaFactory.QuotaManagers
+import kafka.server.ReplicaManager.{createLogReadResult, isListOffsetsTimestampUnsupported}
 import kafka.server.share.DelayedShareFetch
 import kafka.utils._
 import org.apache.kafka.common.{IsolationLevel, Node, TopicIdPartition, TopicPartition, Uuid}
@@ -43,12 +42,14 @@ import org.apache.kafka.common.replica._
 import org.apache.kafka.common.requests.FetchRequest.PartitionData
 import org.apache.kafka.common.requests.ProduceResponse.PartitionResponse
 import org.apache.kafka.common.requests._
-import org.apache.kafka.common.utils.{Exit, Time, Utils}
+import org.apache.kafka.common.utils.internals.Exit
+import org.apache.kafka.common.utils.{Time, Utils}
 import org.apache.kafka.coordinator.transaction.{AddPartitionsToTxnConfig, TransactionLogConfig}
 import org.apache.kafka.image.{LocalReplicaChanges, MetadataImage, TopicsDelta}
 import org.apache.kafka.logger.StateChangeLogger
 import org.apache.kafka.metadata.LeaderConstants.NO_LEADER
 import org.apache.kafka.metadata.MetadataCache
+import org.apache.kafka.server.purgatory.DelayedProduce.ProducePartitionStatus
 import org.apache.kafka.server.LogAppendResult.LogAppendSummary
 import org.apache.kafka.server.common.{DirectoryEventHandler, RequestLocal, StopPartition, TransactionVersion}
 import org.apache.kafka.server.log.remote.TopicPartitionLog
@@ -56,17 +57,19 @@ import org.apache.kafka.server.config.ReplicationConfigs
 import org.apache.kafka.server.log.remote.storage.RemoteLogManager
 import org.apache.kafka.server.metrics.KafkaMetricsGroup
 import org.apache.kafka.server.network.BrokerEndPoint
-import org.apache.kafka.server.partition.PartitionListener
-import org.apache.kafka.server.purgatory.{DelayedDeleteRecords, DelayedOperationPurgatory, DelayedRemoteFetch, DelayedRemoteListOffsets, DeleteRecordsPartitionStatus, ListOffsetsPartitionStatus, TopicPartitionOperationKey}
+import org.apache.kafka.server.partition.{AlterPartitionManager, PartitionListener}
+import org.apache.kafka.server.purgatory.DelayedProduce.PartitionStatusValidator.Result
+import org.apache.kafka.server.purgatory.{DelayedDeleteRecords, DelayedFetch, DelayedOperationPurgatory, DelayedProduce, DelayedRemoteFetch, DelayedRemoteListOffsets, DeleteRecordsPartitionStatus, ListOffsetsPartitionStatus, ReplicaManagerAdapter, TopicPartitionOperationKey}
+import org.apache.kafka.server.quota.{ReplicaQuota, ReplicationQuotaManager}
 import org.apache.kafka.server.share.fetch.{DelayedShareFetchKey, DelayedShareFetchPartitionKey}
 import org.apache.kafka.server.storage.log.{FetchParams, FetchPartitionData}
 import org.apache.kafka.server.transaction.AddPartitionsToTxnManager
 import org.apache.kafka.server.transaction.AddPartitionsToTxnManager.TransactionSupportedOperation
 import org.apache.kafka.server.util.timer.{SystemTimer, TimerTask}
 import org.apache.kafka.server.util.{Scheduler, ShutdownableThread}
-import org.apache.kafka.server.{ActionQueue, DelayedActionQueue, HostedPartition, LogAppendResult, common}
+import org.apache.kafka.server.{ActionQueue, DelayedActionQueue, HostedPartition, LogAppendResult, LogDeleteRecordsResult, common, ReplicaManager => JReplicaManager}
 import org.apache.kafka.storage.internals.checkpoint.{LazyOffsetCheckpoints, OffsetCheckpointFile, OffsetCheckpoints}
-import org.apache.kafka.storage.internals.log.{AppendOrigin, FetchDataInfo, FetchPartitionStatus, LeaderHwChange, LogAppendInfo, LogConfig, LogDirFailureChannel, LogOffsetMetadata, LogReadInfo, LogReadResult, OffsetResultHolder, RecordValidationException, RecordValidationStats, RemoteLogReadResult, RemoteStorageFetchInfo, UnifiedLog, VerificationGuard}
+import org.apache.kafka.storage.internals.log.{AppendOrigin, FetchDataInfo, FetchPartitionStatus, LeaderHwChange, LogAppendInfo, LogConfig, LogDirFailureChannel, LogManager, LogOffsetMetadata, LogReadInfo, LogReadResult, OffsetResultHolder, RecordValidationException, RecordValidationStats, RemoteLogReadResult, RemoteStorageFetchInfo, UnifiedLog, VerificationGuard}
 import org.apache.kafka.storage.log.metrics.BrokerTopicStats
 
 import java.io.File
@@ -79,50 +82,11 @@ import java.util.{Collections, Optional, OptionalInt, OptionalLong}
 import java.util.function.Consumer
 import scala.collection.{Map, Seq, Set, immutable, mutable}
 import scala.jdk.CollectionConverters._
+import scala.jdk.FunctionConverters.enrichAsJavaConsumer
 import scala.jdk.OptionConverters.RichOptional
-
-case class LogDeleteRecordsResult(requestedOffset: Long, lowWatermark: Long, exception: Option[Throwable] = None) {
-  def error: Errors = exception match {
-    case None => Errors.NONE
-    case Some(e) => Errors.forException(e)
-  }
-}
 
 object ReplicaManager {
   val HighWatermarkFilename = "replication-offset-checkpoint"
-
-  private val LeaderCountMetricName = "LeaderCount"
-  private val PartitionCountMetricName = "PartitionCount"
-  private val OfflineReplicaCountMetricName = "OfflineReplicaCount"
-  private val UnderReplicatedPartitionsMetricName = "UnderReplicatedPartitions"
-  private val UnderMinIsrPartitionCountMetricName = "UnderMinIsrPartitionCount"
-  private val AtMinIsrPartitionCountMetricName = "AtMinIsrPartitionCount"
-  private val ReassigningPartitionsMetricName = "ReassigningPartitions"
-  private val PartitionsWithLateTransactionsCountMetricName = "PartitionsWithLateTransactionsCount"
-  private val ProducerIdCountMetricName = "ProducerIdCount"
-  private val IsrExpandsPerSecMetricName = "IsrExpandsPerSec"
-  private val IsrShrinksPerSecMetricName = "IsrShrinksPerSec"
-  private val FailedIsrUpdatesPerSecMetricName = "FailedIsrUpdatesPerSec"
-
-  private[server] val GaugeMetricNames = Set(
-    LeaderCountMetricName,
-    PartitionCountMetricName,
-    OfflineReplicaCountMetricName,
-    UnderReplicatedPartitionsMetricName,
-    UnderMinIsrPartitionCountMetricName,
-    AtMinIsrPartitionCountMetricName,
-    ReassigningPartitionsMetricName,
-    PartitionsWithLateTransactionsCountMetricName,
-    ProducerIdCountMetricName
-  )
-
-  private[server] val MeterMetricNames = Set(
-    IsrExpandsPerSecMetricName,
-    IsrShrinksPerSecMetricName,
-    FailedIsrUpdatesPerSecMetricName
-  )
-
-  private[server] val MetricNames = GaugeMetricNames.union(MeterMetricNames)
 
   private val timestampMinSupportedVersion: immutable.Map[Long, Short] = immutable.Map[Long, Short](
     ListOffsetsRequest.EARLIEST_TIMESTAMP -> 1.toShort,
@@ -175,7 +139,7 @@ class ReplicaManager(val config: KafkaConfig,
                      addPartitionsToTxnManager: Option[AddPartitionsToTxnManager] = None,
                      val directoryEventHandler: DirectoryEventHandler = DirectoryEventHandler.NOOP,
                      val defaultActionQueue: ActionQueue = new DelayedActionQueue
-                     ) extends Logging {
+                     ) extends Logging with ReplicaManagerAdapter {
   // Changing the package or class name may cause incompatibility with existing code and metrics configuration
   private val metricsPackage = "kafka.server"
   private val metricsClassName = "ReplicaManager"
@@ -217,7 +181,7 @@ class ReplicaManager(val config: KafkaConfig,
   val replicaFetcherManager = createReplicaFetcherManager(metrics, time, quotaManagers.follower)
   private[server] val replicaAlterLogDirsManager = createReplicaAlterLogDirsManager(quotaManagers.alterLogDirs, brokerTopicStats)
   private val highWatermarkCheckPointThreadStarted = new AtomicBoolean(false)
-  @volatile private[server] var highWatermarkCheckpoints: Map[String, OffsetCheckpointFile] = logManager.liveLogDirs.map(dir =>
+  @volatile private[server] var highWatermarkCheckpoints: Map[String, OffsetCheckpointFile] = logManager.liveLogDirs.asScala.map(dir =>
     (dir.getAbsolutePath, new OffsetCheckpointFile(new File(dir, ReplicaManager.HighWatermarkFilename), logDirFailureChannel))).toMap
 
   @volatile private var isInControlledShutdown = false
@@ -237,16 +201,16 @@ class ReplicaManager(val config: KafkaConfig,
   // Visible for testing
   private[server] val replicaSelectorPlugin: Option[Plugin[ReplicaSelector]] = createReplicaSelector(metrics)
 
-  metricsGroup.newGauge(LeaderCountMetricName, () => leaderPartitionsIterator.size)
+  metricsGroup.newGauge(JReplicaManager.LEADER_COUNT, () => leaderPartitionsIterator.size)
   // Visible for testing
-  private[kafka] val partitionCount = metricsGroup.newGauge(PartitionCountMetricName, () => allPartitions.size)
-  metricsGroup.newGauge(OfflineReplicaCountMetricName, () => offlinePartitionCount)
-  metricsGroup.newGauge(UnderReplicatedPartitionsMetricName, () => underReplicatedPartitionCount)
-  metricsGroup.newGauge(UnderMinIsrPartitionCountMetricName, () => leaderPartitionsIterator.count(_.isUnderMinIsr))
-  metricsGroup.newGauge(AtMinIsrPartitionCountMetricName, () => leaderPartitionsIterator.count(_.isAtMinIsr))
-  metricsGroup.newGauge(ReassigningPartitionsMetricName, () => reassigningPartitionsCount)
-  metricsGroup.newGauge(PartitionsWithLateTransactionsCountMetricName, () => lateTransactionsCount)
-  metricsGroup.newGauge(ProducerIdCountMetricName, () => producerIdCount)
+  private[kafka] val partitionCount = metricsGroup.newGauge(JReplicaManager.PARTITION_COUNT, () => allPartitions.size)
+  metricsGroup.newGauge(JReplicaManager.OFFLINE_REPLICA_COUNT, () => offlinePartitionCount)
+  metricsGroup.newGauge(JReplicaManager.UNDER_REPLICATED_PARTITIONS, () => underReplicatedPartitionCount)
+  metricsGroup.newGauge(JReplicaManager.UNDER_MIN_ISR_PARTITION_COUNT, () => leaderPartitionsIterator.count(_.isUnderMinIsr))
+  metricsGroup.newGauge(JReplicaManager.AT_MIN_ISR_PARTITION_COUNT, () => leaderPartitionsIterator.count(_.isAtMinIsr))
+  metricsGroup.newGauge(JReplicaManager.REASSIGNING_PARTITIONS, () => reassigningPartitionsCount)
+  metricsGroup.newGauge(JReplicaManager.PARTITIONS_WITH_LATE_TRANSACTIONS_COUNT, () => lateTransactionsCount)
+  metricsGroup.newGauge(JReplicaManager.PRODUCER_ID_COUNT, () => producerIdCount)
 
   private def reassigningPartitionsCount: Int = leaderPartitionsIterator.count(_.isReassigning)
 
@@ -257,9 +221,9 @@ class ReplicaManager(val config: KafkaConfig,
 
   def producerIdCount: Int = onlinePartitionsIterator.map(_.producerIdCount).sum
 
-  val isrExpandRate: Meter = metricsGroup.newMeter(IsrExpandsPerSecMetricName, "expands", TimeUnit.SECONDS)
-  val isrShrinkRate: Meter = metricsGroup.newMeter(IsrShrinksPerSecMetricName, "shrinks", TimeUnit.SECONDS)
-  val failedIsrUpdatesRate: Meter = metricsGroup.newMeter(FailedIsrUpdatesPerSecMetricName, "failedUpdates", TimeUnit.SECONDS)
+  val isrExpandRate: Meter = metricsGroup.newMeter(JReplicaManager.ISR_EXPANDS_PER_SEC, "expands", TimeUnit.SECONDS)
+  val isrShrinkRate: Meter = metricsGroup.newMeter(JReplicaManager.ISR_SHRINKS_PER_SEC, "shrinks", TimeUnit.SECONDS)
+  val failedIsrUpdatesRate: Meter = metricsGroup.newMeter(JReplicaManager.FAILED_ISR_UPDATES_PER_SEC, "failedUpdates", TimeUnit.SECONDS)
 
   def underReplicatedPartitionCount: Int = leaderPartitionsIterator.count(_.isUnderReplicated)
 
@@ -280,7 +244,7 @@ class ReplicaManager(val config: KafkaConfig,
     replicaFetcherManager.resizeThreadPool(newSize)
   }
 
-  def getLog(topicPartition: TopicPartition): Option[UnifiedLog] = logManager.getLog(topicPartition)
+  def getLog(topicPartition: TopicPartition): Option[UnifiedLog] = logManager.getLog(topicPartition).toScala
 
   def startup(): Unit = {
     // start ISR expiration thread
@@ -414,16 +378,20 @@ class ReplicaManager(val config: KafkaConfig,
       // If we were the leader, we may have some operations still waiting for completion.
       // We force completion to prevent them from timing out.
       completeDelayedOperationsWhenNotPartitionLeader(topicPartition, topicId)
+      // Clean up per-partition expiration metrics regardless of whether the local log
+      // is deleted. This covers both partition deletion and reassignment (leader -> follower).
+      DelayedProduce.removePartitionMetrics(topicPartition)
+      DelayedRemoteListOffsets.removePartitionMetrics(topicPartition)
     }
 
     // Third delete the logs and checkpoint.
     val errorMap = new mutable.HashMap[TopicPartition, Throwable]()
     val remotePartitionsToStop = partitionsToStop.filter {
-      sp => logManager.getLog(sp.topicPartition).exists(unifiedLog => unifiedLog.remoteLogEnabled())
+      sp => logManager.getLog(sp.topicPartition).toScala.exists(unifiedLog => unifiedLog.remoteLogEnabled())
     }
     if (partitionsToDelete.nonEmpty) {
       // Delete the logs and checkpoint.
-      logManager.asyncDelete(partitionsToDelete, isStray = false, (tp, e) => errorMap.put(tp, e))
+      logManager.asyncDelete(partitionsToDelete.asJava, false, (tp, e) => errorMap.put(tp, e))
     }
     remoteLogManager.foreach { rlm =>
       // exclude the partitions with offline/error state
@@ -639,7 +607,7 @@ class ReplicaManager(val config: KafkaConfig,
                     internalTopicsAllowed: Boolean,
                     origin: AppendOrigin,
                     entriesPerPartition: Map[TopicIdPartition, MemoryRecords],
-                    responseCallback: Map[TopicIdPartition, PartitionResponse] => Unit,
+                    responseCallback: util.Map[TopicIdPartition, PartitionResponse] => Unit,
                     recordValidationStatsCallback: Map[TopicIdPartition, RecordValidationStats] => Unit = _ => (),
                     requestLocal: RequestLocal = RequestLocal.noCaching,
                     verificationGuards: Map[TopicPartition, VerificationGuard] = Map.empty,
@@ -759,8 +727,8 @@ class ReplicaManager(val config: KafkaConfig,
 
       val preAppendPartitionResponses = buildProducePartitionStatus(errorResults).map { case (k, status) => k -> status.responseStatus }
 
-      def newResponseCallback(responses: Map[TopicIdPartition, PartitionResponse]): Unit = {
-        responseCallback(preAppendPartitionResponses ++ responses)
+      def newResponseCallback(responses: util.Map[TopicIdPartition, PartitionResponse]): Unit = {
+        responseCallback(preAppendPartitionResponses ++ responses.asScala)
       }
 
       appendRecords(
@@ -835,7 +803,7 @@ class ReplicaManager(val config: KafkaConfig,
     results: Map[TopicIdPartition, LogAppendResult]
   ): Map[TopicIdPartition, ProducePartitionStatus] = {
     results.map { case (topicIdPartition, result) =>
-      topicIdPartition -> ProducePartitionStatus(
+      topicIdPartition -> new ProducePartitionStatus(
         result.logAppendSummary.lastOffset + 1, // required offset
         new PartitionResponse(
           result.error,
@@ -880,12 +848,26 @@ class ReplicaManager(val config: KafkaConfig,
     entriesPerPartition: Map[TopicIdPartition, MemoryRecords],
     initialAppendResults: Map[TopicIdPartition, LogAppendResult],
     initialProduceStatus: Map[TopicIdPartition, ProducePartitionStatus],
-    responseCallback: Map[TopicIdPartition, PartitionResponse] => Unit,
+    responseCallback: util.Map[TopicIdPartition, PartitionResponse] => Unit,
   ): Unit = {
     if (delayedProduceRequestRequired(requiredAcks, entriesPerPartition, initialAppendResults)) {
-      // create delayed produce operation
-      val produceMetadata = ProduceMetadata(requiredAcks, initialProduceStatus)
-      val delayedProduce = new DelayedProduce(timeoutMs, produceMetadata, this, responseCallback)
+      // Create delayed produce operation
+      //
+      // This delegate is invoked by DelayedProduce to verify if the produce operation can be completed.
+      // Defined here to provide access to ReplicaManager#getPartitionOrError, which is otherwise inaccessible to the caller.
+      def delegate(tp: TopicPartition, requiredOffset: Long) : Result = {
+        val (hasEnough, error) = getPartitionOrError(tp).fold(
+            // Please refer to the documentation in `DelayedProduce#tryComplete` for a comprehensive description of these cases.
+            // Case A or Case B
+            err => (false, err),
+
+            // Case B or Case C
+            partition => partition.checkEnoughReplicasReachOffset(requiredOffset))
+
+        new Result(hasEnough, error)
+      }
+
+      val delayedProduce = new DelayedProduce(timeoutMs, initialProduceStatus.asJava, delegate, responseCallback.asJava)
 
       // create a list of (topic, partition) pairs to use as keys for this delayed produce operation
       val producerRequestKeys = entriesPerPartition.keys.map(new TopicPartitionOperationKey(_)).toList
@@ -896,23 +878,25 @@ class ReplicaManager(val config: KafkaConfig,
       delayedProducePurgatory.tryCompleteElseWatch(delayedProduce, producerRequestKeys.asJava)
     } else {
       // we can respond immediately
-      val produceResponseStatus = initialProduceStatus.map { case (k, status) => k -> status.responseStatus }
+      val produceResponseStatus = new util.HashMap[TopicIdPartition, PartitionResponse]
+      initialProduceStatus.foreach { case (k, status) => produceResponseStatus.put(k, status.responseStatus) }
       responseCallback(produceResponseStatus)
     }
   }
 
   private def sendInvalidRequiredAcksResponse(
     entries: Map[TopicIdPartition, MemoryRecords],
-    responseCallback: Map[TopicIdPartition, PartitionResponse] => Unit): Unit = {
+    responseCallback: util.Map[TopicIdPartition, PartitionResponse] => Unit): Unit = {
     // If required.acks is outside accepted range, something is wrong with the client
     // Just return an error and don't handle the request at all
-    val responseStatus = entries.map { case (topicIdPartition, _) =>
-      topicIdPartition -> new PartitionResponse(
-        Errors.INVALID_REQUIRED_ACKS,
-        LogAppendInfo.UNKNOWN_LOG_APPEND_INFO.firstOffset,
-        RecordBatch.NO_TIMESTAMP,
-        LogAppendInfo.UNKNOWN_LOG_APPEND_INFO.logStartOffset
-      )
+    val responseStatus = new util.HashMap[TopicIdPartition, PartitionResponse]
+    entries.foreach { case(topicIdPartition, _) =>
+        responseStatus.put(topicIdPartition, new PartitionResponse(
+          Errors.INVALID_REQUIRED_ACKS,
+          LogAppendInfo.UNKNOWN_LOG_APPEND_INFO.firstOffset,
+          RecordBatch.NO_TIMESTAMP,
+          LogAppendInfo.UNKNOWN_LOG_APPEND_INFO.logStartOffset)
+        )
     }
     responseCallback(responseStatus)
   }
@@ -1067,7 +1051,7 @@ class ReplicaManager(val config: KafkaConfig,
     offsetPerPartition.map { case (topicPartition, requestedOffset) =>
       // reject delete records operation for internal topics unless allowInternalTopicDeletion is true
       if (Topic.isInternal(topicPartition.topic) && !allowInternalTopicDeletion) {
-        (topicPartition, LogDeleteRecordsResult(-1L, -1L, Some(new InvalidTopicException(s"Cannot delete records of internal topic ${topicPartition.topic}"))))
+        (topicPartition, new LogDeleteRecordsResult(-1L, -1L, Optional.of(new InvalidTopicException(s"Cannot delete records of internal topic ${topicPartition.topic}"))))
       } else {
         try {
           val partition = getPartitionOrException(topicPartition)
@@ -1078,13 +1062,13 @@ class ReplicaManager(val config: KafkaConfig,
                    _: NotLeaderOrFollowerException |
                    _: PolicyViolationException |
                    _: KafkaStorageException) =>
-            (topicPartition, LogDeleteRecordsResult(-1L, -1L, Some(e)))
+            (topicPartition, new LogDeleteRecordsResult(-1L, -1L, Optional.of(e)))
           case e: OffsetOutOfRangeException =>
             debug("Error processing delete records operation on partition %s".format(topicPartition), e)
-            (topicPartition, LogDeleteRecordsResult(-1L, -1L, Some(e)))
+            (topicPartition, new LogDeleteRecordsResult(-1L, -1L, Optional.of(e)))
           case t: Throwable =>
             error("Error processing delete records operation on partition %s".format(topicPartition), t)
-            (topicPartition, LogDeleteRecordsResult(-1L, -1L, Some(t)))
+            (topicPartition, new LogDeleteRecordsResult(-1L, -1L, Optional.of(t)))
         }
       }
     }
@@ -1164,7 +1148,7 @@ class ReplicaManager(val config: KafkaConfig,
             logManager.abortAndPauseCleaning(topicPartition)
 
             val initialFetchState = InitialFetchState(topicId.toScala, new BrokerEndPoint(config.brokerId, "localhost", -1),
-              partition.getLeaderEpoch, futureLog.highWatermark)
+              partition.getLeaderEpoch, initialFetchOffset(futureLog))
             replicaAlterLogDirsManager.addFetcherForPartitions(Map(topicPartition -> initialFetchState))
           }
 
@@ -1198,7 +1182,7 @@ class ReplicaManager(val config: KafkaConfig,
    *    are included. There may be future logs (which will replace the current logs of the partition in the future) on the broker after KIP-113 is implemented.
    */
   def describeLogDirs(partitions: Set[TopicPartition]): util.List[DescribeLogDirsResponseData.DescribeLogDirsResult] = {
-    val logsByDir = logManager.allLogs.groupBy(log => log.parentDir)
+    val logsByDir = logManager.allLogs.asScala.groupBy(log => log.parentDir)
 
     config.logDirs.stream().distinct().map(logDir => {
       val file = Paths.get(logDir)
@@ -1709,11 +1693,11 @@ class ReplicaManager(val config: KafkaConfig,
         // If there is not enough data to respond and there is no remote data, we will let the fetch request
         // wait for new data.
         val delayedFetch = new DelayedFetch(
-          params = params,
-          fetchPartitionStatus = fetchPartitionStatus,
-          replicaManager = this,
-          quota = quota,
-          responseCallback = responseCallback
+          params,
+          fetchPartitionStatus,
+          this,
+          quota,
+          (fetchPartitionData: util.LinkedHashMap[TopicIdPartition, FetchPartitionData]) => responseCallback(fetchPartitionData.asScala.toSeq)
         )
 
         // create a list of (topic, partition) pairs to use as keys for this delayed fetch operation
@@ -1730,6 +1714,24 @@ class ReplicaManager(val config: KafkaConfig,
     }
   }
 
+  def readFromLogByPurgatory(
+    params: FetchParams,
+    readPartitionInfo: util.LinkedHashMap[TopicIdPartition, PartitionData],
+    quota: ReplicaQuota,
+  ): util.LinkedHashMap[TopicIdPartition, FetchPartitionData] = {
+    val fetchPartitionData = new util.LinkedHashMap[TopicIdPartition, FetchPartitionData]
+    readFromLog(
+      params,
+      readPartitionInfo.asScala.toSeq,
+      quota,
+      readFromPurgatory = true
+    ).foreach { case (topicIdPartition, logReadResult) =>
+      val isReassignmentFetch = params.isFromFollower && isAddingReplica(topicIdPartition.topicPartition, params.replicaId)
+      fetchPartitionData.put(topicIdPartition, logReadResult.toFetchPartitionData(isReassignmentFetch))
+    }
+    fetchPartitionData
+  }
+
   /**
    * Read from multiple topic partitions at the given offset up to maxSize bytes
    */
@@ -1741,7 +1743,7 @@ class ReplicaManager(val config: KafkaConfig,
     val traceEnabled = isTraceEnabled
 
     def checkFetchDataInfo(partition: Partition, givenFetchedDataInfo: FetchDataInfo) = {
-      if (params.isFromFollower && shouldLeaderThrottle(quota, partition, params.replicaId)) {
+      if (params.isFromFollower && ReplicaManagerAdapter.shouldLeaderThrottle(quota, partition, params.replicaId)) {
         // If the partition is being throttled, simply return an empty set.
         new FetchDataInfo(givenFetchedDataInfo.fetchOffsetMetadata, MemoryRecords.EMPTY)
       } else if (givenFetchedDataInfo.firstEntryIncomplete) {
@@ -1995,15 +1997,6 @@ class ReplicaManager(val config: KafkaConfig,
     }
   }
 
-  /**
-   *  To avoid ISR thrashing, we only throttle a replica on the leader if it's in the throttled replica list,
-   *  the quota is exceeded and the replica is not in sync.
-   */
-  def shouldLeaderThrottle(quota: ReplicaQuota, partition: Partition, replicaId: Int): Boolean = {
-    val isReplicaInSync = partition.inSyncReplicaIds.contains(replicaId)
-    !isReplicaInSync && quota.isThrottled(partition.topicPartition) && quota.isQuotaExceeded
-  }
-
   def getLogConfig(topicPartition: TopicPartition): Option[LogConfig] = localLog(topicPartition).map(_.config)
 
   /**
@@ -2044,7 +2037,7 @@ class ReplicaManager(val config: KafkaConfig,
     val futureReplicasAndInitialOffset = new mutable.HashMap[TopicPartition, InitialFetchState]
     for (partition <- partitions) {
       val topicPartition = partition.topicPartition
-      logManager.getLog(topicPartition, isFuture = true).foreach { futureLog =>
+      logManager.getLog(topicPartition, true).ifPresent { futureLog =>
         partition.log.foreach { _ =>
           val leader = new BrokerEndPoint(config.brokerId, "localhost", -1)
 
@@ -2056,7 +2049,7 @@ class ReplicaManager(val config: KafkaConfig,
           }
 
           futureReplicasAndInitialOffset.put(topicPartition, InitialFetchState(topicIds(topicPartition.topic), leader,
-            partition.getLeaderEpoch, futureLog.highWatermark))
+            partition.getLeaderEpoch, initialFetchOffset(futureLog)))
         }
       }
     }
@@ -2168,13 +2161,13 @@ class ReplicaManager(val config: KafkaConfig,
            s"for partitions ${partitionsWithOfflineFutureReplica.mkString(",")} because they are in the failed log directory $dir.")
     }
     logManager.handleLogDirFailure(dir)
-    if (dir == new File(config.metadataLogDir).getAbsolutePath && config.processRoles.nonEmpty) {
+    if (dir == new File(config.metadataLogDir).getAbsolutePath && !config.processRoles.isEmpty) {
       fatal(s"Shutdown broker because the metadata log dir $dir has failed")
       Exit.halt(1)
     }
 
     if (notifyController) {
-      if (uuid.isDefined) {
+      if (uuid.isPresent) {
         directoryEventHandler.handleFailure(uuid.get)
       } else {
         fatal(s"Unable to propagate directory failure disabled because directory $dir has no UUID")
@@ -2185,7 +2178,7 @@ class ReplicaManager(val config: KafkaConfig,
   }
 
   def removeMetrics(): Unit = {
-    ReplicaManager.MetricNames.foreach(metricsGroup.removeMetric)
+    JReplicaManager.ALL_METRIC_NAMES.asScala.foreach(metricsGroup.removeMetric)
   }
 
   def beginControlledShutdown(): Unit = {
@@ -2231,7 +2224,7 @@ class ReplicaManager(val config: KafkaConfig,
   }
 
   private def createReplicaSelector(metrics: Metrics): Option[Plugin[ReplicaSelector]] = {
-    config.replicaSelectorClassName.map { className =>
+    config.replicaSelectorClassName.toScala.map { className =>
       val tmpReplicaSelector: ReplicaSelector = Utils.newInstance(className, classOf[ReplicaSelector])
       tmpReplicaSelector.configure(config.originals())
       Plugin.wrapInstance(tmpReplicaSelector, metrics, ReplicationConfigs.REPLICA_SELECTOR_CLASS_CONFIG)
@@ -2321,8 +2314,8 @@ class ReplicaManager(val config: KafkaConfig,
 
       case _: HostedPartition.None[Partition] =>
         if (delta.image().topicsById().containsKey(topicId)) {
-          stateChangeLogger.error(s"Expected partition $tp with topic id " +
-            s"$topicId to exist, but it was missing. Creating...")
+          stateChangeLogger.info(s"Partition $tp (ID: $topicId) not found locally; " +
+            "initializing new replica...")
         } else {
           stateChangeLogger.info(s"Creating new partition $tp with topic id " +
             s"$topicId.")
@@ -2520,7 +2513,11 @@ class ReplicaManager(val config: KafkaConfig,
       stateChangeLogger.info(s"Started fetchers as part of become-follower for ${partitionsToStartFetching.size} partitions")
 
       partitionsToStartFetching.foreach{ case (topicPartition, partition) =>
-        completeDelayedOperationsWhenNotPartitionLeader(topicPartition, partition.topicId)}
+        completeDelayedOperationsWhenNotPartitionLeader(topicPartition, partition.topicId)
+        // Clean up per-partition expiration metrics when transitioning from leader to follower.
+        DelayedProduce.removePartitionMetrics(topicPartition)
+        DelayedRemoteListOffsets.removePartitionMetrics(topicPartition)
+      }
 
       updateLeaderAndFollowerMetrics(followerTopicSet)
     }
@@ -2534,8 +2531,8 @@ class ReplicaManager(val config: KafkaConfig,
 
   private def maybeUpdateTopicAssignment(partition: TopicIdPartition, partitionDirectoryId: Uuid): Unit = {
     for {
-      topicPartitionActualLog <- logManager.getLog(partition.topicPartition())
-      topicPartitionActualDirectoryId <- logManager.directoryId(topicPartitionActualLog.dir.getParent)
+      topicPartitionActualLog <- logManager.getLog(partition.topicPartition()).toScala
+      topicPartitionActualDirectoryId <- logManager.directoryId(topicPartitionActualLog.dir.getParent).toScala
       if partitionDirectoryId != topicPartitionActualDirectoryId
     } directoryEventHandler.handleAssignment(
       new common.TopicIdPartition(partition.topicId, partition.partition()),

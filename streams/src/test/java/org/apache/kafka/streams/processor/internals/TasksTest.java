@@ -17,7 +17,7 @@
 package org.apache.kafka.streams.processor.internals;
 
 import org.apache.kafka.common.TopicPartition;
-import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.internals.Task.State;
 
@@ -94,38 +94,6 @@ public class TasksTest {
         assertTrue(tasks.containsInitialized(statefulTask.id()));
         assertTrue(tasks.containsInitialized(statelessTask.id()));
         assertTrue(tasks.containsInitialized(statefulTask.id()));
-    }
-
-    @Test
-    public void shouldDrainPendingTasksToCreate() {
-        tasks.addPendingActiveTasksToCreate(mkMap(
-            mkEntry(new TaskId(0, 0, "A"), Set.of(TOPIC_PARTITION_A_0)),
-            mkEntry(new TaskId(0, 1, "A"), Set.of(TOPIC_PARTITION_A_1)),
-            mkEntry(new TaskId(0, 0, "B"), Set.of(TOPIC_PARTITION_B_0)),
-            mkEntry(new TaskId(0, 1, "B"), Set.of(TOPIC_PARTITION_B_1))
-        ));
-
-        tasks.addPendingStandbyTasksToCreate(mkMap(
-            mkEntry(new TaskId(0, 0, "A"), Set.of(TOPIC_PARTITION_A_0)),
-            mkEntry(new TaskId(0, 1, "A"), Set.of(TOPIC_PARTITION_A_1)),
-            mkEntry(new TaskId(0, 0, "B"), Set.of(TOPIC_PARTITION_B_0)),
-            mkEntry(new TaskId(0, 1, "B"), Set.of(TOPIC_PARTITION_B_1))
-        ));
-
-        assertEquals(mkMap(
-            mkEntry(new TaskId(0, 0, "A"), Set.of(TOPIC_PARTITION_A_0)),
-            mkEntry(new TaskId(0, 1, "A"), Set.of(TOPIC_PARTITION_A_1))
-        ), tasks.drainPendingActiveTasksForTopologies(Set.of("A")));
-
-        assertEquals(mkMap(
-            mkEntry(new TaskId(0, 0, "A"), Set.of(TOPIC_PARTITION_A_0)),
-            mkEntry(new TaskId(0, 1, "A"), Set.of(TOPIC_PARTITION_A_1))
-        ), tasks.drainPendingStandbyTasksForTopologies(Set.of("A")));
-
-        tasks.clearPendingTasksToCreate();
-
-        assertEquals(Collections.emptyMap(), tasks.drainPendingActiveTasksForTopologies(Set.of("B")));
-        assertEquals(Collections.emptyMap(), tasks.drainPendingStandbyTasksForTopologies(Set.of("B")));
     }
 
     @Test
@@ -231,22 +199,10 @@ public class TasksTest {
         final StandbyTask task = standbyTask(TASK_0_0, Set.of(TOPIC_PARTITION_B_0))
             .inState(State.CREATED).build();
         tasks.addPendingTasksToInit(Collections.singleton(task));
-        final TaskId taskId1 = new TaskId(0, 0, "A");
-        tasks.addPendingActiveTasksToCreate(mkMap(
-            mkEntry(taskId1, Set.of(TOPIC_PARTITION_A_0))
-        ));
-        final TaskId taskId2 = new TaskId(0, 1, "A");
-        tasks.addPendingStandbyTasksToCreate(mkMap(
-            mkEntry(taskId2, Set.of(TOPIC_PARTITION_A_0))
-        ));
 
         assertTrue(tasks.pendingTasksToInit().contains(task));
-        assertTrue(tasks.pendingActiveTasksToCreate().containsKey(taskId1));
-        assertTrue(tasks.pendingStandbyTasksToCreate().containsKey(taskId2));
         tasks.clear();
         assertTrue(tasks.pendingTasksToInit().isEmpty());
-        assertTrue(tasks.pendingActiveTasksToCreate().isEmpty());
-        assertTrue(tasks.pendingStandbyTasksToCreate().isEmpty());
     }
 
     @Test

@@ -34,9 +34,9 @@ import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.errors.ReplicaNotAvailableException;
 import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
-import org.apache.kafka.common.utils.Exit;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.metadata.placement.ClusterDescriber;
 import org.apache.kafka.metadata.placement.PlacementSpec;
 import org.apache.kafka.metadata.placement.ReplicaPlacer;
@@ -54,7 +54,6 @@ import org.apache.kafka.tools.AdminOperationException;
 import org.apache.kafka.tools.TerseException;
 import org.apache.kafka.tools.ToolsUtils;
 
-import com.fasterxml.jackson.core.JsonParseException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonMappingException;
 
@@ -736,7 +735,7 @@ public class ReassignPartitionsCommand {
      * @return                       A tuple of brokers to reassign, topics to reassign
      */
     static Entry<List<Integer>, List<String>> parseGenerateAssignmentArgs(String reassignmentJson,
-                                                                          String brokerList) throws JsonMappingException {
+                                                                          String brokerList) throws JsonProcessingException {
         List<Integer> brokerListToReassign = Stream.of(brokerList.split(",")).map(Integer::parseInt).collect(Collectors.toList());
         Set<Integer> duplicateReassignments = ToolsUtils.duplicates(brokerListToReassign);
         if (!duplicateReassignments.isEmpty())
@@ -1061,7 +1060,7 @@ public class ReassignPartitionsCommand {
 
             if (partMoves.containsKey(part.partition())) {
                 PartitionMove move = partMoves.get(part.partition());
-                sources.addAll(move.sources);
+                sources.addAll(move.sources());
             } else if (currentParts.containsKey(part))
                 sources.addAll(currentParts.get(part));
             else
@@ -1086,7 +1085,7 @@ public class ReassignPartitionsCommand {
         moveMap.forEach((topicName, partMoveMap) -> {
             Set<String> components = new TreeSet<>();
             partMoveMap.forEach((partId, move) ->
-                move.sources.forEach(source -> components.add(String.format("%d:%d", partId, source))));
+                move.sources().forEach(source -> components.add(String.format("%d:%d", partId, source))));
             results.put(topicName, String.join(",", components));
         });
         return results;
@@ -1103,8 +1102,8 @@ public class ReassignPartitionsCommand {
         moveMap.forEach((topicName, partMoveMap) -> {
             Set<String> components = new TreeSet<>();
             partMoveMap.forEach((partId, move) ->
-                move.destinations.forEach(destination -> {
-                    if (!move.sources.contains(destination)) {
+                move.destinations().forEach(destination -> {
+                    if (!move.sources().contains(destination)) {
                         components.add(String.format("%d:%d", partId, destination));
                     }
                 })
@@ -1124,8 +1123,8 @@ public class ReassignPartitionsCommand {
     static Set<Integer> calculateReassigningBrokers(Map<String, Map<Integer, PartitionMove>> moveMap) {
         Set<Integer> reassigningBrokers = new TreeSet<>();
         moveMap.values().forEach(partMoveMap -> partMoveMap.values().forEach(partMove -> {
-            reassigningBrokers.addAll(partMove.sources);
-            reassigningBrokers.addAll(partMove.destinations);
+            reassigningBrokers.addAll(partMove.sources());
+            reassigningBrokers.addAll(partMove.destinations());
         }));
         return reassigningBrokers;
     }
@@ -1358,15 +1357,10 @@ public class ReassignPartitionsCommand {
         return Json.encodeAsString(results);
     }
 
-    private static List<String> parseTopicsData(String jsonData) throws JsonMappingException {
-        Optional<JsonValue> parsed = Json.parseFull(jsonData);
-        if (parsed.isPresent()) {
-            JsonValue js = parsed.get();
-            Optional<JsonValue> version = js.asJsonObject().get("version");
-            return parseTopicsData(version.isPresent() ? version.get().to(INT) : EARLIEST_TOPICS_JSON_VERSION, js);
-        } else {
-            throw new AdminOperationException("The input string is not a valid JSON");
-        }
+    private static List<String> parseTopicsData(String jsonData) throws JsonProcessingException {
+        JsonValue js = Json.tryParseFull(jsonData);
+        Optional<JsonValue> version = js.asJsonObject().get("version");
+        return parseTopicsData(version.isPresent() ? version.get().to(INT) : EARLIEST_TOPICS_JSON_VERSION, js);
     }
 
     private static List<String> parseTopicsData(int version, JsonValue js) throws JsonMappingException {
@@ -1387,12 +1381,7 @@ public class ReassignPartitionsCommand {
     private static Entry<List<Entry<TopicPartition, List<Integer>>>, Map<TopicPartitionReplica, String>> parsePartitionReassignmentData(
         String jsonData
     ) throws JsonProcessingException {
-        JsonValue js;
-        try {
-            js = Json.tryParseFull(jsonData);
-        } catch (JsonParseException f) {
-            throw new AdminOperationException(f);
-        }
+        JsonValue js = Json.tryParseFull(jsonData);
         Optional<JsonValue> version = js.asJsonObject().get("version");
         return parsePartitionReassignmentData(version.isPresent() ? version.get().to(INT) : EARLIEST_VERSION, js);
     }

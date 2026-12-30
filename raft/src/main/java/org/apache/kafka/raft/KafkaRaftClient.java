@@ -63,10 +63,10 @@ import org.apache.kafka.common.requests.FetchRequest;
 import org.apache.kafka.common.requests.FetchResponse;
 import org.apache.kafka.common.requests.FetchSnapshotRequest;
 import org.apache.kafka.common.requests.FetchSnapshotResponse;
-import org.apache.kafka.common.utils.BufferSupplier;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Timer;
+import org.apache.kafka.common.utils.internals.BufferSupplier;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.raft.errors.NotLeaderException;
 import org.apache.kafka.raft.internals.AddVoterHandler;
 import org.apache.kafka.raft.internals.BatchAccumulator;
@@ -112,6 +112,7 @@ import java.util.OptionalLong;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
@@ -169,9 +170,11 @@ import static org.apache.kafka.snapshot.Snapshots.BOOTSTRAP_SNAPSHOT_ID;
 public final class KafkaRaftClient<T> implements RaftClient<T> {
     private static final int MAX_NUMBER_OF_BATCHES = 10;
     private static final int MAX_FETCH_WAIT_MS = 500;
+    private static final int UNKNOWN_SENDER_ID = -1;
     // visible for testing
     public static final int MAX_BATCH_SIZE_BYTES = 8 * 1024 * 1024;
-    public static final int MAX_FETCH_SIZE_BYTES = MAX_BATCH_SIZE_BYTES;
+    // visible for testing
+    static final int CLUSTER_ID_WARNING_INTERVAL_MS = 60_000;
 
     private final OptionalInt nodeId;
     private final Uuid nodeDirectoryId;
@@ -182,6 +185,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
     private final int fetchMaxWaitMs;
     private final boolean canBecomeVoter;
     private final String clusterId;
+    private final Timer clusterIdWarningTimer;
     private final Endpoints localListeners;
     private final SupportedVersionRange localSupportedKRaftVersion;
     private final NetworkChannel channel;
@@ -305,6 +309,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         this.appendPurgatory = new ThresholdPurgatory<>(expirationService);
         this.time = time;
         this.clusterId = clusterId;
+        this.clusterIdWarningTimer = time.timer(0);
         this.localListeners = localListeners;
         this.localSupportedKRaftVersion = localSupportedKRaftVersion;
         this.fetchMaxWaitMs = fetchMaxWaitMs;
@@ -373,10 +378,9 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             logger.debug("Leader high watermark updated to {}", highWatermark);
             log.updateHighWatermark(highWatermark);
 
-            // Notify the add and remove voter handlers that the HWM has been updated in case there are
+            // Notify the voter change handlers that the HWM has been updated in case there are
             // add or remove voter request that need to be completed
-            addVoterHandler.highWatermarkUpdated(state);
-            removeVoterHandler.highWatermarkUpdated(state);
+            maybeNotifyVoterHandlerOnHWmUpdate(state, highWatermark.offset());
 
             // After updating the high watermark, we first clear the append
             // purgatory so that we have an opportunity to route the pending
@@ -393,6 +397,12 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             // to give lagging listeners an opportunity to catch up as well
             updateListenersProgress(highWatermark.offset());
         });
+    }
+
+    private void maybeNotifyVoterHandlerOnHWmUpdate(LeaderState<T> state, long highWatermark) {
+        addVoterHandler.highWatermarkUpdated(state, highWatermark);
+        removeVoterHandler.highWatermarkUpdated(state, highWatermark);
+        updateVoterHandler.highWatermarkUpdated(state, highWatermark);
     }
 
     private void updateListenersProgress(long highWatermark) {
@@ -434,7 +444,11 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             // Re-read the expected offset in case the snapshot had to be reloaded
             listenerContext.nextExpectedOffset().ifPresent(nextExpectedOffset -> {
                 if (nextExpectedOffset < highWatermark) {
-                    LogFetchInfo readInfo = log.read(nextExpectedOffset, Isolation.COMMITTED);
+                    LogFetchInfo readInfo = log.read(
+                        nextExpectedOffset,
+                        Isolation.COMMITTED,
+                        Integer.MAX_VALUE
+                    );
                     listenerContext.fireHandleCommit(nextExpectedOffset, readInfo.records);
                 }
             });
@@ -490,8 +504,6 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         partitionState = new KRaftControlRecordStateMachine(
             staticVoters,
             log,
-            serde,
-            BufferSupplier.create(),
             MAX_BATCH_SIZE_BYTES,
             logContext,
             kafkaRaftMetrics,
@@ -572,15 +584,17 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             onBecomeFollower(currentTimeMs);
         }
 
+        var requestSender = new DefaultRequestSender(
+            requestManager,
+            channel,
+            messageQueue,
+            logContext
+        );
+
         // Specialized add voter handler
         this.addVoterHandler = new AddVoterHandler(
             partitionState,
-            new DefaultRequestSender(
-                requestManager,
-                channel,
-                messageQueue,
-                logContext
-            ),
+            requestSender,
             time,
             logContext
         );
@@ -597,9 +611,9 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
 
         // Specialized update voter handler
         this.updateVoterHandler = new UpdateVoterHandler(
-            nodeId,
             partitionState,
-            channel.listenerName(),
+            requestSender,
+            time,
             logContext
         );
     }
@@ -828,10 +842,6 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
     ) {
         VoteRequestData request = (VoteRequestData) requestMetadata.data();
 
-        if (!hasValidClusterId(request.clusterId())) {
-            return new VoteResponseData().setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code());
-        }
-
         if (!hasValidTopicPartition(request, log.topicPartition())) {
             // Until we support multi-raft, we treat individual topic partition mismatches as invalid requests
             return new VoteResponseData().setErrorCode(Errors.INVALID_REQUEST.code());
@@ -839,6 +849,10 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
 
         VoteRequestData.PartitionData partitionRequest =
             request.topics().get(0).partitions().get(0);
+
+        if (isInvalidClusterId(requestMetadata, request.clusterId(), partitionRequest.replicaId())) {
+            return new VoteResponseData().setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code());
+        }
 
         int replicaId = partitionRequest.replicaId();
         int replicaEpoch = partitionRequest.replicaEpoch();
@@ -1094,10 +1108,6 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
     ) {
         BeginQuorumEpochRequestData request = (BeginQuorumEpochRequestData) requestMetadata.data();
 
-        if (!hasValidClusterId(request.clusterId())) {
-            return new BeginQuorumEpochResponseData().setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code());
-        }
-
         if (!hasValidTopicPartition(request, log.topicPartition())) {
             // Until we support multi-raft, we treat topic partition mismatches as invalid requests
             return new BeginQuorumEpochResponseData().setErrorCode(Errors.INVALID_REQUEST.code());
@@ -1105,6 +1115,10 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
 
         BeginQuorumEpochRequestData.PartitionData partitionRequest =
             request.topics().get(0).partitions().get(0);
+
+        if (isInvalidClusterId(requestMetadata, request.clusterId(), partitionRequest.leaderId())) {
+            return new BeginQuorumEpochResponseData().setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code());
+        }
 
         int requestLeaderId = partitionRequest.leaderId();
         int requestEpoch = partitionRequest.leaderEpoch();
@@ -1250,10 +1264,6 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
     ) {
         EndQuorumEpochRequestData request = (EndQuorumEpochRequestData) requestMetadata.data();
 
-        if (!hasValidClusterId(request.clusterId())) {
-            return new EndQuorumEpochResponseData().setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code());
-        }
-
         if (!hasValidTopicPartition(request, log.topicPartition())) {
             // Until we support multi-raft, we treat topic partition mismatches as invalid requests
             return new EndQuorumEpochResponseData().setErrorCode(Errors.INVALID_REQUEST.code());
@@ -1261,6 +1271,10 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
 
         EndQuorumEpochRequestData.PartitionData partitionRequest =
             request.topics().get(0).partitions().get(0);
+
+        if (isInvalidClusterId(requestMetadata, request.clusterId(), partitionRequest.leaderId())) {
+            return new EndQuorumEpochResponseData().setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code());
+        }
 
         int requestEpoch = partitionRequest.leaderEpoch();
         int requestLeaderId = partitionRequest.leaderId();
@@ -1452,12 +1466,25 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         );
     }
 
-    private boolean hasValidClusterId(String requestClusterId) {
+    private boolean isInvalidClusterId(RaftRequest.Inbound requestMetadata, String requestClusterId, int senderId) {
         // We don't enforce the cluster id if it is not provided.
         if (requestClusterId == null) {
-            return true;
+            return false;
         }
-        return clusterId.equals(requestClusterId);
+        if (clusterId.equals(requestClusterId)) {
+            return false;
+        }
+        clusterIdWarningTimer.update();
+        if (clusterIdWarningTimer.isExpired()) {
+            ApiKeys apiKey = ApiKeys.forId(requestMetadata.data().apiKey());
+            logger.warn(
+                "Rejected {} request from node {} ({}) with {}: request cluster ID \"{}\" does not match local cluster ID \"{}\"",
+                apiKey, senderId < 0 ? "unknown" : senderId, requestMetadata.clientAddress().getHostAddress(),
+                Errors.INCONSISTENT_CLUSTER_ID, requestClusterId, clusterId
+            );
+            clusterIdWarningTimer.reset(CLUSTER_ID_WARNING_INTERVAL_MS);
+        }
+        return true;
     }
 
     /**
@@ -1475,13 +1502,14 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
      * - {@link Errors#INVALID_REQUEST} if the request epoch is larger than the leader's current epoch
      *     or if either the fetch offset or the last fetched epoch is invalid
      */
-    private CompletableFuture<FetchResponseData> handleFetchRequest(
+    private CompletionStage<FetchResponseData> handleFetchRequest(
         RaftRequest.Inbound requestMetadata,
         long currentTimeMs
     ) {
         FetchRequestData request = (FetchRequestData) requestMetadata.data();
 
-        if (!hasValidClusterId(request.clusterId())) {
+        int replicaId = FetchRequest.replicaId(request);
+        if (isInvalidClusterId(requestMetadata, request.clusterId(), replicaId)) {
             return completedFuture(new FetchResponseData().setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code()));
         }
 
@@ -1507,16 +1535,14 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             );
         }
 
-        ReplicaKey replicaKey = ReplicaKey.of(
-            FetchRequest.replicaId(request),
-            fetchPartition.replicaDirectoryId()
-        );
+        ReplicaKey replicaKey = ReplicaKey.of(replicaId, fetchPartition.replicaDirectoryId());
 
         FetchResponseData response = tryCompleteFetchRequest(
             requestMetadata.listenerName(),
             requestMetadata.apiVersion(),
             replicaKey,
             fetchPartition,
+            request.maxBytes(),
             currentTimeMs
         );
         FetchResponseData.PartitionData partitionResponse =
@@ -1538,12 +1564,10 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             return completedFuture(response);
         }
 
-        CompletableFuture<Long> future = fetchPurgatory.await(
+        return fetchPurgatory.await(
             fetchPartition.fetchOffset(),
             request.maxWaitMs()
-        );
-
-        return future.handle((completionTimeMs, exception) -> {
+        ).handle((completionTimeMs, exception) -> {
             if (exception != null) {
                 Throwable cause = exception instanceof ExecutionException ?
                     exception.getCause() : exception;
@@ -1587,6 +1611,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
                     requestMetadata.apiVersion(),
                     replicaKey,
                     fetchPartition,
+                    request.maxBytes(),
                     completionTimeMs
                 );
             }
@@ -1598,6 +1623,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         short apiVersion,
         ReplicaKey replicaKey,
         FetchRequestData.FetchPartition request,
+        int maxSizeBytes,
         long currentTimeMs
     ) {
         try {
@@ -1622,7 +1648,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
 
             final Records records;
             if (validOffsetAndEpoch.kind() == ValidOffsetAndEpoch.Kind.VALID) {
-                LogFetchInfo info = log.read(fetchOffset, Isolation.UNCOMMITTED);
+                LogFetchInfo info = log.read(fetchOffset, Isolation.UNCOMMITTED, maxSizeBytes);
 
                 if (state.updateReplicaState(replicaKey, currentTimeMs, info.startOffsetMetadata)) {
                     onUpdateLeaderHighWatermark(state, currentTimeMs);
@@ -1919,11 +1945,11 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
     ) {
         FetchSnapshotRequestData data = (FetchSnapshotRequestData) requestMetadata.data();
 
-        if (!hasValidClusterId(data.clusterId())) {
+        if (isInvalidClusterId(requestMetadata, data.clusterId(), data.replicaId())) {
             return new FetchSnapshotResponseData().setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code());
         }
 
-        if (data.topics().size() != 1 && data.topics().get(0).partitions().size() != 1) {
+        if (!hasValidTopicPartition(data)) {
             return FetchSnapshotResponse.withTopLevelError(Errors.INVALID_REQUEST);
         }
 
@@ -2079,7 +2105,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             return handleTopLevelError(topLevelError, responseMetadata);
         }
 
-        if (data.topics().size() != 1 && data.topics().get(0).partitions().size() != 1) {
+        if (!hasValidTopicPartition(data)) {
             return false;
         }
 
@@ -2241,13 +2267,13 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
      * - {@link Errors#UNSUPPORTED_VERSION} if the cluster does not support kraft.version 1
      * - {@link Errors#INVALID_REQUEST} if the request does not include a valid voter or endpoint
      */
-    private CompletableFuture<AddRaftVoterResponseData> handleAddVoterRequest(
+    private CompletionStage<AddRaftVoterResponseData> handleAddVoterRequest(
         RaftRequest.Inbound requestMetadata,
         long currentTimeMs
     ) {
         AddRaftVoterRequestData data = (AddRaftVoterRequestData) requestMetadata.data();
 
-        if (!hasValidClusterId(data.clusterId())) {
+        if (isInvalidClusterId(requestMetadata, data.clusterId(), UNKNOWN_SENDER_ID)) {
             return completedFuture(
                 new AddRaftVoterResponseData()
                     .setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code())
@@ -2310,19 +2336,37 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             return true;
         }
 
+        var leaderState = quorum.leaderStateOrThrow();
+
         ApiVersionsResponseData response = (ApiVersionsResponseData) responseMetadata.data();
 
         Errors error = Errors.forCode(response.errorCode());
         Optional<ApiVersionsResponseData.SupportedFeatureKey> supportedKraftVersions =
             Optional.ofNullable(response.supportedFeatures().find(KRaftVersion.FEATURE_NAME));
 
-        return addVoterHandler.handleApiVersionsResponse(
-            quorum.leaderStateOrThrow(),
-            responseMetadata.source(),
-            error,
-            supportedKraftVersions,
-            currentTimeMs
-        );
+        if (leaderState.changeVoterState().addVoterHandlerState().isPresent()) {
+            return addVoterHandler.handleApiVersionsResponse(
+                leaderState,
+                responseMetadata.source(),
+                error,
+                supportedKraftVersions,
+                currentTimeMs
+            );
+        } else if (leaderState.changeVoterState().updateVoterHandlerState().isPresent()) {
+            return updateVoterHandler.handleApiVersionsResponse(
+                leaderState,
+                responseMetadata.source(),
+                error,
+                supportedKraftVersions,
+                currentTimeMs
+            );
+        } else {
+            logger.debug(
+                "Received API_VERSIONS response from {} but no voter change operation is pending",
+                responseMetadata.source()
+            );
+            return true;
+        }
     }
 
     private boolean handleAddVoterResponse(
@@ -2380,13 +2424,13 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
      * - {@link Errors#UNSUPPORTED_VERSION} if the cluster does not support the required kraft.version
      * - {@link Errors#INVALID_REQUEST} if the request does not include a valid voter or endpoint
      */
-    private CompletableFuture<RemoveRaftVoterResponseData> handleRemoveVoterRequest(
+    private CompletionStage<RemoveRaftVoterResponseData> handleRemoveVoterRequest(
         RaftRequest.Inbound requestMetadata,
         long currentTimeMs
     ) {
         RemoveRaftVoterRequestData data = (RemoveRaftVoterRequestData) requestMetadata.data();
 
-        if (!hasValidClusterId(data.clusterId())) {
+        if (isInvalidClusterId(requestMetadata, data.clusterId(), UNKNOWN_SENDER_ID)) {
             return completedFuture(
                 new RemoveRaftVoterResponseData()
                     .setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code())
@@ -2463,13 +2507,13 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
      *     directory id, endpoint, or KRaft version
      * - {@link Errors#VOTER_NOT_FOUND} if the specified voter does not exist in the current set
      */
-    private CompletableFuture<UpdateRaftVoterResponseData> handleUpdateVoterRequest(
+    private CompletionStage<UpdateRaftVoterResponseData> handleUpdateVoterRequest(
         RaftRequest.Inbound requestMetadata,
         long currentTimeMs
     ) {
         UpdateRaftVoterRequestData data = (UpdateRaftVoterRequestData) requestMetadata.data();
 
-        if (!hasValidClusterId(data.clusterId())) {
+        if (isInvalidClusterId(requestMetadata, data.clusterId(), data.voterId())) {
             return completedFuture(
                 RaftUtil.updateVoterResponse(
                     Errors.INCONSISTENT_CLUSTER_ID,
@@ -2504,18 +2548,6 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             );
         }
 
-        Endpoints voterEndpoints = Endpoints.fromUpdateVoterRequest(data.listeners());
-        if (voterEndpoints.address(channel.listenerName()).isEmpty()) {
-            return completedFuture(
-                RaftUtil.updateVoterResponse(
-                    Errors.INVALID_REQUEST,
-                    requestMetadata.listenerName(),
-                    quorum.leaderAndEpoch(),
-                    quorum.leaderEndpoints()
-                )
-            );
-        }
-
         UpdateRaftVoterRequestData.KRaftVersionFeature supportedKraftVersions = data.kRaftVersionFeature();
         if (supportedKraftVersions.minSupportedVersion() < 0 ||
             supportedKraftVersions.maxSupportedVersion() < 0 ||
@@ -2535,7 +2567,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             quorum.leaderStateOrThrow(),
             requestMetadata.listenerName(),
             voter.get(),
-            voterEndpoints,
+            Endpoints.fromUpdateVoterRequest(data.listeners()),
             supportedKraftVersions,
             currentTimeMs
         );
@@ -2799,9 +2831,13 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         }
     }
 
-    private void handleRequest(RaftRequest.Inbound request, long currentTimeMs) {
+    private void handleRequest(
+        RaftRequest.Inbound request,
+        CompletableFuture<RaftMessage> future,
+        long currentTimeMs
+    ) {
         ApiKeys apiKey = ApiKeys.forId(request.data().apiKey());
-        final CompletableFuture<? extends ApiMessage> responseFuture = switch (apiKey) {
+        final CompletionStage<? extends ApiMessage> responseStage = switch (apiKey) {
             case FETCH -> handleFetchRequest(request, currentTimeMs);
             case VOTE -> completedFuture(handleVoteRequest(request));
             case BEGIN_QUORUM_EPOCH -> completedFuture(handleBeginQuorumEpochRequest(request, currentTimeMs));
@@ -2814,29 +2850,36 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             default -> throw new IllegalArgumentException("Unexpected request type " + apiKey);
         };
 
-        responseFuture.whenComplete((response, exception) -> {
-            ApiMessage message = response;
-            if (message == null) {
-                message = RaftUtil.errorResponse(apiKey, Errors.forException(exception));
-            }
+        responseStage.whenComplete((response, exception) -> {
+            var message = response == null ?
+                RaftUtil.errorResponse(apiKey, Errors.forException(exception)) :
+                response;
 
-            RaftResponse.Outbound responseMessage = new RaftResponse.Outbound(request.correlationId(), message);
-            request.completion.complete(responseMessage);
-            logger.trace("Sent response {} to inbound request {}", responseMessage, request);
+            var raftResponse = new RaftResponse.Outbound(request.correlationId(), message);
+
+            future.complete(raftResponse);
+            logger.trace("Sent response {} to inbound request {}", raftResponse, request);
         });
     }
 
-    private void handleInboundMessage(RaftMessage message, long currentTimeMs) {
+    private void handleInboundMessage(
+        RaftMessage message,
+        CompletableFuture<RaftMessage> future,
+        long currentTimeMs
+    ) {
         logger.trace("Received inbound message {}", message);
 
         if (message instanceof RaftRequest.Inbound request) {
-            handleRequest(request, currentTimeMs);
+            handleRequest(request, future, currentTimeMs);
         } else if (message instanceof RaftResponse.Inbound response) {
             if (requestManager.isResponseExpected(response.source(), response.correlationId())) {
                 handleResponse(response, currentTimeMs);
             } else {
                 logger.debug("Ignoring response {} since it is no longer needed", response);
             }
+            // Inboud response messages do not have an associated outbound message. Nothing should
+            // be reacting to the future's completion. Let's complete the future for completeness.
+            future.complete(null);
         } else {
             throw new IllegalArgumentException("Unexpected message " + message);
         }
@@ -2877,24 +2920,12 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
                 currentTimeMs
             );
 
-            requestMessage.completion.whenComplete((response, exception) -> {
-                if (exception != null) {
-                    ApiKeys api = ApiKeys.forId(request.apiKey());
-                    Errors error = Errors.forException(exception);
-                    ApiMessage errorResponse = RaftUtil.errorResponse(api, error);
-
-                    response = new RaftResponse.Inbound(
-                        correlationId,
-                        errorResponse,
-                        destination
-                    );
-                }
-
-                messageQueue.add(response);
-            });
-
             requestManager.onRequestSent(destination, correlationId, currentTimeMs);
-            channel.send(requestMessage);
+            channel
+                .send(requestMessage)
+                .whenComplete(
+                    (response, exception) -> messageQueue.add(response)
+                );
             requestSent = true;
             logger.trace("Sent outbound request: {}", requestMessage);
         }
@@ -2989,7 +3020,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         );
 
         return request
-            .setMaxBytes(MAX_FETCH_SIZE_BYTES)
+            .setMaxBytes(quorumConfig.fetchMaxBytes())
             .setMaxWaitMs(fetchMaxWaitMs)
             .setClusterId(clusterId)
             .setReplicaState(new FetchRequestData.ReplicaState().setReplicaId(quorum.localIdOrSentinel()));
@@ -3013,7 +3044,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             log.topicPartition(),
             quorum.epoch(),
             snapshotId,
-            MAX_FETCH_SIZE_BYTES,
+            quorumConfig.fetchSnapshotMaxBytes(),
             snapshotSize
         );
     }
@@ -3047,10 +3078,11 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             int epoch = state.epoch();
             LogAppendInfo info = appendAsLeader(batch.data);
             OffsetAndEpoch offsetAndEpoch = new OffsetAndEpoch(info.lastOffset(), epoch);
-            CompletableFuture<Long> future = appendPurgatory.await(
-                offsetAndEpoch.offset() + 1, Integer.MAX_VALUE);
 
-            future.whenComplete((commitTimeMs, exception) -> {
+            appendPurgatory.await(
+                offsetAndEpoch.offset() + 1,
+                Integer.MAX_VALUE
+            ).whenComplete((commitTimeMs, exception) -> {
                 if (exception != null) {
                     logger.debug(
                         "Failed to commit {} records up to last offset {}",
@@ -3173,7 +3205,14 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             return 0L;
         }
 
-        long timeUntilVoterChangeExpires = state.maybeExpirePendingOperation(currentTimeMs);
+        var changeVoterState = state.changeVoterState();
+        long timeUntilVoterChangeExpires = changeVoterState.hasPendingOperation() ?
+            changeVoterState.maybeExpirePendingOperation(
+                quorum.leaderAndEpoch(),
+                quorum.leaderEndpoints(),
+                currentTimeMs
+            ) :
+            Long.MAX_VALUE;
 
         long timeUntilFlush = maybeAppendBatches(
             state,
@@ -3406,7 +3445,10 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         } else {
             backoffMs = requestManager.backoffBeforeAvailableBootstrapServer(currentTimeMs);
         }
-        return Math.min(backoffMs, state.remainingFetchTimeMs(currentTimeMs));
+        // Not bounded by the fetch timeout: only voters act on its expiry, and pollFollowerAsVoter
+        // applies that bound itself. Observers stay followers after it expires, so bounding the
+        // backoff by the expired (zero) fetch timeout would busy-poll until a leader responds.
+        return backoffMs;
     }
 
     private long maybeSendFetchOrFetchSnapshot(FollowerState state, long currentTimeMs) {
@@ -3491,7 +3533,10 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         if (quorum.isVoter()) {
             return pollUnattachedAsVoter(state, currentTimeMs);
         } else {
-            return pollUnattachedCommon(state, currentTimeMs);
+            // Not bounded by the election timeout: observers never act on its expiry, and an
+            // observer that starts up as unattached keeps the finite timeout it initialized with,
+            // so bounding by the expired (zero) timeout would busy-poll until a leader responds.
+            return maybeSendFetchToAnyBootstrap(currentTimeMs);
         }
     }
 
@@ -3505,13 +3550,9 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             transitionToProspective(currentTimeMs);
             return 0L;
         } else {
-            return pollUnattachedCommon(state, currentTimeMs);
+            long fetchBackoffMs = maybeSendFetchToAnyBootstrap(currentTimeMs);
+            return Math.min(fetchBackoffMs, state.remainingElectionTimeMs(currentTimeMs));
         }
-    }
-
-    private long pollUnattachedCommon(UnattachedState state, long currentTimeMs) {
-        long fetchBackoffMs = maybeSendFetchToAnyBootstrap(currentTimeMs);
-        return Math.min(fetchBackoffMs, state.remainingElectionTimeMs(currentTimeMs));
     }
 
     private long pollCurrentState(long currentTimeMs) {
@@ -3576,7 +3617,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             }
         } else {
             if (listenerContexts.remove(listener) == null) {
-                logger.error("Attempting to remove a listener that doesn't exists: {}", listenerName(listener));
+                logger.error("Attempting to remove a listener that doesn't exist: {}", listenerName(listener));
             } else {
                 logger.info("Unregistered the listener {}", listenerName(listener));
             }
@@ -3641,13 +3682,20 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
     }
 
     /**
-     * Handle an inbound request. The response will be returned through
-     * {@link RaftRequest.Inbound#completion}.
+     * Handle an inbound request.
      *
      * @param request The inbound request
+     * @return A completion stage that completes with the outbound response
      */
-    public void handle(RaftRequest.Inbound request) {
-        messageQueue.add(Objects.requireNonNull(request));
+    public CompletionStage<RaftResponse.Outbound> handle(RaftRequest.Inbound request) {
+        return messageQueue.add(Objects.requireNonNull(request)).thenApply(message -> {
+            if (message instanceof RaftResponse.Outbound response) {
+                return response;
+            } else {
+                logger.error("Message must be a response: {}", message);
+                throw new IllegalStateException("KRaft didn't return an expected response");
+            }
+        });
     }
 
     /**
@@ -3671,14 +3719,12 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         long startWaitTimeMs = time.milliseconds();
         kafkaRaftMetrics.updatePollStart(startWaitTimeMs);
 
-        RaftMessage message = messageQueue.poll(pollTimeoutMs);
+        var maybeEntry = messageQueue.poll(pollTimeoutMs);
 
         long endWaitTimeMs = time.milliseconds();
         kafkaRaftMetrics.updatePollEnd(endWaitTimeMs);
 
-        if (message != null) {
-            handleInboundMessage(message, endWaitTimeMs);
-        }
+        maybeEntry.ifPresent(entry -> handleInboundMessage(entry.message(), entry.future(), endWaitTimeMs));
 
         pollListeners();
     }
@@ -3735,7 +3781,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
     }
 
     @Override
-    public CompletableFuture<Void> shutdown(int timeoutMs) {
+    public CompletionStage<Void> shutdown(int timeoutMs) {
         logger.info("Beginning graceful shutdown");
         CompletableFuture<Void> shutdownComplete = new CompletableFuture<>();
         shutdown.set(new GracefulShutdown(timeoutMs, shutdownComplete));
@@ -3842,6 +3888,15 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
     }
 
     @Override
+    public VoterSet latestVoterSet() {
+        if (!isInitialized()) {
+            throw new IllegalStateException("Cannot read the voter set before the replica has been initialized");
+        }
+
+        return partitionState.lastVoterSet();
+    }
+
+    @Override
     public void upgradeKRaftVersion(int epoch, KRaftVersion version, boolean validateOnly) {
         if (!isInitialized()) {
             throw new IllegalStateException("Cannot update the kraft version before the replica has been initialized");
@@ -3900,8 +3955,10 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         final Timer finishTimer;
         final CompletableFuture<Void> completeFuture;
 
-        public GracefulShutdown(long shutdownTimeoutMs,
-                                CompletableFuture<Void> completeFuture) {
+        public GracefulShutdown(
+            long shutdownTimeoutMs,
+            CompletableFuture<Void> completeFuture
+        ) {
             this.finishTimer = time.timer(shutdownTimeoutMs);
             this.completeFuture = completeFuture;
         }
@@ -4028,8 +4085,13 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
                 lastSent = null;
             }
 
-            logger.debug("Notifying listener {} of snapshot {}", listenerName(), reader.snapshotId());
-            listener.handleLoadSnapshot(reader);
+            if (reader.snapshotId().equals(BOOTSTRAP_SNAPSHOT_ID)) {
+                logger.debug("Notifying listener {} of bootstrap snapshot {}", listenerName(), reader.snapshotId());
+                listener.handleLoadBootstrap(reader);
+            } else {
+                logger.debug("Notifying listener {} of committed snapshot {}", listenerName(), reader.snapshotId());
+                listener.handleLoadSnapshot(reader);
+            }
         }
 
         /**

@@ -23,14 +23,15 @@ import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerGroupMetadata;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.consumer.internals.StreamsRebalanceData;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Metric;
 import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.TimeoutException;
-import org.apache.kafka.common.utils.ExponentialBackoff;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.ExponentialBackoff;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.errors.LockException;
 import org.apache.kafka.streams.errors.StreamsException;
 import org.apache.kafka.streams.errors.TaskCorruptedException;
@@ -40,15 +41,12 @@ import org.apache.kafka.streams.internals.StreamsConfigUtils.ProcessingMode;
 import org.apache.kafka.streams.processor.StandbyUpdateListener;
 import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.assignment.ProcessId;
-import org.apache.kafka.streams.processor.internals.StateDirectory.TaskDirectory;
 import org.apache.kafka.streams.processor.internals.Task.State;
 import org.apache.kafka.streams.processor.internals.tasks.DefaultTaskManager;
-import org.apache.kafka.streams.state.internals.OffsetCheckpoint;
 
 import org.slf4j.Logger;
 
 import java.io.File;
-import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -62,11 +60,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -81,6 +81,7 @@ public class TaskManager {
     private static final String BUG_ERROR_MESSAGE = "This indicates a bug. " +
         "Please report at https://issues.apache.org/jira/projects/KAFKA/issues or to the dev-mailing list (https://kafka.apache.org/contact).";
     private static final String INTERRUPTED_ERROR_MESSAGE = "Thread got interrupted. " + BUG_ERROR_MESSAGE;
+    private static final long REMOVAL_LOG_INTERVAL_MINUTES = 1L;
 
     // initialize the task list
     // activeTasks needs to be concurrent as it can be accessed
@@ -93,6 +94,7 @@ public class TaskManager {
     private final Admin adminClient;
     private final StateDirectory stateDirectory;
     private final ProcessingMode processingMode;
+    private final boolean streamsProtocolEnabled;
     private final ChangelogReader changelogReader;
     private final TopologyMetadata topologyMetadata;
 
@@ -108,6 +110,13 @@ public class TaskManager {
     private final Set<TaskId> lockedTaskDirectories = new HashSet<>();
 
     private final Map<TaskId, BackoffRecord> taskIdToBackoffRecord = new HashMap<>();
+
+    private final Map<TaskId, Set<TopicPartition>> pendingOffsetsResets = new HashMap<>();
+    
+    // Written by the stream thread in maybeUpdateTaskOffsetSumSnapshot() and read lock-free by the streams-protocol
+    // heartbeat thread in taskOffsetSumsSnapshot(). Holds the offset sums of the tasks with state on disk and of the
+    // tasks this thread owns, except this thread's running active tasks and the tasks the state updater holds.
+    private final AtomicReference<Map<StreamsRebalanceData.TaskId, Long>> taskOffsetSumSnapshot = new AtomicReference<>(Map.of());
 
     private final ActiveTaskCreator activeTaskCreator;
     private final StandbyTaskCreator standbyTaskCreator;
@@ -136,6 +145,7 @@ public class TaskManager {
         this.activeTaskCreator = activeTaskCreator;
         this.standbyTaskCreator = standbyTaskCreator;
         this.processingMode = topologyMetadata.processingMode();
+        this.streamsProtocolEnabled = topologyMetadata.streamsProtocolEnabled();
 
         final LogContext logContext = new LogContext(logPrefix);
         this.log = logContext.logger(getClass());
@@ -244,7 +254,18 @@ public class TaskManager {
                 .filter(t -> t.state() == Task.State.RUNNING)
                 .filter(t -> !corruptedTasks.contains(t.id()))
                 .collect(Collectors.toSet());
-            commitTasksAndMaybeUpdateCommittableOffsets(tasksToCommit, new HashMap<>());
+            final int committed = commitTasksAndMaybeUpdateCommittableOffsets(tasksToCommit, new HashMap<>());
+            if (committed == -1 && processingMode == EXACTLY_ONCE_V2 && !corruptedActiveTasks.isEmpty()) {
+                final Set<Task> uncommittedActiveTasks = tasksToCommit.stream()
+                    .filter(Task::isActive)
+                    .filter(Task::commitNeeded)
+                    .collect(Collectors.toSet());
+                if (!uncommittedActiveTasks.isEmpty()) {
+                    log.warn("Could not commit tasks {} during rebalance before aborting the transaction, these will be closed and revived",
+                        uncommittedActiveTasks.stream().map(Task::id).collect(Collectors.toSet()));
+                    closeDirtyAndRevive(uncommittedActiveTasks, false);
+                }
+            }
         } catch (final TaskCorruptedException e) {
             log.info("Some additional tasks were found corrupted while trying to commit, these will be added to the " +
                          "tasks to clean and revive: {}", e.corruptedTasks());
@@ -283,6 +304,7 @@ public class TaskManager {
 
                     // we need to enforce a checkpoint that removes the corrupted partitions
                     if (markAsCorrupted) {
+                        task.markChangelogAsCorrupted(task.changelogPartitions());
                         task.postCommit(true);
                     }
                 } catch (final RuntimeException swallow) {
@@ -314,30 +336,38 @@ public class TaskManager {
 
             tasks.removeTask(task);
             task.revive();
-            tasks.addPendingTasksToInit(Collections.singleton(task));
+            tasks.addPendingTasksToInit(Set.of(task));
         }
     }
 
-    private Map<Task, Set<TopicPartition>> assignStartupTasks(final Map<TaskId, Set<TopicPartition>> tasksToAssign,
-                                                              final String threadLogPrefix) {
+    private Collection<? extends Task> assignActiveTaskFromStartupState(final Map<TaskId, Set<TopicPartition>> tasksToAssign) {
         if (stateDirectory.hasStartupTasks()) {
-            final Map<Task, Set<TopicPartition>> assignedTasks = new HashMap<>(tasksToAssign.size());
+            final Map<TaskId, Set<TopicPartition>> assignedTasks = new HashMap<>(tasksToAssign.size());
             for (final Map.Entry<TaskId, Set<TopicPartition>> entry : tasksToAssign.entrySet()) {
                 final TaskId taskId = entry.getKey();
-                final Task task = stateDirectory.removeStartupTask(taskId);
-                if (task != null) {
-                    // replace our dummy values with the real ones, now we know our thread and assignment
-                    final Set<TopicPartition> inputPartitions = entry.getValue();
-                    task.stateManager().assignToStreamThread(new LogContext(threadLogPrefix), inputPartitions);
-                    updateInputPartitionsOfStandbyTaskIfTheyChanged(task, inputPartitions);
-
-                    assignedTasks.put(task, inputPartitions);
+                if (stateDirectory.removeStartupState(taskId)) {
+                    assignedTasks.put(taskId, entry.getValue());
                 }
             }
-
-            return assignedTasks;
+            return activeTaskCreator.createTasks(mainConsumer, assignedTasks);
         } else {
-            return Collections.emptyMap();
+            return Set.of();
+        }
+    }
+
+    private Collection<? extends Task> assignStartupTasks(final Map<TaskId, Set<TopicPartition>> tasksToAssign) {
+        if (stateDirectory.hasStartupTasks()) {
+            final Map<TaskId, Set<TopicPartition>> assignedTasks = new HashMap<>(tasksToAssign.size());
+            for (final Map.Entry<TaskId, Set<TopicPartition>> entry : tasksToAssign.entrySet()) {
+                final TaskId taskId = entry.getKey();
+                if (stateDirectory.removeStartupState(taskId)) {
+                    final Set<TopicPartition> inputPartitions = entry.getValue();
+                    assignedTasks.put(taskId, inputPartitions);
+                }
+            }
+            return standbyTaskCreator.createTasks(assignedTasks);
+        } else {
+            return Set.of();
         }
     }
 
@@ -361,6 +391,10 @@ public class TaskManager {
             logPrefix
         );
 
+        // Before create new active task instances, we should keep the previous offset reset events. 
+        // Otherwise, some records can be skipped. 
+        updatePendingOffsetResets(activeTasks);
+        
         final Map<TaskId, Set<TopicPartition>> activeTasksToCreate = new HashMap<>(activeTasks);
         final Map<TaskId, Set<TopicPartition>> standbyTasksToCreate = new HashMap<>(standbyTasks);
         final Map<Task, Set<TopicPartition>> tasksToRecycle = new HashMap<>();
@@ -373,11 +407,6 @@ public class TaskManager {
 
         maybeLockTasks(tasksToLock);
 
-        // first put aside those unrecognized tasks because of unknown named-topologies
-        tasks.clearPendingTasksToCreate();
-        tasks.addPendingActiveTasksToCreate(pendingTasksToCreate(activeTasksToCreate));
-        tasks.addPendingStandbyTasksToCreate(pendingTasksToCreate(standbyTasksToCreate));
-        
         // first rectify all existing tasks:
         // 1. for tasks that are already owned, just update input partitions / resume and skip re-creating them
         // 2. for tasks that have changed active/standby status, just recycle and skip re-creating them
@@ -424,8 +453,8 @@ public class TaskManager {
                     if (exception instanceof TaskMigratedException) {
                         lastTaskMigrated = (TaskMigratedException) exception;
                     } else if (exception instanceof TaskCorruptedException) {
-                        log.warn("Encounter corrupted task " + taskId + ", will group it with other corrupted tasks " +
-                            "and handle together", exception);
+                        log.warn("Encounter corrupted task {}, will group it with other corrupted tasks " +
+                            "and handle together", taskId, exception);
                         aggregatedCorruptedTaskIds.add(taskId);
                     } else {
                         ((StreamsException) exception).setTaskId(taskId);
@@ -450,32 +479,17 @@ public class TaskManager {
 
     private void createNewTasks(final Map<TaskId, Set<TopicPartition>> activeTasksToCreate,
                                 final Map<TaskId, Set<TopicPartition>> standbyTasksToCreate) {
+        // A task that failed to initialize is left owned (registered and flagged failed) for the corruption/
+        // failed-task path to reconcile, and the rectify pass above skips failed tasks -- so without this guard
+        // the assignment would build a second representation here and trip the single-owner invariant in Tasks.
+        activeTasksToCreate.keySet().removeIf(tasks::containsInitialized);
+        standbyTasksToCreate.keySet().removeIf(tasks::containsInitialized);
+
         final Collection<StreamTask> newActiveTasks = activeTaskCreator.createTasks(mainConsumer, activeTasksToCreate);
         final Collection<StandbyTask> newStandbyTasks = standbyTaskCreator.createTasks(standbyTasksToCreate);
 
         tasks.addPendingTasksToInit(newActiveTasks);
         tasks.addPendingTasksToInit(newStandbyTasks);
-    }
-
-    private void updateInputPartitionsOfStandbyTaskIfTheyChanged(final Task task,
-                                                                 final Set<TopicPartition> inputPartitions) {
-        /*
-        We should only update input partitions of a standby task if the input partitions really changed. Updating the
-        input partitions of tasks also updates the mapping from source nodes to input topics in the processor topology
-        within the task. The mapping is updated with the topics from the topology metadata. The topology metadata does
-        not prefix intermediate internal topics with the application ID. Thus, if a standby task has input partitions
-        from an intermediate internal topic the update of the mapping in the processor topology leads to an invalid
-        topology exception during recycling of a standby task to an active task when the input queues are created. This
-        is because the input topics in the processor topology and the input partitions of the task do not match because
-        the former miss the application ID prefix.
-        For standby task that have only input partitions from intermediate internal topics this check avoids the invalid
-        topology exception. Unfortunately, a subtopology might have input partitions subscribed to with a regex
-        additionally intermediate internal topics which might still lead to an invalid topology exception during recycling
-        irrespectively of this check here. Thus, there is still a bug to fix here.
-         */
-        if (!task.inputPartitions().equals(inputPartitions)) {
-            task.updateInputPartitions(inputPartitions, topologyMetadata.nodeToSourceTopics(task.id()));
-        }
     }
 
     private void handleTasks(final Map<TaskId, Set<TopicPartition>> activeTasksToCreate,
@@ -484,7 +498,7 @@ public class TaskManager {
                              final Set<Task> tasksToCloseClean,
                              final Map<TaskId, RuntimeException> failedTasks) {
         handleTasksPendingInitialization();
-        handleStartupTaskReuse(activeTasksToCreate, standbyTasksToCreate, failedTasks);
+        handleExistingStateForTasks(activeTasksToCreate, standbyTasksToCreate);
         handleRestoringAndUpdatingTasks(activeTasksToCreate, standbyTasksToCreate, failedTasks);
         handleRunningAndSuspendedTasks(activeTasksToCreate, standbyTasksToCreate, tasksToRecycle, tasksToCloseClean);
     }
@@ -502,31 +516,21 @@ public class TaskManager {
         }
     }
 
-    private void handleStartupTaskReuse(final Map<TaskId, Set<TopicPartition>> activeTasksToCreate,
-                                        final Map<TaskId, Set<TopicPartition>> standbyTasksToCreate,
-                                        final Map<TaskId, RuntimeException> failedTasks) {
-        final Map<Task, Set<TopicPartition>> startupStandbyTasksToRecycle = assignStartupTasks(activeTasksToCreate, logPrefix);
-        final Map<Task, Set<TopicPartition>> startupStandbyTasksToUse = assignStartupTasks(standbyTasksToCreate, logPrefix);
-
-        // recycle the startup standbys to active, and remove them from the set of actives that need to be created
-        if (!startupStandbyTasksToRecycle.isEmpty()) {
-            final Set<Task> tasksToCloseDirty = new TreeSet<>(Comparator.comparing(Task::id));
-            for (final Map.Entry<Task, Set<TopicPartition>> entry : startupStandbyTasksToRecycle.entrySet()) {
-                final Task task = entry.getKey();
-                recycleTaskFromStateUpdater(task, entry.getValue(), tasksToCloseDirty, failedTasks);
-                activeTasksToCreate.remove(task.id());
-            }
-
-            // if any standby tasks failed to recycle, close them dirty
-            tasksToCloseDirty.forEach(task ->
-                closeTaskDirty(task, false)
-            );
+    private void handleExistingStateForTasks(final Map<TaskId, Set<TopicPartition>> activeTasksToCreate,
+                                             final Map<TaskId, Set<TopicPartition>> standbyTasksToCreate) {
+        final Collection<? extends Task> activeTasks = assignActiveTaskFromStartupState(activeTasksToCreate);
+        for (final Task activeTask : activeTasks) {
+            activeTasksToCreate.remove(activeTask.id());
         }
-
-        // use startup Standbys as real Standby tasks
-        if (!startupStandbyTasksToUse.isEmpty()) {
-            tasks.addPendingTasksToInit(startupStandbyTasksToUse.keySet());
-            startupStandbyTasksToUse.keySet().forEach(task -> standbyTasksToCreate.remove(task.id()));
+        final Collection<? extends Task> standbyTasks = assignStartupTasks(standbyTasksToCreate);
+        for (final Task standbyTask : standbyTasks) {
+            standbyTasksToCreate.remove(standbyTask.id());
+        }
+        if (!activeTasks.isEmpty()) {
+            tasks.addPendingTasksToInit(activeTasks);
+        }
+        if (!standbyTasks.isEmpty()) {
+            tasks.addPendingTasksToInit(standbyTasks);
         }
     }
 
@@ -555,7 +559,7 @@ public class TaskManager {
     private void handleReassignedActiveTask(final StreamTask task,
                                             final Set<TopicPartition> inputPartitions) {
         if (tasks.updateActiveTaskInputPartitions(task, inputPartitions)) {
-            task.updateInputPartitions(inputPartitions, topologyMetadata.nodeToSourceTopics(task.id()));
+            task.updateInputPartitions(inputPartitions, topologyMetadata.nodeToSourceTopics());
         }
         if (task.state() == State.SUSPENDED) {
             tasks.removeTask(task);
@@ -641,7 +645,7 @@ public class TaskManager {
         updateInputPartitions(futuresForUpdatingInputPartitions, newInputPartitions, failedTasks);
         addToActiveTasksToRecycle(futuresForActiveTasksToRecycle, standbyInputPartitions, tasksToRecycle, failedTasks);
         addToStandbyTasksToRecycle(futuresForStandbyTasksToRecycle, activeInputPartitions, tasksToRecycle, failedTasks);
-        addToTasksToClose(futuresForTasksToClose, tasksToCloseCleanFromStateUpdater, tasksToCloseDirtyFromStateUpdater);
+        addToTasksToClose(futuresForTasksToClose, tasksToCloseCleanFromStateUpdater, tasksToCloseDirtyFromStateUpdater, false);
     }
 
     private void updateInputPartitions(final Map<TaskId, CompletableFuture<StateUpdater.RemovedTaskResult>> futures,
@@ -650,7 +654,7 @@ public class TaskManager {
         getNonFailedTasks(futures, failedTasks).forEach(task -> {
             task.updateInputPartitions(
                 newInputPartitions.get(task.id()),
-                topologyMetadata.nodeToSourceTopics(task.id())
+                topologyMetadata.nodeToSourceTopics()
             );
             stateUpdater.add(task);
         });
@@ -673,7 +677,7 @@ public class TaskManager {
     private Stream<Task> getNonFailedTasks(final Map<TaskId, CompletableFuture<StateUpdater.RemovedTaskResult>> futures,
                                            final Map<TaskId, RuntimeException> failedTasks) {
         return futures.entrySet().stream()
-            .map(entry -> waitForFuture(entry.getKey(), entry.getValue()))
+            .map(entry -> waitForFuture(entry.getKey(), entry.getValue(), false))
             .filter(Objects::nonNull)
             .map(removedTaskResult -> checkIfTaskFailed(removedTaskResult, failedTasks))
             .filter(Objects::nonNull);
@@ -682,9 +686,10 @@ public class TaskManager {
 
     private void addToTasksToClose(final Map<TaskId, CompletableFuture<StateUpdater.RemovedTaskResult>> futures,
                                    final Set<Task> tasksToCloseCleanFromStateUpdater,
-                                   final Set<Task> tasksToCloseDirtyFromStateUpdater) {
+                                   final Set<Task> tasksToCloseDirtyFromStateUpdater,
+                                   final boolean interruptExpected) {
         futures.entrySet().stream()
-            .map(entry -> waitForFuture(entry.getKey(), entry.getValue()))
+            .map(entry -> waitForFuture(entry.getKey(), entry.getValue(), interruptExpected))
             .filter(Objects::nonNull)
             .forEach(removedTaskResult -> {
                 if (removedTaskResult.exception().isPresent()) {
@@ -706,48 +711,49 @@ public class TaskManager {
         return task;
     }
 
+    /**
+     * Waits for the removal of a task from the state updater.
+     *
+     * @param interruptExpected whether the caller handles an interrupt of the wait. If {@code false}, an
+     *                          interrupt is logged as an error that indicates a bug.
+     * @return the removal result, or {@code null} if the removal failed and the task was added to the
+     *         failed tasks of the state updater
+     * @throws IllegalStateException with an {@link InterruptedException} as cause if the wait is interrupted;
+     *                               the interrupt status is restored before throwing
+     */
     private StateUpdater.RemovedTaskResult waitForFuture(final TaskId taskId,
-                                                         final CompletableFuture<StateUpdater.RemovedTaskResult> future) {
-        final StateUpdater.RemovedTaskResult removedTaskResult;
+                                                         final CompletableFuture<StateUpdater.RemovedTaskResult> future,
+                                                         final boolean interruptExpected) {
         try {
-            removedTaskResult = future.get(5, TimeUnit.MINUTES);
-            if (removedTaskResult == null) {
-                throw new IllegalStateException("Task " + taskId + " was not found in the state updater. "
-                    + BUG_ERROR_MESSAGE);
+            long minutesWaited = 0L;
+            while (true) {
+                try {
+                    final StateUpdater.RemovedTaskResult removedTaskResult =
+                        future.get(REMOVAL_LOG_INTERVAL_MINUTES, TimeUnit.MINUTES);
+                    if (removedTaskResult == null) {
+                        throw new IllegalStateException("Task " + taskId + " was not found in the state updater. "
+                            + BUG_ERROR_MESSAGE);
+                    }
+                    return removedTaskResult;
+                } catch (final java.util.concurrent.TimeoutException retryTimeout) {
+                    minutesWaited += REMOVAL_LOG_INTERVAL_MINUTES;
+                    log.warn("Waiting for the removal of task {} from the state updater for {} minute(s).", taskId, minutesWaited);
+                }
             }
-            return removedTaskResult;
         } catch (final ExecutionException executionException) {
             log.warn("An exception happened when removing task {} from the state updater. The task was added to the " +
                     "failed task in the state updater: ",
                 taskId, executionException);
             return null;
-        } catch (final InterruptedException shouldNotHappen) {
+        } catch (final InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            log.error(INTERRUPTED_ERROR_MESSAGE, shouldNotHappen);
-            throw new IllegalStateException(INTERRUPTED_ERROR_MESSAGE, shouldNotHappen);
-        } catch (final java.util.concurrent.TimeoutException timeoutException) {
-            log.warn("The state updater wasn't able to remove task {} in time. The state updater thread may be dead. "
-                    + BUG_ERROR_MESSAGE, taskId, timeoutException);
-            return null;
-        }
-    }
-
-    private Map<TaskId, Set<TopicPartition>> pendingTasksToCreate(final Map<TaskId, Set<TopicPartition>> tasksToCreate) {
-        final Map<TaskId, Set<TopicPartition>> pendingTasks = new HashMap<>();
-        final Iterator<Map.Entry<TaskId, Set<TopicPartition>>> iter = tasksToCreate.entrySet().iterator();
-        while (iter.hasNext()) {
-            final Map.Entry<TaskId, Set<TopicPartition>> entry = iter.next();
-            final TaskId taskId = entry.getKey();
-            final boolean taskIsOwned = tasks.allInitializedTaskIds().contains(taskId)
-                || (stateUpdater.tasks().stream().anyMatch(task -> task.id().equals(taskId)));
-            if (taskId.topologyName() != null && !taskIsOwned && !topologyMetadata.namedTopologiesView().contains(taskId.topologyName())) {
-                log.info("Cannot create the assigned task {} since it's topology name cannot be recognized, will put it " +
-                        "aside as pending for now and create later when topology metadata gets refreshed", taskId);
-                pendingTasks.put(taskId, entry.getValue());
-                iter.remove();
+            if (interruptExpected) {
+                throw new IllegalStateException("Interrupted while waiting for the removal of task " + taskId
+                    + " from the state updater.", interrupted);
             }
+            log.error(INTERRUPTED_ERROR_MESSAGE, interrupted);
+            throw new IllegalStateException(INTERRUPTED_ERROR_MESSAGE, interrupted);
         }
-        return pendingTasks;
     }
 
     private Map<TaskId, RuntimeException> closeAndRecycleTasks(final Map<Task, Set<TopicPartition>> tasksToRecycle,
@@ -818,7 +824,7 @@ public class TaskManager {
                 if (oldTask.isActive()) {
                     final StandbyTask standbyTask = convertActiveToStandby((StreamTask) oldTask, inputPartitions);
                     tasks.removeTask(oldTask);
-                    tasks.addPendingTasksToInit(Collections.singleton(standbyTask));
+                    tasks.addPendingTasksToInit(Set.of(standbyTask));
                 } else {
                     final StreamTask activeTask = convertStandbyToActive((StandbyTask) oldTask, inputPartitions);
                     tasks.replaceStandbyWithActive(activeTask);
@@ -850,6 +856,7 @@ public class TaskManager {
 
     public boolean checkStateUpdater(final long now,
                                      final java.util.function.Consumer<Set<TopicPartition>> offsetResetter) {
+        maybeThrowFatalExceptionFromStateUpdater();
         addTasksToStateUpdater();
         if (stateUpdater.hasExceptionsAndFailedTasks()) {
             handleExceptionsFromStateUpdater();
@@ -871,7 +878,7 @@ public class TaskManager {
             newTask = task.isActive() ?
                 convertActiveToStandby((StreamTask) task, inputPartitions) :
                 convertStandbyToActive((StandbyTask) task, inputPartitions);
-            tasks.addPendingTasksToInit(Collections.singleton(newTask));
+            tasks.addPendingTasksToInit(Set.of(newTask));
         } catch (final RuntimeException e) {
             final TaskId taskId = task.id();
             final String uncleanMessage = String.format("Failed to recycle task %s cleanly. " +
@@ -934,9 +941,10 @@ public class TaskManager {
 
     private void addTasksToStateUpdater() {
         final Map<TaskId, RuntimeException> taskExceptions = new LinkedHashMap<>();
+        boolean addedTask = false;
         for (final Task task : tasks.drainPendingTasksToInit()) {
             try {
-                addTaskToStateUpdater(task);
+                addedTask |= addTaskToStateUpdater(task);
             } catch (final RuntimeException e) {
                 // need to add task back to the bookkeeping to be handled by the stream thread
                 tasks.addFailedTask(task);
@@ -944,36 +952,63 @@ public class TaskManager {
             }
         }
 
+        // The stream thread's snapshot still holds the offset sums of the added tasks from the state directory. The
+        // state updater can restore these tasks and drop them from its own snapshot before the stream thread's next
+        // iteration, so the heartbeat would pair a stale offset sum with no end-offset sum.
+        if (addedTask) {
+            maybeUpdateTaskOffsetSumSnapshot();
+        }
+
         maybeThrowTaskExceptions(taskExceptions);
     }
 
-    private void addTaskToStateUpdater(final Task task) {
+    /**
+     * @return {@code true} if the task was added to the state updater, {@code false} if it was put back into the
+     *         pending tasks to init
+     */
+    private boolean addTaskToStateUpdater(final Task task) {
         final long nowMs = time.milliseconds();
         try {
             if (canTryInitializeTask(task.id(), nowMs)) {
+                final Set<TopicPartition> resets = pendingOffsetsResets.get(task.id());
+                if (resets != null) {
+                    log.info("Task {} was replaced. The new instance inherited pending offset resets for partitions {}", task.id(), resets);
+                    task.addPartitionsForOffsetReset(resets);
+                    pendingOffsetsResets.remove(task.id());
+                }
+
                 task.initializeIfNeeded();
                 task.clearTaskTimeout();
                 taskIdToBackoffRecord.remove(task.id());
                 stateUpdater.add(task);
+                return true;
             } else {
                 log.trace("Task {} is still not allowed to retry acquiring the state directory lock", task.id());
-                tasks.addPendingTasksToInit(Collections.singleton(task));
+                tasks.addPendingTasksToInit(Set.of(task));
             }
         } catch (final LockException lockException) {
             // The state directory may still be locked by another thread, when the rebalance just happened.
             // Retry in the next iteration.
             log.info("Encountered lock exception. Reattempting locking the state in the next iteration. Error message was: {}",
                      lockException.getMessage());
-            tasks.addPendingTasksToInit(Collections.singleton(task));
+            tasks.addPendingTasksToInit(Set.of(task));
             updateOrCreateBackoffRecord(task.id(), nowMs);
         } catch (final TimeoutException timeoutException) {
             // A timeout can occur either during producer initialization OR while fetching committed offsets.
             // Retry in the next iteration.
             task.maybeInitTaskTimeoutOrThrow(nowMs, timeoutException);
-            tasks.addPendingTasksToInit(Collections.singleton(task));
+            tasks.addPendingTasksToInit(Set.of(task));
             updateOrCreateBackoffRecord(task.id(), nowMs);
             log.info("Encountered timeout exception. Reattempting initialization in the next iteration. Error message was: {}",
                      timeoutException.getMessage());
+        }
+        return false;
+    }
+
+    private void maybeThrowFatalExceptionFromStateUpdater() {
+        final Optional<RuntimeException> fatalException = stateUpdater.fatalException();
+        if (fatalException.isPresent()) {
+            throw new StreamsException("The state updater died and cannot update tasks anymore.", fatalException.get());
         }
     }
 
@@ -1039,104 +1074,119 @@ public class TaskManager {
         final Set<TaskId> lockedTaskIds = activeRunningTaskIterable().stream().map(Task::id).collect(Collectors.toSet());
         maybeLockTasks(lockedTaskIds);
 
-        boolean revokedTasksNeedCommit = false;
-        for (final StreamTask task : activeRunningTaskIterable()) {
-            if (remainingRevokedPartitions.containsAll(task.inputPartitions())) {
-                // when the task input partitions are included in the revoked list,
-                // this is an active task and should be revoked
-
-                revokedActiveTasks.add(task);
-                remainingRevokedPartitions.removeAll(task.inputPartitions());
-
-                revokedTasksNeedCommit |= task.commitNeeded();
-            } else if (task.commitNeeded()) {
-                commitNeededActiveTasks.add(task);
-            }
-        }
-
-        revokeTasksInStateUpdater(remainingRevokedPartitions);
-
-        if (!remainingRevokedPartitions.isEmpty()) {
-            log.debug("The following revoked partitions {} are missing from the current task partitions. It could "
-                          + "potentially be due to race condition of consumer detecting the heartbeat failure, or the tasks " +
-                         "have been cleaned up by the handleAssignment callback.", remainingRevokedPartitions);
-        }
-
-        if (revokedTasksNeedCommit) {
-            prepareCommitAndAddOffsetsToMap(revokedActiveTasks, consumedOffsetsPerTask);
-            // if we need to commit any revoking task then we just commit all of those needed committing together
-            prepareCommitAndAddOffsetsToMap(commitNeededActiveTasks, consumedOffsetsPerTask);
-        }
-
-        // even if commit failed, we should still continue and complete suspending those tasks, so we would capture
-        // any exception and rethrow it at the end. some exceptions may be handled immediately and then swallowed,
-        // as such we just need to skip those dirty tasks in the checkpoint
+        // After locking, everything must be inside try-finally to guarantee suspend and unlock.
         final Set<Task> dirtyTasks = new TreeSet<>(Comparator.comparing(Task::id));
+        final Set<Task> tasksToSkipPostCommit = new TreeSet<>(Comparator.comparing(Task::id));
+        boolean revokedTasksNeedCommit = false;
+        boolean prepareCommitSucceeded = false;
         try {
-            if (revokedTasksNeedCommit) {
-                // in handleRevocation we must call commitOffsetsOrTransaction() directly rather than
-                // commitAndFillInConsumedOffsetsAndMetadataPerTaskMap() to make sure we don't skip the
-                // offset commit because we are in a rebalance
-                taskExecutor.commitOffsetsOrTransaction(consumedOffsetsPerTask);
-            }
-        } catch (final TaskCorruptedException e) {
-            log.warn("Some tasks were corrupted when trying to commit offsets, these will be cleaned and revived: {}",
-                     e.corruptedTasks());
+            for (final StreamTask task : activeRunningTaskIterable()) {
+                if (remainingRevokedPartitions.containsAll(task.inputPartitions())) {
+                    // when the task input partitions are included in the revoked list,
+                    // this is an active task and should be revoked
 
-            // If we hit a TaskCorruptedException it must be EOS, just handle the cleanup for those corrupted tasks right here
-            dirtyTasks.addAll(tasks.initializedTasks(e.corruptedTasks()));
-            closeDirtyAndRevive(dirtyTasks, true);
-        } catch (final TimeoutException e) {
-            log.warn("Timed out while trying to commit all tasks during revocation, these will be cleaned and revived");
+                    revokedActiveTasks.add(task);
+                    remainingRevokedPartitions.removeAll(task.inputPartitions());
 
-            // If we hit a TimeoutException it must be ALOS, just close dirty and revive without wiping the state
-            dirtyTasks.addAll(consumedOffsetsPerTask.keySet());
-            closeDirtyAndRevive(dirtyTasks, false);
-        } catch (final RuntimeException e) {
-            log.error("Exception caught while committing those revoked tasks " + revokedActiveTasks, e);
-            firstException.compareAndSet(null, e);
-            dirtyTasks.addAll(consumedOffsetsPerTask.keySet());
-        }
-
-        // we enforce checkpointing upon suspending a task: if it is resumed later we just proceed normally, if it is
-        // going to be closed we would checkpoint by then
-        for (final Task task : revokedActiveTasks) {
-            if (!dirtyTasks.contains(task)) {
-                try {
-                    task.postCommit(true);
-                } catch (final RuntimeException e) {
-                    log.error("Exception caught while post-committing task " + task.id(), e);
-                    maybeSetFirstException(false, maybeWrapTaskException(e, task.id()), firstException);
+                    revokedTasksNeedCommit |= task.commitNeeded();
+                } else if (task.commitNeeded()) {
+                    commitNeededActiveTasks.add(task);
                 }
             }
-        }
 
-        if (revokedTasksNeedCommit) {
-            for (final Task task : commitNeededActiveTasks) {
-                if (!dirtyTasks.contains(task)) {
+            revokeTasksInStateUpdater(remainingRevokedPartitions);
+
+            if (!remainingRevokedPartitions.isEmpty()) {
+                log.debug("The following revoked partitions {} are missing from the current task partitions. It could "
+                              + "potentially be due to race condition of consumer detecting the heartbeat failure, or the tasks " +
+                             "have been cleaned up by the handleAssignment callback.", remainingRevokedPartitions);
+            }
+
+            if (revokedTasksNeedCommit) {
+                try {
+                    prepareCommitAndAddOffsetsToMap(revokedActiveTasks, consumedOffsetsPerTask);
+                    // if we need to commit any revoking task then we just commit all of those needed committing together
+                    prepareCommitAndAddOffsetsToMap(commitNeededActiveTasks, consumedOffsetsPerTask);
+                    prepareCommitSucceeded = true;
+                } catch (final RuntimeException e) {
+                    log.error("Exception caught while preparing to commit revoked tasks {} and commit-needed tasks {}", revokedActiveTasks, commitNeededActiveTasks, e);
+                    maybeSetFirstException(false, e, firstException);
+                    tasksToSkipPostCommit.addAll(revokedActiveTasks);
+                    tasksToSkipPostCommit.addAll(commitNeededActiveTasks);
+                }
+            }
+
+            try {
+                if (revokedTasksNeedCommit && prepareCommitSucceeded) {
+                    // in handleRevocation we must call commitOffsetsOrTransaction() directly rather than
+                    // commitAndFillInConsumedOffsetsAndMetadataPerTaskMap() to make sure we don't skip the
+                    // offset commit because we are in a rebalance
+                    taskExecutor.commitOffsetsOrTransaction(consumedOffsetsPerTask);
+                }
+            } catch (final TaskCorruptedException e) {
+                log.warn("Some tasks were corrupted when trying to commit offsets, these will be cleaned and revived: {}",
+                         e.corruptedTasks());
+
+                // If we hit a TaskCorruptedException it must be EOS, just handle the cleanup for those corrupted tasks right here
+                dirtyTasks.addAll(tasks.initializedTasks(e.corruptedTasks()));
+                closeDirtyAndRevive(dirtyTasks, true);
+            } catch (final TimeoutException e) {
+                log.warn("Timed out while trying to commit all tasks during revocation, these will be cleaned and revived");
+
+                // If we hit a TimeoutException it must be ALOS, just close dirty and revive without wiping the state
+                dirtyTasks.addAll(consumedOffsetsPerTask.keySet());
+                closeDirtyAndRevive(dirtyTasks, false);
+            } catch (final RuntimeException e) {
+                log.error("Exception caught while committing those revoked tasks {}", revokedActiveTasks, e);
+                maybeSetFirstException(false, e, firstException);
+                dirtyTasks.addAll(consumedOffsetsPerTask.keySet());
+            }
+
+            // we enforce checkpointing upon suspending a task: if it is resumed later we just proceed normally, if it is
+            // going to be closed we would checkpoint by then
+            for (final Task task : revokedActiveTasks) {
+                if (!dirtyTasks.contains(task) && !tasksToSkipPostCommit.contains(task)) {
                     try {
-                        // for non-revoking active tasks, we should not enforce checkpoint
-                        // since if it is EOS enabled, no checkpoint should be written while
-                        // the task is in RUNNING tate
-                        task.postCommit(false);
+                        task.postCommit(true);
                     } catch (final RuntimeException e) {
-                        log.error("Exception caught while post-committing task " + task.id(), e);
+                        log.error("Exception caught while post-committing task {}", task.id(), e);
                         maybeSetFirstException(false, maybeWrapTaskException(e, task.id()), firstException);
                     }
                 }
             }
-        }
 
-        for (final Task task : revokedActiveTasks) {
+            if (revokedTasksNeedCommit) {
+                for (final Task task : commitNeededActiveTasks) {
+                    if (!dirtyTasks.contains(task) && !tasksToSkipPostCommit.contains(task)) {
+                        try {
+                            // for non-revoking active tasks, we should not enforce checkpoint
+                            // since if it is EOS enabled, no checkpoint should be written while
+                            // the task is in RUNNING state
+                            task.postCommit(false);
+                        } catch (final RuntimeException e) {
+                            log.error("Exception caught while post-committing task {}", task.id(), e);
+                            maybeSetFirstException(false, maybeWrapTaskException(e, task.id()), firstException);
+                        }
+                    }
+                }
+            }
+        } finally {
+            for (final Task task : revokedActiveTasks) {
+                try {
+                    task.suspend();
+                } catch (final RuntimeException e) {
+                    log.error("Caught the following exception while trying to suspend revoked task {}", task.id(), e);
+                    maybeSetFirstException(false, maybeWrapTaskException(e, task.id()), firstException);
+                }
+            }
+
             try {
-                task.suspend();
+                maybeUnlockTasks(lockedTaskIds);
             } catch (final RuntimeException e) {
-                log.error("Caught the following exception while trying to suspend revoked task " + task.id(), e);
-                maybeSetFirstException(false, maybeWrapTaskException(e, task.id()), firstException);
+                log.error("Exception caught while unlocking tasks {}", lockedTaskIds, e);
+                maybeSetFirstException(false, e, firstException);
             }
         }
-
-        maybeUnlockTasks(lockedTaskIds);
 
         if (firstException.get() != null) {
             throw firstException.get();
@@ -1189,6 +1239,7 @@ public class TaskManager {
     void handleLostAll() {
         log.debug("Closing lost active tasks as zombies.");
 
+        pendingOffsetsResets.clear();
         closeRunningTasksDirty();
         removeLostActiveTasksFromStateUpdaterAndPendingTasksToInit();
 
@@ -1222,7 +1273,7 @@ public class TaskManager {
             }
         }
 
-        addToTasksToClose(futures, tasksToCloseClean, tasksToCloseDirty);
+        addToTasksToClose(futures, tasksToCloseClean, tasksToCloseDirty, false);
         for (final Task task : tasksToCloseClean) {
             closeTaskClean(task, tasksToCloseDirty, new HashMap<>());
         }
@@ -1239,12 +1290,80 @@ public class TaskManager {
     }
 
     /**
+     * Returns the per-task changelog offset-sum and end-offset-sum snapshot for the streams-protocol rebalance: the
+     * state updater's {@link StateUpdater#taskOffsetSumsSnapshot()}, with the offset sums of
+     * {@link #maybeUpdateTaskOffsetSumSnapshot()} added. Safe to invoke from any thread.
+     */
+    public StreamsRebalanceData.TaskOffsetSums taskOffsetSumsSnapshot() {
+        final StreamsRebalanceData.TaskOffsetSums stateUpdaterSnapshot = stateUpdater.taskOffsetSumsSnapshot();
+        final Map<StreamsRebalanceData.TaskId, Long> streamThreadOffsetSums = taskOffsetSumSnapshot.get();
+        if (streamThreadOffsetSums.isEmpty()) {
+            return stateUpdaterSnapshot;
+        }
+        final Map<StreamsRebalanceData.TaskId, Long> stateUpdaterOffsetSums = stateUpdaterSnapshot.taskOffsetSum();
+        final Map<StreamsRebalanceData.TaskId, Long> offsetSums;
+        if (stateUpdaterOffsetSums.isEmpty()) {
+            offsetSums = streamThreadOffsetSums;
+        } else {
+            offsetSums = new HashMap<>(streamThreadOffsetSums);
+            offsetSums.putAll(stateUpdaterOffsetSums);
+        }
+        return new StreamsRebalanceData.TaskOffsetSums(offsetSums, stateUpdaterSnapshot.taskEndOffsetSum());
+    }
+
+    /**
+     * Recomputes the offset-sum snapshot reported to the streams-group coordinator. The {@link StateDirectory} sums
+     * cover every task with state on disk, including tasks owned by a sibling stream thread and dormant ones.
+     * We include these, because we could take over such a task re-using the local state on disk.
+     * Running-active tasks are excluded: their assignment is not offset-driven and they are caught up by definition.
+     * Tasks the state updater holds are excluded too: {@link #taskOffsetSumsSnapshot()} takes their offset sums from
+     * the state updater's snapshot, which also holds their end-offset sums, while this snapshot is only as recent as
+     * the last iteration of the stream thread.
+     * For all other assigned tasks this thread owns, we overwrite the (potentially stale) offset-sum from the
+     * state directory with the latest changelog offset information. This step also adds offset-sums for in-memory
+     * state stores.
+     *
+     * <p>No-op under the classic protocol, which reports offset sums through {@link #taskOffsetSums()} instead and
+     * never reads this snapshot.
+     */
+    public void maybeUpdateTaskOffsetSumSnapshot() {
+        if (!streamsProtocolEnabled) {
+            return;
+        }
+
+        final Map<TaskId, Long> offsetSums = new HashMap<>(stateDirectory.taskOffsetSums());
+        for (final Task task : stateUpdater.tasks()) {
+            offsetSums.remove(task.id());
+        }
+        for (final Task task : tasks.allInitializedTasksPerId().values()) {
+            if (task.isActive() && task.state() == State.RUNNING) {
+                offsetSums.remove(task.id());
+            } else if (task.state() != State.CREATED && task.state() != State.CLOSED) {
+                final Map<TopicPartition, Long> changelogOffsets = task.changelogOffsets();
+                if (!changelogOffsets.isEmpty()) {
+                    offsetSums.put(task.id(), StateDirectory.sumOfChangelogOffsets(task.id(), changelogOffsets));
+                }
+            }
+        }
+
+        final Map<StreamsRebalanceData.TaskId, Long> snapshot = new HashMap<>(offsetSums.size());
+        for (final Map.Entry<TaskId, Long> entry : offsetSums.entrySet()) {
+            final TaskId taskId = entry.getKey();
+            snapshot.put(
+                new StreamsRebalanceData.TaskId(String.valueOf(taskId.subtopology()), taskId.partition()),
+                entry.getValue()
+            );
+        }
+
+        taskOffsetSumSnapshot.set(Collections.unmodifiableMap(snapshot));
+    }
+
+    /**
      * Compute the offset total summed across all stores in a task. Includes offset sum for any tasks we own the
      * lock for, which includes assigned and unassigned tasks we locked in {@link #tryToLockAllNonEmptyTaskDirectories()}.
      * Does not include stateless or non-logged tasks.
      */
     public Map<TaskId, Long> taskOffsetSums() {
-        final Map<TaskId, Long> taskOffsetSums = new HashMap<>();
 
         // Not all tasks will create directories, and there may be directories for tasks we don't currently own,
         // so we consider all tasks that are either owned or on disk. This includes stateless tasks, which should
@@ -1252,27 +1371,23 @@ public class TaskManager {
         final Map<TaskId, Task> tasks = allTasks();
         final Set<TaskId> lockedTaskDirectoriesOfNonOwnedTasksAndClosedAndCreatedTasks =
             union(HashSet::new, lockedTaskDirectories, tasks.keySet());
-        for (final Task task : tasks.values()) {
-            if (task.state() != State.CREATED && task.state() != State.CLOSED) {
-                final Map<TopicPartition, Long> changelogOffsets = task.changelogOffsets();
-                if (changelogOffsets.isEmpty()) {
-                    log.debug("Skipping to encode apparently stateless (or non-logged) offset sum for task {}",
-                        task.id());
-                } else {
-                    taskOffsetSums.put(task.id(), sumOfChangelogOffsets(task.id(), changelogOffsets));
-                }
-                lockedTaskDirectoriesOfNonOwnedTasksAndClosedAndCreatedTasks.remove(task.id());
-            }
-        }
 
-        for (final TaskId id : lockedTaskDirectoriesOfNonOwnedTasksAndClosedAndCreatedTasks) {
-            final File checkpointFile = stateDirectory.checkpointFileFor(id);
-            try {
-                if (checkpointFile.exists()) {
-                    taskOffsetSums.put(id, sumOfChangelogOffsets(id, new OffsetCheckpoint(checkpointFile).read()));
+        final Map<TaskId, Long> taskOffsetSums = stateDirectory.taskOffsetSums(lockedTaskDirectoriesOfNonOwnedTasksAndClosedAndCreatedTasks);
+
+        // Overlay latest offsets from assigned tasks.
+        // `stateDirectory.taskOffsetSums` above only cover what is recoverable from disk (potentially stale),
+        // including offsets from persistent stores which tasks are owned by sibling thread, as well as dormant tasks;
+        // We update this (potentially state) information with latest changelog offset inforamtion for all other
+        // tasks assigned to this thread; this step also adds offset-sum information for in-memory state stores
+        for (final Task task : tasks.values()) {
+            // exclude stateless and non-logged tasks
+            if (task.isActive() && task.state() == State.RUNNING && !task.changelogPartitions().isEmpty()) {
+                taskOffsetSums.put(task.id(), Task.LATEST_OFFSET);
+            } else if (task.state() != State.CREATED && task.state() != State.CLOSED) {
+                final Map<TopicPartition, Long> changelogOffsets = task.changelogOffsets();
+                if (!changelogOffsets.isEmpty()) {
+                    taskOffsetSums.put(task.id(), StateDirectory.sumOfChangelogOffsets(task.id(), changelogOffsets));
                 }
-            } catch (final IOException e) {
-                log.warn(String.format("Exception caught while trying to read checkpoint for task %s:", id), e);
             }
         }
 
@@ -1291,11 +1406,10 @@ public class TaskManager {
         lockedTaskDirectories.clear();
 
         final Map<TaskId, Task> allTasks = allTasks();
-        for (final TaskDirectory taskDir : stateDirectory.listNonEmptyTaskDirectories()) {
+        for (final StateDirectory.TaskDirectory taskDir : stateDirectory.listNonEmptyTaskDirectories()) {
             final File dir = taskDir.file();
-            final String namedTopology = taskDir.namedTopology();
             try {
-                final TaskId id = parseTaskDirectoryName(dir.getName(), namedTopology);
+                final TaskId id = parseTaskDirectoryName(dir.getName());
                 if (stateDirectory.lock(id)) {
                     // Check again in case the cleaner thread ran and emptied the directory
                     if (stateDirectory.directoryForTaskIsEmpty(id)) {
@@ -1315,21 +1429,6 @@ public class TaskManager {
     }
 
     /**
-     * Clean up after closed or removed tasks by making sure to unlock any remaining locked directories for them, for
-     * example unassigned tasks or those in the CREATED state when closed, since Task#close will not unlock them
-     */
-    private void releaseLockedDirectoriesForTasks(final Set<TaskId> tasksToUnlock) {
-        final Iterator<TaskId> taskIdIterator = lockedTaskDirectories.iterator();
-        while (taskIdIterator.hasNext()) {
-            final TaskId id = taskIdIterator.next();
-            if (tasksToUnlock.contains(id)) {
-                stateDirectory.unlock(id);
-                taskIdIterator.remove();
-            }
-        }
-    }
-
-    /**
      * We must release the lock for any unassigned tasks that we temporarily locked in preparation for a
      * rebalance in {@link #tryToLockAllNonEmptyTaskDirectories()}.
      */
@@ -1343,34 +1442,6 @@ public class TaskManager {
                 taskIdIterator.remove();
             }
         }
-    }
-
-    private long sumOfChangelogOffsets(final TaskId id, final Map<TopicPartition, Long> changelogOffsets) {
-        long offsetSum = 0L;
-        for (final Map.Entry<TopicPartition, Long> changelogEntry : changelogOffsets.entrySet()) {
-            final long offset = changelogEntry.getValue();
-
-
-            if (offset == Task.LATEST_OFFSET) {
-                // this condition can only be true for active tasks; never for standby
-                // for this case, the offset of all partitions is set to `LATEST_OFFSET`
-                // and we "forward" the sentinel value directly
-                return Task.LATEST_OFFSET;
-            } else if (offset != OffsetCheckpoint.OFFSET_UNKNOWN) {
-                if (offset < 0) {
-                    throw new StreamsException(
-                        new IllegalStateException("Expected not to get a sentinel offset, but got: " + changelogEntry),
-                        id);
-                }
-                offsetSum += offset;
-                if (offsetSum < 0) {
-                    log.warn("Sum of changelog offsets for task {} overflowed, pinning to Long.MAX_VALUE", id);
-                    return Long.MAX_VALUE;
-                }
-            }
-        }
-
-        return offsetSum;
     }
 
     private void closeTaskDirty(final Task task, final boolean removeFromTasksRegistry) {
@@ -1411,57 +1482,85 @@ public class TaskManager {
     }
 
     void shutdown(final boolean clean) {
-        shutdownStateUpdater();
-        shutdownSchedulingTaskManager();
+        // An interrupt must not cut the shutdown short, and it must not stay set while the remaining
+        // steps run either: thread joins would give up immediately and closing the producer would fail.
+        // The interrupt status is left untouched during removal waits, since it is the only way to stop
+        // waiting for a removal that never completes. Once an interruption is observed, it is recorded
+        // and cleared so that the clean-up can continue, and it is restored when the shutdown exits,
+        // including when the clean-up throws.
+        final AtomicBoolean interrupted = new AtomicBoolean(false);
+        try {
+            shutdownStateUpdater(interrupted);
+            // also covers an interrupt that did not cut any wait short, e.g. one set before the shutdown started
+            clearInterruptStatus(interrupted);
+            shutdownSchedulingTaskManager();
 
-        final AtomicReference<RuntimeException> firstException = new AtomicReference<>(null);
+            final AtomicReference<RuntimeException> firstException = new AtomicReference<>(null);
 
-        final Set<StreamTask> activeTasks = new TreeSet<>(Comparator.comparing(Task::id));
-        activeTasks.addAll(tasks.activeInitializedTasks());
-        final Set<StandbyTask> standbyTasks = new TreeSet<>(Comparator.comparing(Task::id));
-        standbyTasks.addAll(tasks.standbyInitializedTasks());
+            final Set<StreamTask> activeTasks = new TreeSet<>(Comparator.comparing(Task::id));
+            activeTasks.addAll(tasks.activeInitializedTasks());
+            final Set<StandbyTask> standbyTasks = new TreeSet<>(Comparator.comparing(Task::id));
+            standbyTasks.addAll(tasks.standbyInitializedTasks());
 
-        final Set<StreamTask> pendingActiveTasks = tasks.drainPendingActiveTasksToInit();
-        activeTasks.addAll(pendingActiveTasks);
-        tasks.addPendingTasksToClose(pendingActiveTasks);
-        final Set<StandbyTask> pendingStandbyTasks = tasks.drainPendingStandbyTasksToInit();
-        standbyTasks.addAll(pendingStandbyTasks);
-        tasks.addPendingTasksToClose(pendingStandbyTasks);
+            final Set<StreamTask> pendingActiveTasks = tasks.drainPendingActiveTasksToInit();
+            activeTasks.addAll(pendingActiveTasks);
+            tasks.addPendingTasksToClose(pendingActiveTasks);
+            final Set<StandbyTask> pendingStandbyTasks = tasks.drainPendingStandbyTasksToInit();
+            standbyTasks.addAll(pendingStandbyTasks);
+            tasks.addPendingTasksToClose(pendingStandbyTasks);
 
-        executeAndMaybeSwallow(
-            clean,
-            () -> closeAndCleanUpTasks(activeTasks, standbyTasks, clean),
-            e -> firstException.compareAndSet(null, e),
-            e -> log.warn("Ignoring an exception while unlocking remaining task directories.", e)
-        );
+            executeAndMaybeSwallow(
+                clean,
+                () -> closeAndCleanUpTasks(activeTasks, standbyTasks, clean),
+                e -> maybeSetFirstException(false, e, firstException),
+                e -> log.warn("Ignoring an exception while unlocking remaining task directories.", e)
+            );
 
-        executeAndMaybeSwallow(
-            clean,
-            activeTaskCreator::close,
-            e -> firstException.compareAndSet(null, e),
-            e -> log.warn("Ignoring an exception while closing thread producer.", e)
-        );
+            executeAndMaybeSwallow(
+                clean,
+                activeTaskCreator::close,
+                e -> maybeSetFirstException(false, e, firstException),
+                e -> log.warn("Ignoring an exception while closing thread producer.", e)
+            );
 
-        tasks.clear();
+            tasks.clear();
 
-        // this should be called after closing all tasks and clearing them from `tasks` to make sure we unlock the dir
-        // for any tasks that may have still been in CREATED at the time of shutdown, since Task#close will not do so
-        executeAndMaybeSwallow(
-            clean,
-            this::releaseLockedUnassignedTaskDirectories,
-            e -> firstException.compareAndSet(null, e),
-            e -> log.warn("Ignoring an exception while unlocking remaining task directories.", e)
-        );
+            // this should be called after closing all tasks and clearing them from `tasks` to make sure we unlock the dir
+            // for any tasks that may have still been in CREATED at the time of shutdown, since Task#close will not do so
+            executeAndMaybeSwallow(
+                clean,
+                this::releaseLockedUnassignedTaskDirectories,
+                e -> maybeSetFirstException(false, e, firstException),
+                e -> log.warn("Ignoring an exception while unlocking remaining task directories.", e)
+            );
 
-        final RuntimeException fatalException = firstException.get();
-        if (fatalException != null) {
-            throw fatalException;
+            final RuntimeException fatalException = firstException.get();
+            if (fatalException != null) {
+                throw fatalException;
+            }
+
+            log.info("Shutdown complete");
+        } finally {
+            if (interrupted.get()) {
+                Thread.currentThread().interrupt();
+            }
         }
-
-        log.info("Shutdown complete");
     }
 
-    private void shutdownStateUpdater() {
+    /**
+     * Clears the interrupt status of the calling thread and records it in {@code interrupted} if it was set.
+     */
+    private static void clearInterruptStatus(final AtomicBoolean interrupted) {
+        if (Thread.interrupted()) {
+            interrupted.set(true);
+        }
+    }
+
+    /**
+     * @param interrupted set to {@code true} as soon as an interruption is observed and cleared, so that the
+     *                    caller can restore it even if this method throws afterwards
+     */
+    private void shutdownStateUpdater(final AtomicBoolean interrupted) {
         // If there are failed tasks handling them first
         for (final StateUpdater.ExceptionAndTask exceptionAndTask : stateUpdater.drainExceptionsAndFailedTasks()) {
             final Task failedTask = exceptionAndTask.task();
@@ -1475,9 +1574,51 @@ public class TaskManager {
         }
         final Set<Task> tasksToCloseClean = new TreeSet<>(Comparator.comparing(Task::id));
         final Set<Task> tasksToCloseDirty = new TreeSet<>(Comparator.comparing(Task::id));
-        addToTasksToClose(futures, tasksToCloseClean, tasksToCloseDirty);
-        // at this point we removed all tasks, so the shutdown should not take a lot of time
+        try {
+            addToTasksToClose(futures, tasksToCloseClean, tasksToCloseDirty, true);
+        } catch (final IllegalStateException interruptedDuringRemoval) {
+            if (!(interruptedDuringRemoval.getCause() instanceof InterruptedException)) {
+                // waitForFuture throws this without a cause when a task is not found in the state
+                // updater, which is a bug and must not be swallowed
+                throw interruptedDuringRemoval;
+            }
+            // The wait for the removals was cut short by an interrupt. Returning here would skip
+            // the rest of the clean-up, so continue instead: the tasks the updater still owns are
+            // moved to its failed queue by failRemainingTasks() during shutdown() below, and are
+            // collected from there by drainQueuedTasks().
+            log.warn("Interrupted while removing tasks from the state updater during shutdown. "
+                + "Continuing to close the remaining tasks.", interruptedDuringRemoval);
+            // waitForFuture() restored the interrupt status; clear it until the shutdown is complete
+            clearInterruptStatus(interrupted);
+        }
+        // at this point all tasks have been removed, or the removals were interrupted and the
+        // tasks are recovered below, so the shutdown should not take a lot of time
         stateUpdater.shutdown(Duration.ofMinutes(1L));
+        // the state updater restores the interrupt status if it was interrupted while waiting for its thread
+        clearInterruptStatus(interrupted);
+
+        // The wait above can be cut short by an interrupt, leaving some removal futures
+        // unconsumed. A task whose removal completed after that point is no longer owned by
+        // the state updater, so neither failRemainingTasks() nor drainQueuedTasks() can
+        // recover it. Collect those results now that the updater thread has stopped.
+        for (final CompletableFuture<StateUpdater.RemovedTaskResult> future : futures.values()) {
+            if (!future.isDone() || future.isCompletedExceptionally()) {
+                continue;
+            }
+            final StateUpdater.RemovedTaskResult removedTaskResult = future.getNow(null);
+            if (removedTaskResult == null) {
+                continue;
+            }
+            final Task task = removedTaskResult.task();
+            if (tasksToCloseClean.contains(task) || tasksToCloseDirty.contains(task)) {
+                continue;
+            }
+            if (removedTaskResult.exception().isPresent()) {
+                tasksToCloseDirty.add(task);
+            } else {
+                tasksToCloseClean.add(task);
+            }
+        }
 
         for (final Task task : tasksToCloseClean) {
             tasks.addTask(task);
@@ -1485,14 +1626,9 @@ public class TaskManager {
         for (final Task task : tasksToCloseDirty) {
             closeTaskDirty(task, false);
         }
-        // Handling all failures that occurred during the remove process
-        for (final StateUpdater.ExceptionAndTask exceptionAndTask : stateUpdater.drainExceptionsAndFailedTasks()) {
-            final Task failedTask = exceptionAndTask.task();
-            closeTaskDirty(failedTask, false);
-        }
-
-        // If there is anything left unhandled due to timeouts, handling now
-        for (final Task task : stateUpdater.tasks()) {
+        // Closing everything that is still left in the queues of the state updater, i.e., tasks that failed during
+        // the removals above and tasks that the state updater never got to hand over or pick up
+        for (final Task task : stateUpdater.drainQueuedTasks()) {
             closeTaskDirty(task, false);
         }
     }
@@ -1558,10 +1694,10 @@ public class TaskManager {
                 tasksToCloseDirty.add(task);
             } catch (final StreamsException e) {
                 e.setTaskId(task.id());
-                firstException.compareAndSet(null, e);
+                maybeSetFirstException(false, e, firstException);
                 tasksToCloseDirty.add(task);
             } catch (final RuntimeException e) {
-                firstException.compareAndSet(null, new StreamsException(e, task.id()));
+                maybeSetFirstException(false, new StreamsException(e, task.id()), firstException);
                 tasksToCloseDirty.add(task);
             }
         }
@@ -1574,7 +1710,7 @@ public class TaskManager {
             try {
                 taskExecutor.commitOffsetsOrTransaction(consumedOffsetsAndMetadataPerTask);
             } catch (final RuntimeException e) {
-                log.error("Exception caught while committing tasks " + consumedOffsetsAndMetadataPerTask.keySet(), e);
+                log.error("Exception caught while committing tasks {}", consumedOffsetsAndMetadataPerTask.keySet(), e);
                 // TODO: should record the task ids when handling this exception
                 maybeSetFirstException(false, e, firstException);
 
@@ -1598,7 +1734,7 @@ public class TaskManager {
                 try {
                     task.postCommit(true);
                 } catch (final RuntimeException e) {
-                    log.error("Exception caught while post-committing task " + task.id(), e);
+                    log.error("Exception caught while post-committing task {}", task.id(), e);
                     maybeSetFirstException(false, maybeWrapTaskException(e, task.id()), firstException);
                     tasksToCloseDirty.add(task);
                     tasksToCloseClean.remove(task);
@@ -1678,6 +1814,38 @@ public class TaskManager {
         return ret;
     }
 
+    // VisibleForTesting
+    boolean hasAnyTaskForTopology(final String topologyName) {
+        return allTasks().keySet().stream().anyMatch(taskId -> topologyName.equals(taskId.topologyName()));
+    }
+
+    /**
+     * Returns {@code true} if every task for the given topology is initialized and in
+     * {@link State#RUNNING}.
+     *
+     * <p>If there are no tasks for the given topology, this method returns {@code true}.
+     *
+     * @param topologyName the topology name
+     * @return {@code true} if all matching tasks are initialized and in {@link State#RUNNING},
+     *         or if there are no matching tasks; {@code false} otherwise
+     */
+    // VisibleForTesting
+    boolean areAllTasksRunningForTopology(final String topologyName) {
+        final Map<TaskId, Task> allTasks = allTasks();
+        final Set<TaskId> initializedTaskIds = tasks.allInitializedTaskIds();
+
+        for (final Map.Entry<TaskId, Task> entry : allTasks.entrySet()) {
+            final TaskId taskId = entry.getKey();
+            if (topologyName.equals(taskId.topologyName())) {
+                if (!initializedTaskIds.contains(taskId) || entry.getValue().state() != State.RUNNING) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+    
     /**
      * Returns tasks owned by the stream thread.
      * This does not return any tasks currently owned by the state updater.
@@ -1689,19 +1857,28 @@ public class TaskManager {
         return tasks.allInitializedTasksPerId();
     }
 
+    long totalUncommittedBytes() {
+        long total = 0;
+        for (final Task task : allRunningTasks().values()) {
+            total += task.approximateNumUncommittedBytes();
+        }
+        return total;
+    }
+
+    long maxStoreUncommittedBytes() {
+        long max = 0;
+        for (final Task task : allRunningTasks().values()) {
+            max = Math.max(max, task.maxStoreUncommittedBytes());
+        }
+        return max;
+    }
+
     Set<Task> readOnlyAllTasks() {
         // not bothering with an unmodifiable map, since the tasks themselves are mutable, but
         // if any outside code modifies the map or the tasks, it would be a severe transgression.
         final HashSet<Task> ret = new HashSet<>(stateUpdater.tasks());
         ret.addAll(tasks.allInitializedTasks());
         return Collections.unmodifiableSet(ret);
-    }
-
-    Map<TaskId, Task> notPausedTasks() {
-        return Collections.unmodifiableMap(tasks.allInitializedTasks()
-            .stream()
-            .filter(t -> !topologyMetadata.isPaused(t.id().topologyName()))
-            .collect(Collectors.toMap(Task::id, v -> v)));
     }
 
     Map<TaskId, Task> activeTaskMap() {
@@ -1731,10 +1908,6 @@ public class TaskManager {
         return standbyTaskStream().collect(Collectors.toMap(Task::id, t -> t));
     }
 
-    private List<StandbyTask> standbyTaskIterable() {
-        return standbyTaskStream().collect(Collectors.toList());
-    }
-
     private Stream<StandbyTask> standbyTaskStream() {
         final Stream<StandbyTask> standbyTasksInTaskRegistry = tasks.allInitializedTasks().stream().filter(t -> !t.isActive())
                 .map(StandbyTask.class::cast);
@@ -1750,12 +1923,46 @@ public class TaskManager {
 
     /**
      * Resumes polling in the main consumer for all partitions for which
-     * the corresponding record queues have capacity (again).
+     * the corresponding record queues have capacity (again), except for {@code excludedPartitions},
+     * which the StreamThread input-buffer bytes guard paused and resumes itself.
      */
-    public void resumePollingForPartitionsWithAvailableSpace() {
+    public void resumePollingForPartitionsWithAvailableSpace(final Set<TopicPartition> excludedPartitions) {
         for (final StreamTask t: tasks.activeInitializedTasks()) {
-            t.resumePollingForPartitionsWithAvailableSpace();
+            t.resumePollingForPartitionsWithAvailableSpace(excludedPartitions);
         }
+    }
+
+    public long getInputBufferSizeInBytes() {
+        long total = 0L;
+        for (final StreamTask t : tasks.activeInitializedTasks()) {
+            total += t.totalBytesBuffered();
+        }
+        return total;
+    }
+
+    public Set<TopicPartition> nonEmptyPartitions() {
+        final Set<TopicPartition> result = new HashSet<>();
+        for (final StreamTask t : tasks.activeInitializedTasks()) {
+            result.addAll(t.getNonEmptyTopicPartitions());
+        }
+        return result;
+    }
+
+    public Set<TopicPartition> emptyPartitionsBlockingProcessing() {
+        final Set<TopicPartition> result = new HashSet<>();
+        for (final StreamTask t : tasks.activeInitializedTasks()) {
+            result.addAll(t.emptyPartitionsBlockingProcessing());
+        }
+        return result;
+    }
+
+    // The partitions getActiveTask can route polled records to; any other partition has no task to receive them.
+    public Set<TopicPartition> activeInitializedInputPartitions() {
+        final Set<TopicPartition> result = new HashSet<>();
+        for (final StreamTask t : tasks.activeInitializedTasks()) {
+            result.addAll(t.inputPartitions());
+        }
+        return result;
     }
 
     /**
@@ -1774,6 +1981,15 @@ public class TaskManager {
         if (schedulingTaskManager != null) {
             // Wake up sleeping task executors after every poll, in case there is processing or punctuation to-do.
             schedulingTaskManager.signalTaskExecutors();
+        }
+    }
+
+    /**
+     * Pause or resume processing and punctuation on the processing threads, if they are enabled.
+     */
+    void setProcessingThreadsPaused(final boolean paused) {
+        if (schedulingTaskManager != null) {
+            schedulingTaskManager.setProcessingPaused(paused);
         }
     }
 
@@ -1924,56 +2140,6 @@ public class TaskManager {
     }
 
     /**
-     * Handle any added or removed NamedTopologies. Check if any uncreated assigned tasks belong to a newly
-     * added NamedTopology and create them if so, then close any tasks whose named topology no longer exists
-     */
-    void handleTopologyUpdates() {
-        topologyMetadata.executeTopologyUpdatesAndBumpThreadVersion(
-            this::createPendingTasks,
-            this::maybeCloseTasksFromRemovedTopologies
-        );
-
-        if (topologyMetadata.isEmpty()) {
-            log.info("Proactively unsubscribing from all topics due to empty topology");
-            mainConsumer.unsubscribe();
-        }
-
-        topologyMetadata.maybeNotifyTopologyVersionListeners();
-    }
-
-    void maybeCloseTasksFromRemovedTopologies(final Set<String> currentNamedTopologies) {
-        try {
-            final Set<StreamTask> activeTasksToRemove = new TreeSet<>(Comparator.comparing(Task::id));
-            final Set<StandbyTask> standbyTasksToRemove = new TreeSet<>(Comparator.comparing(Task::id));
-            for (final Task task : tasks.allInitializedTasks()) {
-                if (!currentNamedTopologies.contains(task.id().topologyName())) {
-                    if (task.isActive()) {
-                        activeTasksToRemove.add((StreamTask) task);
-                    } else {
-                        standbyTasksToRemove.add((StandbyTask) task);
-                    }
-                }
-            }
-
-            final Set<TaskId> allTaskIdsToRemove = Stream.concat(activeTasksToRemove.stream(), standbyTasksToRemove.stream()).map(Task::id).collect(Collectors.toSet());
-            closeAndCleanUpTasks(activeTasksToRemove, standbyTasksToRemove, true);
-            releaseLockedDirectoriesForTasks(allTaskIdsToRemove);
-        } catch (final Exception e) {
-            // TODO KAFKA-12648: for now just swallow the exception to avoid interfering with the other topologies
-            //  that are running alongside, but eventually we should be able to rethrow up to the handler to inform
-            //  the user of an error in this named topology without killing the thread and delaying the others
-            log.error("Caught the following exception while closing tasks from a removed topology:", e);
-        }
-    }
-
-    void createPendingTasks(final Set<String> currentNamedTopologies) {
-        final Map<TaskId, Set<TopicPartition>> activeTasksToCreate = tasks.drainPendingActiveTasksForTopologies(currentNamedTopologies);
-        final Map<TaskId, Set<TopicPartition>> standbyTasksToCreate = tasks.drainPendingStandbyTasksForTopologies(currentNamedTopologies);
-
-        createNewTasks(activeTasksToCreate, standbyTasksToCreate);
-    }
-
-    /**
      * @throws TaskMigratedException if the task producer got fenced (EOS only)
      * @throws StreamsException      if any task threw an exception while processing
      */
@@ -2063,7 +2229,11 @@ public class TaskManager {
                                         final RuntimeException exception,
                                         final AtomicReference<RuntimeException> firstException) {
         if (!ignoreTaskMigrated || !(exception instanceof TaskMigratedException)) {
-            firstException.compareAndSet(null, exception);
+            if (!firstException.compareAndSet(null, exception)) {
+                if (exception != firstException.get()) {
+                    firstException.get().addSuppressed(exception);
+                }
+            }
         }
     }
 
@@ -2102,7 +2272,7 @@ public class TaskManager {
             e -> {
                 throw e;
             },
-            e -> log.debug("Ignoring error in unclean {}", name));
+            e -> log.warn("Ignoring error in unclean {}", name, e));
     }
 
     private boolean canTryInitializeTask(final TaskId taskId, final long nowMs) {
@@ -2115,6 +2285,28 @@ public class TaskManager {
         } else {
             taskIdToBackoffRecord.put(taskId, new BackoffRecord(nowMs));
         }
+    }
+
+    private void updatePendingOffsetResets(final Map<TaskId, Set<TopicPartition>> activeAssignment) {
+        for (final Task task : tasks.pendingTasksToInit()) {
+            final Set<TopicPartition> resets = task.partitionsForOffsetReset();
+            if (!resets.isEmpty()) {
+                pendingOffsetsResets
+                    .computeIfAbsent(task.id(), ignored -> new HashSet<>())
+                    .addAll(resets);
+            }
+        }
+
+        pendingOffsetsResets.entrySet().removeIf(entry -> {
+            final Set<TopicPartition> assignedPartitions = activeAssignment.getOrDefault(entry.getKey(), Collections.emptySet());
+            entry.getValue().retainAll(assignedPartitions);
+            return entry.getValue().isEmpty();
+        });
+    }
+
+    //Visible for testing
+    Map<TaskId, Set<TopicPartition>> pendingOffsetsResets() {
+        return pendingOffsetsResets;
     }
 
     public static class BackoffRecord {

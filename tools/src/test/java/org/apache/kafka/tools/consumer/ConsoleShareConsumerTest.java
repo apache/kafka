@@ -30,6 +30,8 @@ import org.apache.kafka.server.util.MockTime;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.io.PrintStream;
@@ -53,8 +55,12 @@ public class ConsoleShareConsumerTest {
         ConsoleShareConsumer.messageCount = 0;
     }
 
-    @Test
-    public void shouldThrowTimeoutExceptionWhenTimeoutIsReached() {
+    // timeoutMs is 1000:
+    // 501:  poll returns early
+    // 1000: poll blocks for the full timeout
+    @ParameterizedTest
+    @ValueSource(ints = {501, 1000})
+    public void shouldThrowTimeoutExceptionWhenTimeoutIsReached(int pollDurationMs) {
         String topic = "test";
         final Time time = new MockTime();
         final int timeoutMs = 1000;
@@ -62,18 +68,23 @@ public class ConsoleShareConsumerTest {
         @SuppressWarnings("unchecked")
         ShareConsumer<byte[], byte[]> mockConsumer = mock(ShareConsumer.class);
 
-        when(mockConsumer.poll(Duration.ofMillis(timeoutMs))).thenAnswer(invocation -> {
-            time.sleep(timeoutMs / 2 + 1);
+        when(mockConsumer.poll(any(Duration.class))).thenAnswer(invocation -> {
+            Duration pollTimeout = invocation.getArgument(0);
+            // a poll never blocks longer than its timeout
+            time.sleep(Math.min(pollDurationMs, pollTimeout.toMillis()));
             return ConsumerRecords.EMPTY;
         });
 
         ConsoleShareConsumer.ConsumerWrapper consumer = new ConsoleShareConsumer.ConsumerWrapper(
                 topic,
                 mockConsumer,
-                timeoutMs
+                timeoutMs,
+                time
         );
 
+        long startMs = time.milliseconds();
         assertThrows(TimeoutException.class, consumer::receive);
+        assertEquals(timeoutMs, time.milliseconds() - startMs);
     }
 
     @Test

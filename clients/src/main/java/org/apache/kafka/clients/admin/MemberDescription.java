@@ -14,9 +14,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 package org.apache.kafka.clients.admin;
 
 import org.apache.kafka.common.GroupType;
+import org.apache.kafka.common.annotation.InterfaceAudience;
 
 import java.util.Collections;
 import java.util.Objects;
@@ -25,6 +27,7 @@ import java.util.Optional;
 /**
  * A detailed description of a single group member in the cluster.
  */
+@InterfaceAudience.Public
 public class MemberDescription {
     private final String memberId;
     private final Optional<String> groupInstanceId;
@@ -204,6 +207,9 @@ public class MemberDescription {
 
     /**
      * The assignment of the group member. Provided for both classic group and consumer group.
+     * <p>
+     * For a member of a classic group, the assignment is reported as empty if it cannot be decoded
+     * with the consumer protocol (for example, when the member uses a custom assignment format).
      */
     public MemberAssignment assignment() {
         return assignment;

@@ -25,8 +25,10 @@ import org.apache.kafka.streams.query.PositionBound;
 import org.apache.kafka.streams.query.Query;
 import org.apache.kafka.streams.query.QueryConfig;
 import org.apache.kafka.streams.query.QueryResult;
+import org.apache.kafka.streams.state.HeadersBytesStore;
 import org.apache.kafka.streams.state.TimestampedBytesStore;
 import org.apache.kafka.streams.state.VersionedBytesStore;
+import org.apache.kafka.streams.state.VersionedKeyValueStore;
 
 import java.util.Map;
 
@@ -46,10 +48,22 @@ public abstract class WrappedStateStore<S extends StateStore, K, V> implements S
     }
 
     public static boolean isVersioned(final StateStore stateStore) {
-        if (stateStore instanceof VersionedBytesStore) {
+        // a RocksDB versioned store implements VersionedKeyValueStore, while the adapter around it
+        // implements VersionedBytesStore; check both, so a store is found without the adapter, too
+        if (stateStore instanceof VersionedBytesStore || stateStore instanceof VersionedKeyValueStore) {
             return true;
         } else if (stateStore instanceof WrappedStateStore) {
             return isVersioned(((WrappedStateStore<?, ?, ?>) stateStore).wrapped());
+        } else {
+            return false;
+        }
+    }
+
+    public static boolean isHeadersAware(final StateStore stateStore) {
+        if (stateStore instanceof HeadersBytesStore) {
+            return true;
+        } else if (stateStore instanceof WrappedStateStore) {
+            return isHeadersAware(((WrappedStateStore<?, ?, ?>) stateStore).wrapped());
         } else {
             return false;
         }
@@ -59,6 +73,20 @@ public abstract class WrappedStateStore<S extends StateStore, K, V> implements S
 
     public WrappedStateStore(final S wrapped) {
         this.wrapped = wrapped;
+    }
+
+    /**
+     * Walks the wrapped-store chain rooted at this store's {@code wrapped()} until it
+     * finds an instance of {@code innerType}, or returns {@code null} if none is present.
+     */
+    public <T extends StateStore> T findInner(final Class<T> innerType) {
+        if (innerType.isInstance(wrapped)) {
+            return innerType.cast(wrapped);
+        } else if (wrapped instanceof WrappedStateStore) {
+            return ((WrappedStateStore<?, ?, ?>) wrapped).findInner(innerType);
+        } else {
+            return null;
+        }
     }
 
     @Override
@@ -117,6 +145,17 @@ public abstract class WrappedStateStore<S extends StateStore, K, V> implements S
         wrapped.commit(changelogOffsets);
     }
 
+    @SuppressWarnings("deprecation")
+    @Override
+    public boolean managesOffsets() {
+        return wrapped.managesOffsets();
+    }
+
+    @Override
+    public Long committedOffset(final TopicPartition partition) {
+        return wrapped.committedOffset(partition);
+    }
+
     @Override
     public void close() {
         wrapped.close();
@@ -136,6 +175,11 @@ public abstract class WrappedStateStore<S extends StateStore, K, V> implements S
                     + "ns");
         }
         return result;
+    }
+
+    @Override
+    public long approximateNumUncommittedBytes() {
+        return wrapped.approximateNumUncommittedBytes();
     }
 
     @Override

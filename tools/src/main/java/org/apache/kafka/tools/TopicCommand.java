@@ -44,8 +44,9 @@ import org.apache.kafka.common.errors.ClusterAuthorizationException;
 import org.apache.kafka.common.errors.TopicExistsException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.internals.Topic;
-import org.apache.kafka.common.utils.Exit;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.Exit;
+import org.apache.kafka.server.common.MinInSyncReplicas;
 import org.apache.kafka.server.util.CommandDefaultOptions;
 import org.apache.kafka.server.util.CommandLineUtils;
 import org.apache.kafka.storage.internals.log.LogConfig;
@@ -60,6 +61,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -154,7 +156,7 @@ public abstract class TopicCommand {
         return ret;
     }
 
-    private static Properties parseTopicConfigsToBeAdded(TopicCommandOptions opts) {
+    private static Map<String, String> parseTopicConfigsToBeAdded(TopicCommandOptions opts) {
         List<List<String>> configsToBeAdded = opts.topicConfig().orElse(List.of())
             .stream()
             .map(s -> List.of(s.split("\\s*=\\s*")))
@@ -164,9 +166,8 @@ public abstract class TopicCommand {
             throw new IllegalArgumentException("requirement failed: Invalid topic config: all configs to be added must be in the format \"key=val\".");
         }
 
-        Properties props = new Properties();
-        configsToBeAdded.stream()
-            .forEach(pair -> props.setProperty(pair.get(0).trim(), pair.get(1).trim()));
+        Map<String, String> props = new HashMap<>();
+        configsToBeAdded.forEach(pair -> props.put(pair.get(0).trim(), pair.get(1).trim()));
         LogConfig.validate(props);
         return props;
     }
@@ -243,7 +244,7 @@ public abstract class TopicCommand {
         private final Optional<Integer> partitions;
         private final Optional<Integer> replicationFactor;
         private final Map<Integer, List<Integer>> replicaAssignment;
-        private final Properties configsToAdd;
+        private final Map<String, String> configsToAdd;
 
         private final TopicCommandOptions opts;
 
@@ -311,8 +312,10 @@ public abstract class TopicCommand {
             this.reassignment = reassignment;
         }
 
+        // Effective min ISR, capped at the replica count like Partition#effectiveMinIsr on the broker.
         int minIsrCount() {
-            return Integer.parseInt(config.get(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG).value());
+            int configuredMinIsr = Integer.parseInt(config.get(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG).value());
+            return MinInSyncReplicas.effectiveMinIsr(configuredMinIsr, info.replicas().size());
         }
 
         boolean isUnderReplicated() {
@@ -455,10 +458,7 @@ public abstract class TopicCommand {
                     ? new NewTopic(topic.name, topic.replicaAssignment)
                     : new NewTopic(topic.name, topic.partitions, topic.replicationFactor.map(Integer::shortValue));
 
-                Map<String, String> configsMap = topic.configsToAdd.stringPropertyNames().stream()
-                    .collect(Collectors.toMap(name -> name, topic.configsToAdd::getProperty));
-
-                newTopic.configs(configsMap);
+                newTopic.configs(topic.configsToAdd);
                 CreateTopicsResult createResult = adminClient.createTopics(Set.of(newTopic),
                     new CreateTopicsOptions().retryOnQuotaViolation(false));
                 createResult.all().get();
@@ -779,9 +779,11 @@ public abstract class TopicCommand {
             reportUnavailablePartitionsOpt = parser.accepts("unavailable-partitions",
                 "If set when describing topics, only show partitions whose leader is not available.");
             reportUnderMinIsrPartitionsOpt = parser.accepts("under-min-isr-partitions",
-                "If set when describing topics, only show partitions whose isr count is less than the configured minimum.");
+                "If set when describing topics, only show partitions whose isr count is less than the effective minimum " +
+                "(the lesser of min.insync.replicas and the replica count).");
             reportAtMinIsrPartitionsOpt = parser.accepts("at-min-isr-partitions",
-                "If set when describing topics, only show partitions whose isr count is equal to the configured minimum.");
+                "If set when describing topics, only show partitions whose isr count is equal to the effective minimum " +
+                "(the lesser of min.insync.replicas and the replica count).");
             topicsWithOverridesOpt = parser.accepts("topics-with-overrides",
                 "If set when describing topics, only show topics that have overridden configs.");
             ifExistsOpt = parser.accepts("if-exists",

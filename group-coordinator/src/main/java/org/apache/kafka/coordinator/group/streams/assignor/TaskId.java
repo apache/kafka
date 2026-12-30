@@ -16,11 +16,10 @@
  */
 package org.apache.kafka.coordinator.group.streams.assignor;
 
-import java.util.Comparator;
 import java.util.Objects;
 
 /**
- * The identifier for a task
+ * The identifier for a task, consisting of the subtopology ID and the partition.
  *
  * @param subtopologyId The unique identifier of the subtopology.
  * @param partition     The partition of the input topics this task is processing.
@@ -33,9 +32,8 @@ public record TaskId(String subtopologyId, int partition) implements Comparable<
 
     @Override
     public int compareTo(final TaskId other) {
-        return Comparator.comparing(TaskId::subtopologyId)
-            .thenComparingInt(TaskId::partition)
-            .compare(this, other);
+        final int bySubtopology = subtopologyId.compareTo(other.subtopologyId);
+        return bySubtopology != 0 ? bySubtopology : Integer.compare(partition, other.partition);
     }
 
     @Override

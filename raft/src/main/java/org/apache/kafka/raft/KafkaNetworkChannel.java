@@ -18,7 +18,6 @@ package org.apache.kafka.raft;
 
 import org.apache.kafka.clients.ClientResponse;
 import org.apache.kafka.clients.KafkaClient;
-import org.apache.kafka.common.Node;
 import org.apache.kafka.common.message.AddRaftVoterRequestData;
 import org.apache.kafka.common.message.ApiVersionsRequestData;
 import org.apache.kafka.common.message.BeginQuorumEpochRequestData;
@@ -53,6 +52,8 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Queue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -93,14 +94,18 @@ public class KafkaNetworkChannel implements NetworkChannel {
 
     private final ListenerName listenerName;
 
+    private final boolean enableUnstableLastVersion;
+
     public KafkaNetworkChannel(
         Time time,
         ListenerName listenerName,
         KafkaClient client,
         int requestTimeoutMs,
-        String threadNamePrefix
+        String threadNamePrefix,
+        boolean enableUnstableLastVersion
     ) {
         this.listenerName = listenerName;
+        this.enableUnstableLastVersion = enableUnstableLastVersion;
         this.requestThread = new SendThread(
             threadNamePrefix + "-outbound-request-thread",
             client,
@@ -116,29 +121,20 @@ public class KafkaNetworkChannel implements NetworkChannel {
     }
 
     @Override
-    public void send(RaftRequest.Outbound request) {
-        Node node = request.destination();
-        if (node != null) {
-            requestThread.sendRequest(new RequestAndCompletionHandler(
+    public CompletionStage<RaftResponse.Inbound> send(RaftRequest.Outbound request) {
+        var future = new CompletableFuture<RaftResponse.Inbound>();
+        requestThread.sendRequest(
+            new RequestAndCompletionHandler(
                 request.createdTimeMs(),
-                node,
-                buildRequest(request.data()),
-                response -> sendOnComplete(request, response)
-            ));
-        } else
-            sendCompleteFuture(request, errorResponse(request.data(), Errors.BROKER_NOT_AVAILABLE));
-    }
-
-    private void sendCompleteFuture(RaftRequest.Outbound request, ApiMessage message) {
-        RaftResponse.Inbound response = new RaftResponse.Inbound(
-                request.correlationId(),
-                message,
-                request.destination()
+                request.destination(),
+                buildRequest(request.data(), enableUnstableLastVersion),
+                response -> future.complete(toInboundResponse(request, response))
+            )
         );
-        request.completion.complete(response);
+        return future;
     }
 
-    private void sendOnComplete(RaftRequest.Outbound request, ClientResponse clientResponse) {
+    private RaftResponse.Inbound toInboundResponse(RaftRequest.Outbound request, ClientResponse clientResponse) {
         ApiMessage response;
         if (clientResponse.versionMismatch() != null) {
             log.error("Request {} failed due to unsupported version error", request, clientResponse.versionMismatch());
@@ -155,7 +151,8 @@ public class KafkaNetworkChannel implements NetworkChannel {
         } else {
             response = clientResponse.responseBody().data();
         }
-        sendCompleteFuture(request, response);
+
+        return new RaftResponse.Inbound(request.correlationId(), response, request.destination());
     }
 
     private ApiMessage errorResponse(ApiMessage request, Errors error) {
@@ -182,27 +179,27 @@ public class KafkaNetworkChannel implements NetworkChannel {
         requestThread.doWork();
     }
 
-    static AbstractRequest.Builder<? extends AbstractRequest> buildRequest(ApiMessage requestData) {
+    static AbstractRequest.Builder<? extends AbstractRequest> buildRequest(ApiMessage requestData, boolean enableUnstableLastVersion) {
         if (requestData instanceof VoteRequestData)
-            return new VoteRequest.Builder((VoteRequestData) requestData);
+            return new VoteRequest.Builder((VoteRequestData) requestData, enableUnstableLastVersion);
         else if (requestData instanceof BeginQuorumEpochRequestData)
-            return new BeginQuorumEpochRequest.Builder((BeginQuorumEpochRequestData) requestData);
+            return new BeginQuorumEpochRequest.Builder((BeginQuorumEpochRequestData) requestData, enableUnstableLastVersion);
         else if (requestData instanceof EndQuorumEpochRequestData)
-            return new EndQuorumEpochRequest.Builder((EndQuorumEpochRequestData) requestData);
+            return new EndQuorumEpochRequest.Builder((EndQuorumEpochRequestData) requestData, enableUnstableLastVersion);
         else if (requestData instanceof FetchRequestData)
-            return new FetchRequest.SimpleBuilder((FetchRequestData) requestData);
+            return new FetchRequest.SimpleBuilder((FetchRequestData) requestData, enableUnstableLastVersion);
         else if (requestData instanceof FetchSnapshotRequestData)
-            return new FetchSnapshotRequest.Builder((FetchSnapshotRequestData) requestData);
+            return new FetchSnapshotRequest.Builder((FetchSnapshotRequestData) requestData, enableUnstableLastVersion);
         else if (requestData instanceof UpdateRaftVoterRequestData)
-            return new UpdateRaftVoterRequest.Builder((UpdateRaftVoterRequestData) requestData);
+            return new UpdateRaftVoterRequest.Builder((UpdateRaftVoterRequestData) requestData, enableUnstableLastVersion);
         else if (requestData instanceof AddRaftVoterRequestData)
-            return new AddRaftVoterRequest.Builder((AddRaftVoterRequestData) requestData);
+            return new AddRaftVoterRequest.Builder((AddRaftVoterRequestData) requestData, enableUnstableLastVersion);
         else if (requestData instanceof RemoveRaftVoterRequestData)
-            return new RemoveRaftVoterRequest.Builder((RemoveRaftVoterRequestData) requestData);
+            return new RemoveRaftVoterRequest.Builder((RemoveRaftVoterRequestData) requestData, enableUnstableLastVersion);
         else if (requestData instanceof ApiVersionsRequestData)
             return new ApiVersionsRequest.Builder((ApiVersionsRequestData) requestData,
                 ApiKeys.API_VERSIONS.oldestVersion(),
-                ApiKeys.API_VERSIONS.latestVersion());
+                ApiKeys.API_VERSIONS.latestVersion(enableUnstableLastVersion));
         else
             throw new IllegalArgumentException("Unexpected type for requestData: " + requestData);
     }

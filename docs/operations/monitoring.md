@@ -1,6 +1,6 @@
 ---
 title: Monitoring
-description: Monitoring
+description: Kafka metrics and JMX monitoring for brokers, clients, and components.
 weight: 7
 tags: ['kafka', 'docs']
 aliases: 
@@ -89,32 +89,6 @@ kafka.server:type=BrokerTopicMetrics,name=ReplicationBytesInPerSec
 <td>
 
 Byte in (from the other brokers) rate across all topics.
-</td> </tr>  
-<tr>  
-<td>
-
-Controller Request rate from Broker
-</td>  
-<td>
-
-kafka.controller:type=ControllerChannelManager,name=RequestRateAndQueueTimeMs,brokerId=([0-9]+)
-</td>  
-<td>
-
-The rate (requests per second) at which the ControllerChannelManager takes requests from the queue of the given broker. And the time it takes for a request to stay in this queue before it is taken from the queue.
-</td> </tr>  
-<tr>  
-<td>
-
-Controller Event queue size
-</td>  
-<td>
-
-kafka.controller:type=ControllerEventManager,name=EventQueueSize
-</td>  
-<td>
-
-Size of the ControllerEventManager's queue.
 </td> </tr>  
 <tr>  
 <td>
@@ -392,19 +366,6 @@ kafka.log:type=LogManager,name=OfflineLogDirectoryCount
 <tr>  
 <td>
 
-Leader election rate
-</td>  
-<td>
-
-kafka.controller:type=ControllerStats,name=LeaderElectionRateAndTimeMs
-</td>  
-<td>
-
-non-zero when there are broker failures
-</td> </tr>  
-<tr>  
-<td>
-
 Unclean leader election rate
 </td>  
 <td>
@@ -444,58 +405,6 @@ only one broker in the cluster should have 1
 <tr>  
 <td>
 
-Pending topic deletes
-</td>  
-<td>
-
-kafka.controller:type=KafkaController,name=TopicsToDeleteCount
-</td>  
-<td>
-
-
-</td> </tr>  
-<tr>  
-<td>
-
-Pending replica deletes
-</td>  
-<td>
-
-kafka.controller:type=KafkaController,name=ReplicasToDeleteCount
-</td>  
-<td>
-
-
-</td> </tr>  
-<tr>  
-<td>
-
-Ineligible pending topic deletes
-</td>  
-<td>
-
-kafka.controller:type=KafkaController,name=TopicsIneligibleToDeleteCount
-</td>  
-<td>
-
-
-</td> </tr>  
-<tr>  
-<td>
-
-Ineligible pending replica deletes
-</td>  
-<td>
-
-kafka.controller:type=KafkaController,name=ReplicasIneligibleToDeleteCount
-</td>  
-<td>
-
-
-</td> </tr>  
-<tr>  
-<td>
-
 \# of under replicated partitions (|ISR| < |all replicas|)
 </td>  
 <td>
@@ -509,7 +418,7 @@ kafka.server:type=ReplicaManager,name=UnderReplicatedPartitions
 <tr>  
 <td>
 
-\# of under minIsr partitions (|ISR| < min.insync.replicas)
+\# of under minIsr partitions (|ISR| < min(min.insync.replicas, replica count))
 </td>  
 <td>
 
@@ -522,7 +431,7 @@ kafka.server:type=ReplicaManager,name=UnderMinIsrPartitionCount
 <tr>  
 <td>
 
-\# of at minIsr partitions (|ISR| = min.insync.replicas)
+\# of at minIsr partitions (|ISR| = min(min.insync.replicas, replica count))
 </td>  
 <td>
 
@@ -532,6 +441,22 @@ kafka.server:type=ReplicaManager,name=AtMinIsrPartitionCount
 
 0
 </td> </tr>  
+
+<tr>
+<td>
+
+Count of leader partitions with late transactions
+</td>
+<td>
+
+kafka.server:type=ReplicaManager,name=PartitionsWithLateTransactionsCount
+</td>
+<td>
+
+0
+</td> </tr>
+
+
 <tr>  
 <td>
 
@@ -675,6 +600,45 @@ kafka.server:type=DelayedOperationPurgatory,name=PurgatorySize,delayedOperation=
 
 size depends on fetch.wait.max.ms in the consumer
 </td> </tr>  
+<tr>
+<td>
+
+Delayed Produce Expires Per Sec
+</td>
+<td>
+
+kafka.server:type=DelayedProduceMetrics,name=ExpiresPerSec,topic=([-.\w]+),partition=([0-9]+)
+</td>
+<td>
+
+Produce timeouts per second, counted once per partition still waiting for replica acknowledgments. Omit `topic` and `partition` for the broker-wide rate.
+</td> </tr>
+<tr>
+<td>
+
+Delayed Fetch Expires Per Sec
+</td>
+<td>
+
+kafka.server:type=DelayedFetchMetrics,name=ExpiresPerSec,fetcherType={consumer|follower}
+</td>
+<td>
+
+Expired Fetch requests per second, by fetcher type (consumer or follower).
+</td> </tr>
+<tr>
+<td>
+
+Delayed Delete Records Expires Per Sec
+</td>
+<td>
+
+kafka.server:type=DelayedDeleteRecordsMetrics,name=ExpiresPerSec
+</td>
+<td>
+
+DeleteRecords timeouts per second, counted once per partition whose low watermark is below the requested delete offset.
+</td> </tr>
 <tr>  
 <td>
 
@@ -844,6 +808,21 @@ kafka.server:type=Request,user=([-.\w]+),client-id=([-.\w]+)
 
 Two attributes. throttle-time indicates the amount of time in ms the client was throttled. Ideally = 0. request-time indicates the percentage of time spent in broker network and I/O threads to process requests from client group. For (user, client-id) quotas, both user and client-id are specified. If per-client-id quota is applied to the client, user is not specified. If per-user quota is applied, client-id is not specified.
 </td> </tr>  
+<tr>
+<td>
+
+Controller mutation quota metrics per (user, client-id), user or client-id
+</td>
+<td>
+
+kafka.server:type=ControllerMutation,user=([-.\w]+),client-id=([-.\w]+)
+</td>
+<td>
+
+Three attributes. mutation-rate indicates the rate of partition mutations in partitions/sec for topic creation, partition creation and topic deletion. tokens indicates the number of remaining tokens in the token bucket. A negative value indicates that the quota is exhausted and throttling is applied. throttle-time indicates the average time in ms the client was throttled. Ideally = 0. Currently, throttle-time is not updated for requests forwarded by brokers to the controller (<a href="https://issues.apache.org/jira/browse/KAFKA-21602">KAFKA-21602</a>). For (user, client-id) quotas, both user and client-id are specified. If per-client-id quota is applied to the client, user is not specified. If per-user quota is applied, client-id is not specified.
+The active controller records partition mutations for CreateTopics, CreatePartitions, and DeleteTopics requests.
+This includes automatic topic creation requests sent by brokers.
+</td> </tr>
 <tr>  
 <td>
 
@@ -986,6 +965,19 @@ kafka.log:type=Log,name=Size,topic=([-.\w]+),partition=([0-9]+)
 <td>
 
 The size of a partition on disk, measured in bytes.
+</td> </tr>  
+<tr>  
+<td>
+
+Partition size as a percentage of retention bytes limit
+</td>  
+<td>
+
+kafka.log:type=Log,name=RetentionSizeInPercent,topic=([-.\w]+),partition=([0-9]+)
+</td>  
+<td>
+
+The partition size expressed as a percentage of the configured retention.bytes limit. Returns 0 for topics with tiered storage enabled (where the metric is reported by RemoteLogManager) or when retention bytes is unlimited. May exceed 100% if retention cleanup is delayed.
 </td> </tr>  
 <tr>  
 <td>
@@ -1179,6 +1171,45 @@ The time that an event waited in the purgatory before being completed
 <tr>  
 <td>
 
+Average Background Thread Idle Ratio
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=background-thread-idle-ratio-avg
+</td>  
+<td>
+
+The average idle ratio of the coordinator background threads
+</td> </tr>  
+<tr>  
+<td>
+
+Background Queue Time (Ms)
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=background-queue-time-ms-[max|p50|p95|p99|p999]
+</td>  
+<td>
+
+The time that a background task spent waiting in the queue to be processed
+</td> </tr>  
+<tr>  
+<td>
+
+Background Processing Time (Ms)
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=background-processing-time-ms-[max|p50|p95|p99|p999]
+</td>  
+<td>
+
+The time that a background task took to be processed
+</td> </tr>  
+<tr>  
+<td>
+
 Batch Linger Time (Ms)
 </td>  
 <td>
@@ -1261,7 +1292,7 @@ Consumer Group Count, per state
 </td>  
 <td>
 
-kafka.server:type=group-coordinator-metrics,name=consumer-group-count,state=[empty|assigning|reconciling|stable|dead]
+kafka.server:type=group-coordinator-metrics,name=consumer-group-count,state=[Empty|Assigning|Reconciling|Stable|Dead]
 </td>  
 <td>
 
@@ -1300,11 +1331,11 @@ Streams Group Count, per state
 </td>  
 <td>
 
-kafka.server:type=group-coordinator-metrics,name=streams-group-count,state=[empty|not_ready|assigning|reconciling|stable|dead]
+kafka.server:type=group-coordinator-metrics,name=streams-group-count,state=[Empty|NotReady|Assigning|Reconciling|Stable|Dead]
 </td>  
 <td>
 
-Total number of Streams Groups in each state: Empty, Not Ready, Assigning, Reconciling, Stable, Dead
+Total number of Streams Groups in each state: Empty, NotReady, Assigning, Reconciling, Stable, Dead
 </td> </tr>  
 <tr>  
 <td>
@@ -1335,28 +1366,249 @@ Total number of Streams Group Rebalances
 <tr>  
 <td>
 
-Classic Group Count
+Topology Description Set Success Rate
 </td>  
 <td>
 
-kafka.server:type=GroupMetadataManager,name=NumGroups
+kafka.server:type=group-coordinator-metrics,name=streams-group-topology-description-set-success-rate
 </td>  
 <td>
 
-Total number of Classic Groups
+The rate of successful setTopology plugin calls (driven by client topology-description pushes)
 </td> </tr>  
 <tr>  
 <td>
 
-Classic Group Count, per State
+Topology Description Set Success Count
 </td>  
 <td>
 
-kafka.server:type=GroupMetadataManager,name=NumGroups[PreparingRebalance,CompletingRebalance,Empty,Stable,Dead]
+kafka.server:type=group-coordinator-metrics,name=streams-group-topology-description-set-success-count
 </td>  
 <td>
 
-The number of Classic Groups in each state: PreparingRebalance, CompletingRebalance, Empty, Stable, Dead
+The total number of successful setTopology plugin calls
+</td> </tr>  
+<tr>  
+<td>
+
+Topology Description Set Error Rate
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=streams-group-topology-description-set-error-rate
+</td>  
+<td>
+
+The rate of failed setTopology plugin calls
+</td> </tr>  
+<tr>  
+<td>
+
+Topology Description Set Error Count
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=streams-group-topology-description-set-error-count
+</td>  
+<td>
+
+The total number of failed setTopology plugin calls
+</td> </tr>  
+<tr>  
+<td>
+
+Topology Description Get Success Rate
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=streams-group-topology-description-get-success-rate
+</td>  
+<td>
+
+The rate of successful getTopology plugin calls (driven by describe requests)
+</td> </tr>  
+<tr>  
+<td>
+
+Topology Description Get Success Count
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=streams-group-topology-description-get-success-count
+</td>  
+<td>
+
+The total number of successful getTopology plugin calls
+</td> </tr>  
+<tr>  
+<td>
+
+Topology Description Get Error Rate
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=streams-group-topology-description-get-error-rate
+</td>  
+<td>
+
+The rate of failed getTopology plugin calls
+</td> </tr>  
+<tr>  
+<td>
+
+Topology Description Get Error Count
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=streams-group-topology-description-get-error-count
+</td>  
+<td>
+
+The total number of failed getTopology plugin calls
+</td> </tr>  
+<tr>  
+<td>
+
+Topology Description Delete Success Rate
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=streams-group-topology-description-delete-success-rate
+</td>  
+<td>
+
+The rate of successful deleteTopology plugin calls (driven by group deletion and cleanup)
+</td> </tr>  
+<tr>  
+<td>
+
+Topology Description Delete Success Count
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=streams-group-topology-description-delete-success-count
+</td>  
+<td>
+
+The total number of successful deleteTopology plugin calls
+</td> </tr>  
+<tr>  
+<td>
+
+Topology Description Delete Error Rate
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=streams-group-topology-description-delete-error-rate
+</td>  
+<td>
+
+The rate of failed deleteTopology plugin calls
+</td> </tr>  
+<tr>  
+<td>
+
+Topology Description Delete Error Count
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=streams-group-topology-description-delete-error-count
+</td>  
+<td>
+
+The total number of failed deleteTopology plugin calls
+</td> </tr>  
+<tr>  
+<td>
+
+Topology Description Cleanup Cycle Rate
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=streams-group-topology-description-cleanup-cycle-rate
+</td>  
+<td>
+
+The rate of periodic topology-description cleanup cycles run by the coordinator
+</td> </tr>  
+<tr>  
+<td>
+
+Topology Description Cleanup Cycle Count
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=streams-group-topology-description-cleanup-cycle-count
+</td>  
+<td>
+
+The total number of periodic topology-description cleanup cycles run by the coordinator
+</td> </tr>  
+<tr>  
+<td>
+
+Topology Description Cleanup Eligible Rate
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=streams-group-topology-description-cleanup-eligible-rate
+</td>  
+<td>
+
+The rate of groups found eligible for plugin-state deletion by the cleanup scan
+</td> </tr>  
+<tr>  
+<td>
+
+Topology Description Cleanup Eligible Count
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=streams-group-topology-description-cleanup-eligible-count
+</td>  
+<td>
+
+The total number of groups found eligible for plugin-state deletion by the cleanup scan
+</td> </tr>  
+<tr>  
+<td>
+
+Classic Group Count (deprecated)
+</td>  
+<td>
+
+kafka.coordinator.group:type=GroupMetadataManager,name=NumGroups
+</td>  
+<td>
+
+Total number of Classic Groups. Deprecated: use group-count with protocol=classic instead
+</td> </tr>  
+<tr>  
+<td>
+
+Classic Group Count, per State (deprecated)
+</td>  
+<td>
+
+kafka.coordinator.group:type=GroupMetadataManager,name=NumGroups[PreparingRebalance,CompletingRebalance,Empty,Stable,Dead]
+</td>  
+<td>
+
+The number of Classic Groups in each state: PreparingRebalance, CompletingRebalance, Empty, Stable, Dead. Deprecated: use classic-group-count instead
+</td> </tr>  
+<tr>  
+<td>
+
+Classic Group Count, per state
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=classic-group-count,state=[Empty|PreparingRebalance|CompletingRebalance|Stable|Dead]
+</td>  
+<td>
+
+Total number of Classic Groups in each state: Empty, PreparingRebalance, CompletingRebalance, Stable, Dead
 </td> </tr>  
 <tr>  
 <td>
@@ -1387,15 +1639,28 @@ The total number of classic group completed rebalances
 <tr>  
 <td>
 
+Group Offset Count (deprecated)
+</td>  
+<td>
+
+kafka.coordinator.group:type=GroupMetadataManager,name=NumOffsets
+</td>  
+<td>
+
+Total number of committed offsets for Classic and Consumer Groups. Deprecated: use offset-count instead
+</td> </tr>  
+<tr>  
+<td>
+
 Group Offset Count
 </td>  
 <td>
 
-kafka.server:type=GroupMetadataManager,name=NumOffsets
+kafka.server:type=group-coordinator-metrics,name=offset-count
 </td>  
 <td>
 
-Total number of committed offsets for Classic and Consumer Groups
+The number of offsets currently retained for Classic, Consumer and Streams Groups
 </td> </tr>  
 <tr>  
 <td>
@@ -1723,11 +1988,11 @@ Delayed Remote Fetch Expires Per Sec
 </td>  
 <td>
 
-The number of expired remote fetches per second. Omitting 'topic=(...)' will yield the all-topic rate
+The number of expired remote fetches per second across all topics on the broker.
 </td>  
 <td>
 
-kafka.server:type=DelayedRemoteFetchMetrics,name=ExpiresPerSec,topic=([-.\w]+)
+kafka.server:type=DelayedRemoteFetchMetrics,name=ExpiresPerSec
 </td> </tr>  
 <tr>  
 <td>
@@ -1832,6 +2097,32 @@ The time to read data from remote storage by a broker
 <td>
 
 kafka.log.remote:type=RemoteLogManager,name=RemoteLogReaderFetchRateAndTimeMs
+</td> </tr>  
+<tr>  
+<td>
+
+Retention Size In Percent
+</td>  
+<td>
+
+Total partition size (local + remote) as a percentage of the configured retention.bytes limit. Available for tiered storage topics. May exceed 100% if retention cleanup is delayed. Returns 0 when retention bytes is unlimited.
+</td>  
+<td>
+
+kafka.log.remote:type=RemoteLogManager,name=RetentionSizeInPercent,topic=([-.\w]+),partition=([0-9]+)
+</td> </tr>  
+<tr>  
+<td>
+
+Local Retention Size In Percent
+</td>  
+<td>
+
+Local log size as a percentage of the configured local.retention.bytes limit. Available for tiered storage topics. Helps operators monitor pressure on local disks independently of remote storage. May exceed 100% if retention cleanup is delayed. Returns 0 when local retention bytes is unlimited.
+</td>  
+<td>
+
+kafka.log.remote:type=RemoteLogManager,name=LocalRetentionSizeInPercent,topic=([-.\w]+),partition=([0-9]+)
 </td> </tr>  
 <tr>  
 <td>
@@ -3182,19 +3473,6 @@ kafka.producer:type=producer-metrics,client-id=([-.\w]+)
 <tr>  
 <td>
 
-bufferpool-wait-time
-</td>  
-<td>
-
-The fraction of time an appender waits for space allocation.
-</td>  
-<td>
-
-kafka.producer:type=producer-metrics,client-id=([-.\w]+)
-</td> </tr>  
-<tr>  
-<td>
-
 bufferpool-wait-ratio
 </td>  
 <td>
@@ -3407,8 +3685,218 @@ The total time the Consumer spent committing offsets in nanoseconds (for AOS).
 </td>  
 <td>
 
-kafka.consumer:type=consumer-metrics,client-id=([-.\w]+)
-</td> </tr> </table>
+kafka.consumer:type=consumer-metrics,client-id=([-.\w]+) 
+</td> </tr>
+<tr>
+<td>
+
+application-event-queue-size
+</td>
+<td>
+
+The current number of events in the queue to send from the application thread to the background thread (consumer protocol).
+</td>
+<td>
+
+kafka.consumer:type=consumer-metrics,client-id=([-\.\w]+)
+</td></tr>
+<tr>
+<td>
+
+application-event-queue-time-avg
+</td>
+<td>
+
+The average time, in ms, that application events are taking to be dequeued (consumer protocol).
+</td>
+<td>
+
+kafka.consumer:type=consumer-metrics,client-id=([-\.\w]+)
+</td></tr>
+<tr>
+<td>
+
+application-event-queue-time-max
+</td>
+<td>
+
+The maximum time, in ms, that application events are taking to be dequeued (consumer protocol).
+</td>
+<td>
+
+kafka.consumer:type=consumer-metrics,client-id=([-\.\w]+)
+</td></tr>
+<tr>
+<td>
+
+application-event-queue-processing-time-avg
+</td>
+<td>
+
+The average time, in ms, that the background thread took to process all available application events (consumer protocol).
+</td>
+<td>
+
+kafka.consumer:type=consumer-metrics,client-id=([-\.\w]+)
+</td></tr>
+<tr>
+<td>
+
+application-event-queue-processing-time-max
+</td>
+<td>
+
+The maximum time, in ms, that the background thread took to process all available application events (consumer protocol).
+</td>
+<td>
+
+kafka.consumer:type=consumer-metrics,client-id=([-\.\w]+)
+</td></tr>
+<tr>
+<td>
+
+application-events-expired-count
+</td>
+<td>
+
+The current number of expired application events (consumer protocol).
+</td>
+<td>
+
+kafka.consumer:type=consumer-metrics,client-id=([-\.\w]+)
+</td></tr>
+<tr>
+<td>
+
+background-event-queue-size
+</td>
+<td>
+
+The current number of events in the queue to send from the background thread to the application thread (consumer protocol).
+</td>
+
+<td>
+
+kafka.consumer:type=consumer-metrics,client-id=([-\.\w]+)
+</td></tr>
+<tr>
+<td>
+
+background-event-queue-time-avg
+</td>
+<td>
+
+The average time, in ms, that background events are taking to be dequeued (consumer protocol).
+</td>
+<td>
+
+kafka.consumer:type=consumer-metrics,client-id=([-\.\w]+)
+</td></tr>
+<tr>
+<td>
+
+background-event-queue-time-max
+</td>
+<td>
+
+The maximum time, in ms, that background events are taking to be dequeued (consumer protocol).
+</td>
+<td>
+
+kafka.consumer:type=consumer-metrics,client-id=([-\.\w]+)
+</td></tr>
+<tr>
+<td>
+
+background-event-queue-processing-time-avg
+</td>
+<td>
+
+The average time, in ms, that the consumer took to process all available background events (consumer protocol).
+</td>
+<td>
+
+kafka.consumer:type=consumer-metrics,client-id=([-\.\w]+)
+</td></tr>
+<tr>
+<td>
+
+background-event-queue-processing-time-max
+</td>
+<td>
+
+The maximum time, in ms, that the consumer took to process all available background events (consumer protocol).
+</td>
+<td>
+
+kafka.consumer:type=consumer-metrics,client-id=([-\.\w]+)
+</td></tr>
+<tr>
+<td>
+
+time-between-network-thread-poll-max
+</td>
+<td>
+
+The maximum delay, in ms,between invocations of poll in the network thread (consumer protocol).
+</td>
+<td>
+
+kafka.consumer:type=consumer-metrics,client-id=([-\.\w]+)
+</td> </tr>
+<tr>
+<td>
+
+time-between-network-thread-poll-avg
+</td>
+<td>
+
+The average delay, in ms, between invocations of poll in the network thread (consumer protocol).
+</td>
+<td>
+
+kafka.consumer:type=consumer-metrics,client-id=([-\.\w]+)
+</td> </tr>
+<tr>
+<td>
+
+unsent-requests-queue-size
+</td>
+<td>
+
+The current number of unsent requests in the background thread (consumer protocol).
+</td>
+<td>
+
+kafka.consumer:type=consumer-metrics,client-id=([-\.\w]+)
+</td></tr>
+<tr>
+<td>
+
+unsent-requests-queue-time-max
+</td>
+<td>
+
+The maximum time, in ms, that a request remained unsent in the background thread (consumer protocol).
+</td>
+<td>
+
+kafka.consumer:type=consumer-metrics,client-id=([-\.\w]+)
+</td></tr>
+<tr>
+<td>
+
+unsent-requests-queue-time-avg
+</td>
+<td>
+
+The average time, in ms, that requests are taking to be sent in the background thread (consumer protocol).
+</td>
+<td>
+
+kafka.consumer:type=consumer-metrics,client-id=([-\.\w]+)
+</td></tr>
+</table>
 
 ### Consumer Group Metrics  
   
@@ -3754,7 +4242,7 @@ kafka.consumer:type=consumer-coordinator-metrics,client-id=([-.\w]+)
 <tr>  
 <td>
 
-partitions-revoked-latency-avg
+partition-revoked-latency-avg
 </td>  
 <td>
 
@@ -3767,7 +4255,7 @@ kafka.consumer:type=consumer-coordinator-metrics,client-id=([-.\w]+)
 <tr>  
 <td>
 
-partitions-revoked-latency-max
+partition-revoked-latency-max
 </td>  
 <td>
 
@@ -3780,7 +4268,7 @@ kafka.consumer:type=consumer-coordinator-metrics,client-id=([-.\w]+)
 <tr>  
 <td>
 
-partitions-assigned-latency-avg
+partition-assigned-latency-avg
 </td>  
 <td>
 
@@ -3793,7 +4281,7 @@ kafka.consumer:type=consumer-coordinator-metrics,client-id=([-.\w]+)
 <tr>  
 <td>
 
-partitions-assigned-latency-max
+partition-assigned-latency-max
 </td>  
 <td>
 
@@ -3806,7 +4294,7 @@ kafka.consumer:type=consumer-coordinator-metrics,client-id=([-.\w]+)
 <tr>  
 <td>
 
-partitions-lost-latency-avg
+partition-lost-latency-avg
 </td>  
 <td>
 
@@ -3819,7 +4307,7 @@ kafka.consumer:type=consumer-coordinator-metrics,client-id=([-.\w]+)
 <tr>  
 <td>
 
-partitions-lost-latency-max
+partition-lost-latency-max
 </td>  
 <td>
 
@@ -3845,9 +4333,10 @@ A Kafka Streams instance contains all the producer and consumer metrics as well 
 Note that the metrics have a 4-layer hierarchy. At the top level there are client-level metrics for each started Kafka Streams client. Each client has stream threads, with their own metrics. Each stream thread has tasks, with their own metrics. Each task has a number of processor nodes, with their own metrics. Each task also has a number of state stores and record caches, all with their own metrics. 
 
 Use the following configuration option to specify which metrics you want collected: 
-    
-    
-    metrics.recording.level="info"
+
+```properties
+metrics.recording.level="info"
+```
 
 ### Client Metrics
 
@@ -4728,7 +5217,7 @@ input-buffer-bytes-total
 </td>  
 <td>
 
-The total number of bytes accumulated by this task,
+The total size in bytes of this task's input buffer.
 </td>  
 <td>
 
@@ -4741,7 +5230,7 @@ cache-size-bytes-total
 </td>  
 <td>
 
-The cache size in bytes accumulated by this task.
+The total size in bytes of this task's cache.
 </td>  
 <td>
 
@@ -4750,7 +5239,7 @@ kafka.streams:type=stream-task-metrics,thread-id=([-.\w]+),task-id=([-.\w]+)
 <tr>  
 <td>
 
-record-rate
+restore-rate
 </td>  
 <td>
 
@@ -4763,7 +5252,7 @@ kafka.streams:type=stream-task-metrics,thread-id=([-.\w]+),task-id=([-.\w]+)
 <tr>  
 <td>
 
-record-total
+restore-total
 </td>  
 <td>
 
@@ -4802,7 +5291,7 @@ kafka.streams:type=stream-task-metrics,thread-id=([-.\w]+),task-id=([-.\w]+)
 
 ### Processor Node Metrics
 
-The following metrics are only available on certain types of nodes, i.e., the process-* metrics are only available for source processor nodes, the `suppression-emit-*` metrics are only available for suppression operation nodes, `emit-final-*` metrics are only available for windowed aggregations nodes, and the `record-e2e-latency-*` metrics are only available for source processor nodes and terminal nodes (nodes without successor nodes). All the metrics have a recording level of `debug`, except for the `record-e2e-latency-*` metrics which have a recording level of `info`:   
+The following metrics are only available on certain types of nodes, i.e., the process-* metrics are only available for source processor nodes, the `suppression-emit-*` metrics are only available for suppression operation nodes, `window-aggregate-final-emit-*` metrics are only available for windowed aggregations nodes, and the `record-e2e-latency-*` metrics are only available for source processor nodes and terminal nodes (nodes without successor nodes). At terminal nodes every record processed in the same batch is attributed a single completion time taken at the end of that batch, so these values are upper bounds on the true per-record latency, biased upwards by at most the duration of the batch; in particular `record-e2e-latency-min` is not a lower bound on any individual record. All the metrics have a recording level of `debug`, except for the `record-e2e-latency-*` metrics which have a recording level of `info`:   
 <table>  
 <tr>  
 <th>
@@ -4898,7 +5387,7 @@ kafka.streams:type=stream-processor-node-metrics,thread-id=([-.\w]+),task-id=([-
 <tr>  
 <td>
 
-emit-final-latency-max
+window-aggregate-final-emit-latency-max
 </td>  
 <td>
 
@@ -4911,7 +5400,7 @@ kafka.streams:type=stream-processor-node-metrics,thread-id=([-.\w]+),task-id=([-
 <tr>  
 <td>
 
-emit-final-latency-avg
+window-aggregate-final-emit-latency-avg
 </td>  
 <td>
 
@@ -4924,7 +5413,7 @@ kafka.streams:type=stream-processor-node-metrics,thread-id=([-.\w]+),task-id=([-
 <tr>  
 <td>
 
-emit-final-records-rate
+window-aggregate-final-emit-rate
 </td>  
 <td>
 
@@ -4937,7 +5426,7 @@ kafka.streams:type=stream-processor-node-metrics,thread-id=([-.\w]+),task-id=([-
 <tr>  
 <td>
 
-emit-final-records-total
+window-aggregate-final-emit-total
 </td>  
 <td>
 
@@ -5041,7 +5530,7 @@ kafka.streams:type=stream-topic-metrics,thread-id=([-.\w]+),task-id=([-.\w]+),pr
 
 ### State Store Metrics
 
-All the following metrics have a recording level of `debug`, except for the `record-e2e-latency-*` metrics which have a recording level `trace` and `num-open-iterators` which has recording level `info`. Note that the `store-scope` value is specified in `StoreSupplier#metricsScope()` for user's customized state stores; for built-in state stores, currently we have: 
+All the following metrics have a recording level of `debug`, except for the `record-e2e-latency-*` metrics which have a recording level `trace` and `num-open-iterators` and `num-keys` which have recording level `info`. Note that the `store-scope` value is specified in `StoreSupplier#metricsScope()` for user's customized state stores; for built-in state stores, currently we have: 
 
   * `in-memory-state`
   * `in-memory-lru-state`
@@ -5277,25 +5766,51 @@ kafka.streams:type=stream-state-metrics,thread-id=([-.\w]+),task-id=([-.\w]+),[s
 <tr>  
 <td>
 
-flush-latency-avg
-</td>  
+flush-latency-avg (deprecated)
+</td>
 <td>
 
-The average flush execution time in ns.
-</td>  
+The average flush execution time in ns. Deprecated: use commit-latency-avg instead.
+</td>
 <td>
 
 kafka.streams:type=stream-state-metrics,thread-id=([-.\w]+),task-id=([-.\w]+),[store-scope]-id=([-.\w]+)
-</td> </tr>  
-<tr>  
+</td> </tr>
+<tr>
 <td>
 
-flush-latency-max
-</td>  
+flush-latency-max (deprecated)
+</td>
 <td>
 
-The maximum flush execution time in ns.
-</td>  
+The maximum flush execution time in ns. Deprecated: use commit-latency-max instead.
+</td>
+<td>
+
+kafka.streams:type=stream-state-metrics,thread-id=([-.\w]+),task-id=([-.\w]+),[store-scope]-id=([-.\w]+)
+</td> </tr>
+<tr>
+<td>
+
+commit-latency-avg
+</td>
+<td>
+
+The average commit execution time in ns.
+</td>
+<td>
+
+kafka.streams:type=stream-state-metrics,thread-id=([-.\w]+),task-id=([-.\w]+),[store-scope]-id=([-.\w]+)
+</td> </tr>
+<tr>
+<td>
+
+commit-latency-max
+</td>
+<td>
+
+The maximum commit execution time in ns.
+</td>
 <td>
 
 kafka.streams:type=stream-state-metrics,thread-id=([-.\w]+),task-id=([-.\w]+),[store-scope]-id=([-.\w]+)
@@ -5433,17 +5948,30 @@ kafka.streams:type=stream-state-metrics,thread-id=([-.\w]+),task-id=([-.\w]+),[s
 <tr>  
 <td>
 
-flush-rate
-</td>  
+flush-rate (deprecated)
+</td>
 <td>
 
-The average flush rate for this store.
-</td>  
+The average flush rate for this store. Deprecated: use commit-rate instead.
+</td>
 <td>
 
 kafka.streams:type=stream-state-metrics,thread-id=([-.\w]+),task-id=([-.\w]+),[store-scope]-id=([-.\w]+)
-</td> </tr>  
-<tr>  
+</td> </tr>
+<tr>
+<td>
+
+commit-rate
+</td>
+<td>
+
+The average commit rate for this store.
+</td>
+<td>
+
+kafka.streams:type=stream-state-metrics,thread-id=([-.\w]+),task-id=([-.\w]+),[store-scope]-id=([-.\w]+)
+</td> </tr>
+<tr>
 <td>
 
 restore-rate
@@ -5555,6 +6083,19 @@ num-open-iterators
 <td>
 
 The current number of iterators on the store that have been created, but not yet closed.
+</td>  
+<td>
+
+kafka.streams:type=stream-state-metrics,thread-id=([-.\w]+),task-id=([-.\w]+),[store-scope]-id=([-.\w]+)
+</td> </tr>  
+<tr>  
+<td>
+
+num-keys
+</td>  
+<td>
+
+The current number of keys in the in-memory state store. Only reported for in-memory state stores; not available for RocksDB-backed stores.
 </td>  
 <td>
 
@@ -6638,19 +7179,6 @@ kafka.server:type=share-coordinator-metrics,name=partition-load-time-avg
 <td>
 
 The average time taken in milliseconds to load the share-group state from the share-group state partitions.
-</td> </tr>  
-<tr>  
-<td>
-
-thread-idle-ratio-min
-</td>  
-<td>
-
-kafka.server:type=share-coordinator-metrics,name=thread-idle-ratio-min
-</td>  
-<td>
-
-The minimum fraction of time the share coordinator thread is idle.
 </td> </tr>  
 <tr>  
 <td>

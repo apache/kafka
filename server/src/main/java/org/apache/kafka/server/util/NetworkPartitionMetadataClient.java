@@ -30,10 +30,10 @@ import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
 import org.apache.kafka.common.requests.ListOffsetsResponse;
-import org.apache.kafka.common.utils.ExponentialBackoffManager;
 import org.apache.kafka.common.utils.Time;
-import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.ExponentialBackoffManager;
 import org.apache.kafka.metadata.MetadataCache;
+import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.util.timer.Timer;
 import org.apache.kafka.server.util.timer.TimerTask;
 
@@ -68,6 +68,13 @@ public class NetworkPartitionMetadataClient implements PartitionMetadataClient {
     private volatile SendThread sendThread;
     private final Timer timer;
 
+    /**
+     * Creates a new NetworkPartitionMetadataClient.
+     *
+     * <p>The caller retains ownership of the supplied {@link Timer} and is responsible for
+     * closing it. {@link #close()} will not close the timer, allowing it to be shared with
+     * other components.
+     */
     public NetworkPartitionMetadataClient(MetadataCache metadataCache,
                                           Supplier<KafkaClient> networkClientSupplier,
                                           Time time, ListenerName listenerName, Timer timer) {
@@ -124,6 +131,14 @@ public class NetworkPartitionMetadataClient implements PartitionMetadataClient {
             partitionsByNode.computeIfAbsent(leaderNodeOpt.get(), k -> new ArrayList<>()).add(tp);
         }
 
+        if (partitionsByNode.isEmpty()) {
+            return futures;
+        }
+        // The metadata version is unknown until the first metadata image is loaded.
+        short requestHeaderVersion = metadataCache.maybeMetadataVersion()
+            .orElse(MetadataVersion.MINIMUM_VERSION)
+            .listOffsetsRequestHeaderVersion();
+
         // Create and enqueue requests for each node
         partitionsByNode.forEach((node, partitionsByLeader) -> {
             // All partitions with the same leader node will be included in the same ListOffsetsRequest.
@@ -135,7 +150,7 @@ public class NetworkPartitionMetadataClient implements PartitionMetadataClient {
             }
 
             // Create ListOffsetsRequest for this node
-            ListOffsetsRequest.Builder requestBuilder = createListOffsetsRequest(partitionsByLeader);
+            ListOffsetsRequest.Builder requestBuilder = createListOffsetsRequest(partitionsByLeader, requestHeaderVersion);
             // Create pending request to track this request
             PendingRequest pendingRequest = new PendingRequest(node, partitionFuturesByLeader, requestBuilder);
             // Enqueue to send thread
@@ -149,7 +164,6 @@ public class NetworkPartitionMetadataClient implements PartitionMetadataClient {
     public void close() {
         // Only close sendThread if it was initialized. Note, close is called only during broker shutdown, so need
         // for further synchronization here.
-        Utils.closeQuietly(timer, "NetworkPartitionMetadataClient timer");
         if (!initialized.get()) {
             return;
         }
@@ -185,7 +199,7 @@ public class NetworkPartitionMetadataClient implements PartitionMetadataClient {
     /**
      * Creates a ListOffsetsRequest Builder for the given partitions requesting latest offsets.
      */
-    private ListOffsetsRequest.Builder createListOffsetsRequest(List<TopicPartition> partitions) {
+    private ListOffsetsRequest.Builder createListOffsetsRequest(List<TopicPartition> partitions, short requestHeaderVersion) {
         Map<String, ListOffsetsTopic> topicsMap = new HashMap<>();
         partitions.forEach(tp -> {
             if (!topicsMap.containsKey(tp.topic())) {
@@ -201,10 +215,8 @@ public class NetworkPartitionMetadataClient implements PartitionMetadataClient {
             );
         });
         // Isolation level will always be READ_UNCOMMITTED when finding the partition end offset.
-        return ListOffsetsRequest.Builder.forConsumer(
-            true,
-            IsolationLevel.READ_UNCOMMITTED
-        ).setTargetTimes(List.copyOf(topicsMap.values()));
+        return ListOffsetsRequest.Builder.forConsumer(IsolationLevel.READ_UNCOMMITTED, requestHeaderVersion)
+            .setTargetTimes(List.copyOf(topicsMap.values()));
     }
 
     /**

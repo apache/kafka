@@ -18,6 +18,7 @@ package org.apache.kafka.tools;
 
 import org.apache.kafka.clients.consumer.internals.ConsumerProtocol;
 import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.message.AbortedTxn;
 import org.apache.kafka.common.message.ConsumerProtocolAssignment;
 import org.apache.kafka.common.message.ConsumerProtocolAssignmentJsonConverter;
 import org.apache.kafka.common.message.ConsumerProtocolSubscription;
@@ -46,21 +47,27 @@ import org.apache.kafka.common.record.internal.FileRecords;
 import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.BufferSupplier;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorRecord;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorRecordSerde;
 import org.apache.kafka.coordinator.common.runtime.Deserializer;
 import org.apache.kafka.coordinator.group.GroupCoordinatorRecordSerde;
+import org.apache.kafka.coordinator.mirror.MirrorCoordinatorRecordSerde;
+import org.apache.kafka.coordinator.mirror.generated.CoordinatorRecordJsonConverters;
+import org.apache.kafka.coordinator.mirror.generated.MirrorPartitionStateValue;
 import org.apache.kafka.coordinator.share.ShareCoordinatorRecordSerde;
 import org.apache.kafka.coordinator.transaction.TransactionCoordinatorRecordSerde;
+import org.apache.kafka.coordinator.transaction.TransactionState;
+import org.apache.kafka.coordinator.transaction.generated.TransactionLogValue;
 import org.apache.kafka.metadata.MetadataRecordSerde;
-import org.apache.kafka.metadata.bootstrap.BootstrapDirectory;
+import org.apache.kafka.metadata.bootstrap.BootstrapMetadata;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
 import org.apache.kafka.server.log.remote.metadata.storage.serialization.RemoteLogMetadataSerde;
+import org.apache.kafka.server.mirror.MirrorPartitionState;
 import org.apache.kafka.server.util.CommandDefaultOptions;
 import org.apache.kafka.server.util.CommandLineUtils;
 import org.apache.kafka.snapshot.SnapshotPath;
 import org.apache.kafka.snapshot.Snapshots;
-import org.apache.kafka.storage.internals.log.AbortedTxn;
 import org.apache.kafka.storage.internals.log.BatchMetadata;
 import org.apache.kafka.storage.internals.log.CorruptSnapshotException;
 import org.apache.kafka.storage.internals.log.LogFileUtils;
@@ -118,7 +125,12 @@ public class DumpLogSegments {
             System.out.println("Dumping " + file);
 
             String filename = file.getName();
-            String suffix = filename.substring(filename.lastIndexOf("."));
+            int dotIndex = filename.lastIndexOf(".");
+            if (dotIndex == -1) {
+                System.err.println("Ignoring unknown file " + file);
+                continue;
+            }
+            String suffix = filename.substring(dotIndex);
 
             switch (suffix) {
                 case UnifiedLog.LOG_FILE_SUFFIX, Snapshots.SUFFIX ->
@@ -151,7 +163,7 @@ public class DumpLogSegments {
     private static void dumpTxnIndex(File file) throws IOException {
         try (TransactionIndex index = new TransactionIndex(UnifiedLog.offsetFromFile(file), file)) {
             for (AbortedTxn abortedTxn : index.allAbortedTxns()) {
-                System.out.println("version: " + abortedTxn.version() +
+                System.out.println("version: " + AbortedTxn.HIGHEST_SUPPORTED_VERSION +
                     " producerId: " + abortedTxn.producerId() +
                     " firstOffset: " + abortedTxn.firstOffset() +
                     " lastOffset: " + abortedTxn.lastOffset() +
@@ -285,8 +297,11 @@ public class DumpLogSegments {
                         matchingBatch.get().lastOffset());
                 } else {
                     RecordBatch batch = matchingBatch.get();
-                    for (Record record : batch) {
-                        maxTimestamp = Math.max(maxTimestamp, record.timestamp());
+                    try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+                        while (iterator.hasNext()) {
+                            Record record = iterator.next();
+                            maxTimestamp = Math.max(maxTimestamp, record.timestamp());
+                        }
                     }
 
                     if (maxTimestamp != entry.timestamp()) {
@@ -304,15 +319,7 @@ public class DumpLogSegments {
                 prevTimestamp = entry.timestamp();
             }
         } finally {
-            if (fileRecords != null) {
-                fileRecords.closeHandlers();
-            }
-            if (index != null) {
-                index.closeHandler();
-            }
-            if (timeIndex != null) {
-                timeIndex.closeHandler();
-            }
+            Utils.closeAll(fileRecords, index, timeIndex);
         }
     }
 
@@ -360,7 +367,7 @@ public class DumpLogSegments {
             long startOffset = Long.parseLong(file.getName().split("\\.")[0]);
             System.out.println("Log starting offset: " + startOffset);
         } else if (file.getName().endsWith(Snapshots.SUFFIX)) {
-            if (file.getName().equals(BootstrapDirectory.BINARY_BOOTSTRAP_FILENAME)) {
+            if (file.getName().equals(BootstrapMetadata.BINARY_BOOTSTRAP_FILENAME)) {
                 System.out.println("KRaft bootstrap snapshot");
             } else {
                 Optional<SnapshotPath> pathOpt = Snapshots.parse(file.toPath());
@@ -369,9 +376,7 @@ public class DumpLogSegments {
             }
         }
 
-        FileRecords fileRecords = null;
-        try {
-            fileRecords = FileRecords.open(file, false).slice(0, maxBytes);
+        try (FileRecords fileRecords = FileRecords.open(file, false).slice(0, maxBytes)) {
             long validBytes = 0L;
             AtomicLong lastOffset = new AtomicLong(-1L);
 
@@ -385,10 +390,6 @@ public class DumpLogSegments {
             }
 
             printTrailingBytes(fileRecords, validBytes, maxBytes, file);
-        } finally {
-            if (fileRecords != null) {
-                fileRecords.closeHandlers();
-            }
         }
     }
 
@@ -399,24 +400,27 @@ public class DumpLogSegments {
                                          boolean skipRecordMetadata,
                                          boolean printContents,
                                          MessageParser<?, ?> parser) {
-        for (Record record : batch) {
-            long previousOffset = lastOffset.get();
-            if (record.offset() != previousOffset + 1) {
-                Map<Long, Long> nonConsecutivePairsSeq = nonConsecutivePairsForLogFilesMap
-                    .computeIfAbsent(file.getAbsolutePath(), k -> new TreeMap<>());
-                nonConsecutivePairsSeq.put(previousOffset, record.offset());
-            }
-            lastOffset.set(record.offset());
+        try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+            while (iterator.hasNext()) {
+                Record record = iterator.next();
+                long previousOffset = lastOffset.get();
+                if (record.offset() != previousOffset + 1) {
+                    Map<Long, Long> nonConsecutivePairsSeq = nonConsecutivePairsForLogFilesMap
+                        .computeIfAbsent(file.getAbsolutePath(), k -> new TreeMap<>());
+                    nonConsecutivePairsSeq.put(previousOffset, record.offset());
+                }
+                lastOffset.set(record.offset());
 
-            if (!skipRecordMetadata) {
-                printRecordMetadata(batch, record);
-            }
+                if (!skipRecordMetadata) {
+                    printRecordMetadata(batch, record);
+                }
 
-            if (printContents && !batch.isControlBatch()) {
-                String prefix = skipRecordMetadata ? RECORD_INDENT + " " : " ";
-                printRecordContents(parser, record, prefix);
+                if (printContents && !batch.isControlBatch()) {
+                    String prefix = skipRecordMetadata ? RECORD_INDENT + " " : " ";
+                    printRecordContents(parser, record, prefix);
+                }
+                System.out.println();
             }
-            System.out.println();
         }
     }
 
@@ -529,47 +533,47 @@ public class DumpLogSegments {
     }
 
     static class TimeIndexDumpErrors {
-        final Map<String, List<Pair<Long, Long>>> misMatchesForTimeIndexFilesMap = new HashMap<>();
-        final Map<String, List<Pair<Long, Long>>> outOfOrderTimestamp = new HashMap<>();
-        final Map<String, List<Pair<Long, Long>>> shallowOffsetNotFound = new HashMap<>();
+        final Map<String, List<Map.Entry<Long, Long>>> misMatchesForTimeIndexFilesMap = new HashMap<>();
+        final Map<String, List<Map.Entry<Long, Long>>> outOfOrderTimestamp = new HashMap<>();
+        final Map<String, List<Map.Entry<Long, Long>>> shallowOffsetNotFound = new HashMap<>();
 
         void recordMismatchTimeIndex(File file, long indexTimestamp, long logTimestamp) {
-            List<Pair<Long, Long>> misMatchesSeq = misMatchesForTimeIndexFilesMap
+            List<Map.Entry<Long, Long>> misMatchesSeq = misMatchesForTimeIndexFilesMap
                 .computeIfAbsent(file.getAbsolutePath(), k -> new ArrayList<>());
-            misMatchesSeq.add(new Pair<>(indexTimestamp, logTimestamp));
+            misMatchesSeq.add(Map.entry(indexTimestamp, logTimestamp));
         }
 
         void recordOutOfOrderIndexTimestamp(File file, long indexTimestamp, long prevIndexTimestamp) {
-            List<Pair<Long, Long>> outOfOrderSeq = outOfOrderTimestamp
+            List<Map.Entry<Long, Long>> outOfOrderSeq = outOfOrderTimestamp
                 .computeIfAbsent(file.getAbsolutePath(), k -> new ArrayList<>());
-            outOfOrderSeq.add(new Pair<>(indexTimestamp, prevIndexTimestamp));
+            outOfOrderSeq.add(Map.entry(indexTimestamp, prevIndexTimestamp));
         }
 
         void recordShallowOffsetNotFound(File file, long indexOffset, long logOffset) {
-            List<Pair<Long, Long>> shallowOffsetNotFoundSeq = shallowOffsetNotFound
+            List<Map.Entry<Long, Long>> shallowOffsetNotFoundSeq = shallowOffsetNotFound
                 .computeIfAbsent(file.getAbsolutePath(), k -> new ArrayList<>());
-            shallowOffsetNotFoundSeq.add(new Pair<>(indexOffset, logOffset));
+            shallowOffsetNotFoundSeq.add(Map.entry(indexOffset, logOffset));
         }
 
         void printErrors() {
             misMatchesForTimeIndexFilesMap.forEach((fileName, listOfMismatches) -> {
                 System.err.println("Found timestamp mismatch in :" + fileName);
                 listOfMismatches.forEach(m ->
-                    System.err.println("  Index timestamp: " + m.first + ", log timestamp: " + m.second)
+                    System.err.println("  Index timestamp: " + m.getKey() + ", log timestamp: " + m.getValue())
                 );
             });
 
             outOfOrderTimestamp.forEach((fileName, outOfOrderTimestamps) -> {
                 System.err.println("Found out of order timestamp in :" + fileName);
                 outOfOrderTimestamps.forEach(m ->
-                    System.err.println("  Index timestamp: " + m.first + ", Previously indexed timestamp: " + m.second)
+                    System.err.println("  Index timestamp: " + m.getKey() + ", Previously indexed timestamp: " + m.getValue())
                 );
             });
 
-            shallowOffsetNotFound.values().forEach(listOfShallowOffsetNotFound -> {
-                System.err.println("The following indexed offsets are not found in the log.");
+            shallowOffsetNotFound.forEach((fileName, listOfShallowOffsetNotFound) -> {
+                System.err.println("The following indexed offsets are not found in :" + fileName);
                 listOfShallowOffsetNotFound.forEach(pair ->
-                    System.err.println("Indexed offset: " + pair.first + ", found log offset: " + pair.second)
+                    System.err.println("Indexed offset: " + pair.getKey() + ", found log offset: " + pair.getValue())
                 );
             });
         }
@@ -720,19 +724,29 @@ public class DumpLogSegments {
 
         @Override
         protected JsonNode valueAsJson(ApiMessage message, short version) {
-            return org.apache.kafka.coordinator.transaction.generated.CoordinatorRecordJsonConverters
+            JsonNode json = org.apache.kafka.coordinator.transaction.generated.CoordinatorRecordJsonConverters
                 .writeRecordValueAsJson(message, version);
+            if (message instanceof TransactionLogValue) {
+                byte statusId = ((TransactionLogValue) message).transactionStatus();
+                String statusName;
+                try {
+                    statusName = TransactionState.fromId(statusId).stateName();
+                } catch (IllegalStateException e) {
+                    statusName = String.valueOf(statusId);
+                }
+                ((ObjectNode) json).put("transactionStatus", statusName);
+            }
+            return json;
         }
     }
 
     private static class ClusterMetadataLogMessageParser implements MessageParser<String, String> {
-        private final MetadataRecordSerde metadataRecordSerde = new MetadataRecordSerde();
 
         @Override
         public ParseResult<String, String> parse(Record record) {
             String output;
             try {
-                ApiMessageAndVersion messageAndVersion = metadataRecordSerde.read(
+                ApiMessageAndVersion messageAndVersion = MetadataRecordSerde.INSTANCE.read(
                     new ByteBufferAccessor(record.value()), record.valueSize());
                 ObjectNode json = new ObjectNode(JsonNodeFactory.instance);
                 json.set("type", new TextNode(
@@ -786,7 +800,27 @@ public class DumpLogSegments {
         }
     }
 
-    record Pair<F, S>(F first, S second) { }
+    // Package private for testing
+    static class MirrorStateMessageParser extends CoordinatorRecordMessageParser {
+        public MirrorStateMessageParser() {
+            super(new MirrorCoordinatorRecordSerde());
+        }
+
+        @Override
+        protected JsonNode keyAsJson(ApiMessage message) {
+            return CoordinatorRecordJsonConverters.writeRecordKeyAsJson(message);
+        }
+
+        @Override
+        protected JsonNode valueAsJson(ApiMessage message, short version) {
+            JsonNode json = CoordinatorRecordJsonConverters.writeRecordValueAsJson(message, version);
+            if (message instanceof MirrorPartitionStateValue state) {
+                ((ObjectNode) json).put("stateName", MirrorPartitionState.nameOf(state.state()));
+                ((ObjectNode) json).put("previousStateName", MirrorPartitionState.nameOf(state.previousState()));
+            }
+            return json;
+        }
+    }
 
     private static class DumpLogSegmentsOptions extends CommandDefaultOptions {
         private final OptionSpec<Void> printOpt;
@@ -803,6 +837,7 @@ public class DumpLogSegments {
         private final OptionSpec<Void> clusterMetadataOpt;
         private final OptionSpec<Void> remoteMetadataOpt;
         private final OptionSpec<Void> shareStateOpt;
+        private final OptionSpec<Void> mirrorStateOpt;
         private final OptionSpec<Void> skipRecordMetadataOpt;
 
         DumpLogSegmentsOptions(String[] args) {
@@ -854,6 +889,8 @@ public class DumpLogSegments {
                 "Instead, the value-decoder-class option can be used if a custom RLMM implementation is configured.");
             shareStateOpt = parser.accepts("share-group-state-decoder",
                 "If set, log data will be parsed as share group state data from the __share_group_state topic.");
+            mirrorStateOpt = parser.accepts("mirror-state-decoder",
+                "If set, log data will be parsed as mirror state data from the __mirror_state topic.");
             skipRecordMetadataOpt = parser.accepts("skip-record-metadata",
                 "Skip metadata when printing records. This flag also skips control records.");
 
@@ -871,6 +908,8 @@ public class DumpLogSegments {
                 return new RemoteMetadataLogMessageParser();
             } else if (options.has(shareStateOpt)) {
                 return new ShareGroupStateMessageParser();
+            } else if (options.has(mirrorStateOpt)) {
+                return new MirrorStateMessageParser();
             } else {
                 try {
                     Decoder<?> valueDecoder = Utils.newInstance(options.valueOf(valueDecoderOpt), Decoder.class);
@@ -891,7 +930,8 @@ public class DumpLogSegments {
                 remoteMetadataOpt,
                 valueDecoderOpt,
                 keyDecoderOpt,
-                shareStateOpt
+                shareStateOpt,
+                mirrorStateOpt
             );
         }
 

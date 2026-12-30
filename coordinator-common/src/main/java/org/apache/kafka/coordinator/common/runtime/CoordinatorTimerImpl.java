@@ -19,7 +19,7 @@ package org.apache.kafka.coordinator.common.runtime;
 import org.apache.kafka.common.errors.CoordinatorLoadInProgressException;
 import org.apache.kafka.common.errors.NotCoordinatorException;
 import org.apache.kafka.common.protocol.Errors;
-import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.server.util.timer.Timer;
 import org.apache.kafka.server.util.timer.TimerTask;
 
@@ -119,11 +119,11 @@ public class CoordinatorTimerImpl<U> implements CoordinatorTimer<U> {
                     }
 
                     if (retry) {
-                        log.info("The write event {} for the timer {} failed due to {}. Rescheduling it. ",
+                        log.info("The write event {} for the timer {} failed due to {}. Rescheduling it.",
                             operationName, key, ex.getMessage());
                         schedule(key, retryBackoff, TimeUnit.MILLISECONDS, true, retryBackoff, operation);
                     } else {
-                        log.error("The write event {} for the timer {} failed due to {}. Ignoring it. ",
+                        log.error("The write event {} for the timer {} failed due to {}. Ignoring it.",
                             operationName, key, ex.getMessage(), ex);
                     }
 

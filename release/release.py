@@ -43,6 +43,13 @@ release.py stage-docs [kafka-site-path]
   With no arguments this script assumes you have the Kafka repository and kafka-site repository checked out side-by-side, but
   you can specify a full path to the kafka-site repository if this is not the case.
 
+release.py blog [kafka-site-path]
+
+  Generates a skeleton of the release announcement blog post and adds the release to the downloads page of the
+  kafka-site repository. The release manager is expected to fill in the TODO markers in the generated blog post.
+
+  With no arguments this script assumes you have the Kafka repository and kafka-site repository checked out side-by-side.
+
 release.py release-email
 
   Generates the email content/template for sending release announcement email.
@@ -66,7 +73,9 @@ from runtime import (
     prompt,
     repo_dir,
 )
+import contributors
 import git
+import gh_actions
 import gpg
 import notes
 import preferences
@@ -122,10 +131,18 @@ def detect_docs_release_version(version):
     return ".".join(version_parts)
 
 
-def command_stage_docs():
+def kafka_site_repo_path_arg():
+    """
+    The kafka-site repository path given on the command line, defaulting to a kafka-site folder next to this repository.
+    """
     kafka_site_repo_path = sys.argv[2] if len(sys.argv) > 2 else os.path.join(repo_dir, "..", "kafka-site")
-    if not os.path.exists(kafka_site_repo_path) or not os.path.exists(os.path.join(kafka_site_repo_path, "powered-by.html")):
-        fail("{kafka_site_repo_path} doesn't exist or does not appear to be the kafka-site repository")
+    if not os.path.exists(kafka_site_repo_path) or not os.path.exists(os.path.join(kafka_site_repo_path, "hugo.yaml")):
+        fail(f"{kafka_site_repo_path} doesn't exist or does not appear to be the kafka-site repository")
+    return kafka_site_repo_path
+
+
+def command_stage_docs():
+    kafka_site_repo_path = kafka_site_repo_path_arg()
 
     jdk25_env = get_jdk(25)
 
@@ -138,20 +155,40 @@ def command_stage_docs():
     # Disable parallel execution for aggregatedJavadoc due to Gradle 9 issues
     cmd("Building docs", f"./gradlew -Pversion={gradle_version_override} aggregatedJavadoc --no-parallel", cwd=repo_dir, env=jdk25_env,)
 
-
     docs_tar = os.path.join(repo_dir, "core", "build", "distributions", f"kafka_2.13-{gradle_version_override}-site-docs.tgz")
 
-    versioned_docs_path = os.path.join(kafka_site_repo_path, docs_version(project_version))
-    if not os.path.exists(versioned_docs_path):
-        os.mkdir(versioned_docs_path, 0o755)
+    # Hugo layout: markdown/content pages live under content/en/<version>,
+    # javadoc and other static assets live under static/<version>
+    docs_slot = docs_version(project_version)
+    content_docs_path = os.path.join(kafka_site_repo_path, "content", "en", docs_slot)
+    static_docs_path = os.path.join(kafka_site_repo_path, "static", docs_slot)
+    if not os.path.exists(content_docs_path):
+        os.makedirs(content_docs_path, 0o755)
+    if not os.path.exists(static_docs_path):
+        os.makedirs(static_docs_path, 0o755)
 
     # The contents of the docs jar are site-docs/<docs dir>. We need to get rid of the site-docs prefix and dump everything
     # inside it into the docs version subdirectory in the kafka-site repo
-    cmd("Extracting site-docs", f"tar xf {docs_tar} --strip-components 1", cwd=versioned_docs_path)
+    cmd("Extracting site-docs", f"tar xf {docs_tar} --strip-components 1", cwd=content_docs_path)
+
+    # Images come bundled in the tar, but belong under static/<version>, not
+    # content/en/<version>. Move them out after extraction.
+    content_images_path = os.path.join(content_docs_path, "images")
+    if os.path.exists(content_images_path):
+        static_images_path = os.path.join(static_docs_path, "images")
+        cmd("Moving images to static assets", f"mkdir -p {static_images_path} && cp -R {content_images_path}/. {static_images_path} && rm -rf {content_images_path}", shell=True)
+
+    # LICENSE and NOTICE sit at the root of the site-docs tar and get dumped into
+    # content/en/<version> by the extract above, but they are not docs content and
+    # do not belong in the kafka-site content tree. Drop them after extraction.
+    for stray_file in ("LICENSE", "NOTICE"):
+        stray_path = os.path.join(content_docs_path, stray_file)
+        if os.path.exists(stray_path):
+            cmd(f"Removing stray {stray_file}", f"rm -f {stray_path}")
 
     javadocs_src_dir = os.path.join(repo_dir, "build", "docs", "javadoc")
 
-    cmd("Copying javadocs", f"cp -R {javadocs_src_dir} {versioned_docs_path}")
+    cmd("Copying javadocs", f"cp -R {javadocs_src_dir} {static_docs_path}")
 
     sys.exit(0)
 
@@ -178,24 +215,95 @@ def validate_release_num(version):
     validate_release_version_parts(version)
 
 
-def command_release_announcement_email():
+def version_key(version):
+    return [int(x) for x in version.split(".")]
+
+
+def release_tags():
     release_tag_pattern = re.compile("^[0-9]+\\.[0-9]+\\.[0-9]+$")
-    release_tags = sorted([t for t in git.tags() if re.match(release_tag_pattern, t)])
-    release_version_num = release_tags[-1]
+    return sorted([t for t in git.tags() if re.match(release_tag_pattern, t)], key=version_key)
+
+
+def get_previous_release(version, tags):
+    """
+    The release that the given release is compared with, i.e. the latest release before it in the sorted tags.
+    For a minor or major release (X.Y.0), bugfix releases are ignored (e.g. 4.4.1 -> 4.4.0, 4.4.0 -> 4.3.0, 4.0.0 -> 3.9.0).
+    Returns None if no such release exists.
+    """
+    if version.endswith(".0"):
+        # minor or major release: ignore bugfix releases
+        tags = [t for t in tags if t.endswith(".0")]
+    earlier_tags = [t for t in tags if version_key(t) < version_key(version)]
+    return earlier_tags[-1] if earlier_tags else None
+
+
+def prompt_current_and_previous_release():
+    tags = release_tags()
+    release_version_num = tags[-1]
     if not confirm(f"Is the current release {release_version_num}?"):
         release_version_num = prompt("What is the current release version:")
         validate_release_num(release_version_num)
-    previous_release_version_num = release_tags[-2]
-    if not confirm(f"Is the previous release {previous_release_version_num}?"):
+    previous_release_version_num = get_previous_release(release_version_num, tags)
+    if previous_release_version_num is None or not confirm(f"Is the previous release {previous_release_version_num}?"):
         previous_release_version_num = prompt("What is the previous release version:")
         validate_release_num(previous_release_version_num)
-    if release_version_num < previous_release_version_num :
+    if version_key(release_version_num) < version_key(previous_release_version_num):
         fail("Current release version number can't be less than previous release version number")
-    contributors = git.contributors(previous_release_version_num, release_version_num)
-    release_announcement_email = templates.release_announcement_email(release_version_num, contributors)
+    return release_version_num, previous_release_version_num
+
+
+def command_release_announcement_email():
+    release_version_num, previous_release_version_num = prompt_current_and_previous_release()
+    people, _ = contributors.of_release(previous_release_version_num, release_version_num, report=print)
+    release_announcement_email = templates.release_announcement_email(release_version_num, people)
     print(templates.release_announcement_email_instructions(release_announcement_email))
     sys.exit(0)
 
+
+def command_release_blog():
+    kafka_site_repo_path = kafka_site_repo_path_arg()
+    release_version_num, previous_release_version_num = prompt_current_and_previous_release()
+    blog_path = os.path.join(kafka_site_repo_path, "content", "en", "blog", "releases", f"ak-{release_version_num}.md")
+    if os.path.exists(blog_path):
+        fail(f"The release blog post {blog_path} already exists. Remove it first to regenerate the skeleton.")
+    downloads_path = os.path.join(kafka_site_repo_path, "content", "en", "community", "downloads.md")
+    downloads = textfiles.read(downloads_path)
+    if re.search(f"^### {re.escape(release_version_num)}$", downloads, re.MULTILINE):
+        fail(f"The downloads page {downloads_path} already has a section for {release_version_num}. Remove it first to regenerate the section.")
+    author = preferences.get('blog_author', lambda: prompt("Enter your name as it should appear as the blog author: "))
+    today = datetime.date.today()
+    release_date_str = prompt(f"Enter the release date (YYYY-MM-DD, blank for today {today}): ") or today.isoformat()
+    try:
+        release_date = datetime.datetime.strptime(release_date_str, "%Y-%m-%d").date()
+    except ValueError:
+        fail(f"Invalid release date: {release_date_str}, expected YYYY-MM-DD")
+
+    num_commits = git.commit_count(previous_release_version_num, release_version_num)
+    people, ais = contributors.of_release(previous_release_version_num, release_version_num, report=print)
+
+    # prepare the update of downloads.md
+    downloads_section = templates.downloads_section(release_version_num, previous_release_version_num, release_date) + "\n"
+    # the supported releases section ends at the next "## " heading or at the end of the file
+    supported_releases = re.search("^## Supported releases\\n+(.*?)(?=^## |\\Z)", downloads, re.MULTILINE | re.DOTALL)
+    if supported_releases is None:
+        fail(f"Could not find the 'Supported releases' heading in {downloads_path}")
+    section_start, section_end = supported_releases.span(1)
+    # insert before the first release with a lower version in the section, or at the end of the section
+    insert_at = section_end
+    for heading in re.compile("^### ([0-9]+\\.[0-9]+\\.[0-9]+)$", re.MULTILINE).finditer(downloads, section_start, section_end):
+        if version_key(heading.group(1)) < version_key(release_version_num):
+            insert_at = heading.start()
+            break
+    downloads = downloads[:insert_at] + downloads_section + downloads[insert_at:]
+
+    # write release blog
+    textfiles.write(blog_path, templates.release_blog_post(release_version_num, previous_release_version_num, release_date, author, num_commits, people, ais))
+    print(f"Wrote the release announcement blog post skeleton to: {blog_path}")
+
+    # update downloads.md
+    textfiles.write(downloads_path, downloads)
+    print(f"Updated the downloads page: {downloads_path}")
+    sys.exit(0)
 
 project_version = textfiles.prop(os.path.join(repo_dir, "gradle.properties"), 'version')
 release_version = project_version.replace('-SNAPSHOT', '')
@@ -209,12 +317,56 @@ if subcommand == 'stage-docs':
     command_stage_docs()
 elif subcommand == 'release-email':
     command_release_announcement_email()
+elif subcommand == 'blog':
+    command_release_blog()
 elif not (subcommand is None or subcommand == 'stage'):
     fail(f"Unknown subcommand: {subcommand}")
 # else -> default subcommand stage
 
 
 ## Default 'stage' subcommand implementation isn't isolated to its own function yet for historical reasons
+
+
+def trigger_docker_workflows(rc_tag, release_version, dev_branch):
+    """
+    Trigger Docker image build/test and RC release workflows via GitHub Actions API.
+    Prompts the user for confirmation before each step.
+    """
+    print("\n=== Docker Image Workflows ===")
+    if gh_actions.DRY_RUN:
+        print("NOTE: GITHUB_DRY_RUN is enabled. No actual API calls will be made.")
+    if gh_actions.GITHUB_REPO != "apache/kafka":
+        print(f"NOTE: Using custom repository: {gh_actions.GITHUB_REPO}")
+    if not confirm("Trigger Docker image build workflows via GitHub Actions?"):
+        print("Skipping Docker image workflows.")
+        return
+
+    def get_github_token():
+        print(templates.github_token_instructions())
+        return prompt("Enter your GitHub personal access token: ")
+    github_token = preferences.get('github_token', get_github_token)
+    kafka_url = f"https://dist.apache.org/repos/dist/dev/kafka/{rc_tag}/kafka_2.13-{release_version}.tgz"
+
+    # Step 1: Trigger build/test workflows and loop until CVE-free
+    while True:
+        print("\nStep 1/2: Triggering Docker Build Test workflows for JVM and native images...")
+        for image_type in ["jvm", "native"]:
+            gh_actions.trigger_docker_build_test(github_token, dev_branch, image_type, kafka_url)
+        print(f"\nReview build results and CVE scan reports at:")
+        print(f"  https://github.com/{gh_actions.GITHUB_REPO}/actions/workflows/docker_build_and_test.yml")
+        print("Both JVM and native builds should succeed with no CRITICAL or HIGH CVEs.")
+        print("If CVEs are found, update docker/jvm/Dockerfile or docker/native/Dockerfile and answer 'n' below to retry.")
+        if confirm("Have the builds passed with no CVEs?"):
+            break
+
+    # Step 2: Push RC images to DockerHub
+    print("\nStep 2/2: Triggering Docker RC Release workflows for JVM and native images...")
+    for image_type in ["jvm", "native"]:
+        docker_image_name = "apache/kafka-native" if image_type == "native" else "apache/kafka"
+        rc_docker_image = f"{docker_image_name}:{rc_tag}"
+        gh_actions.trigger_docker_rc_release(github_token, dev_branch, image_type, rc_docker_image, kafka_url)
+
+    print(f"\nMonitor all Docker workflow runs at: https://github.com/{gh_actions.GITHUB_REPO}/actions")
 
 
 def verify_gpg_key():
@@ -283,18 +435,7 @@ def delete_gitrefs():
 
 git.create_branch(release_version, f"{git.push_remote_name}/{dev_branch}")
 append_fail_hook("Delete gitrefs", delete_gitrefs)
-print("Updating version numbers")
-textfiles.replace(f"{repo_dir}/gradle.properties", "version", f"version={release_version}")
-textfiles.replace(f"{repo_dir}/tests/kafkatest/__init__.py", "__version__", f"__version__ = '{release_version}'")
-print("Updating streams quickstart pom")
-textfiles.replace(f"{repo_dir}/streams/quickstart/pom.xml", "-SNAPSHOT", "", regex=True)
-print("Updating streams quickstart java pom")
-textfiles.replace(f"{repo_dir}/streams/quickstart/java/pom.xml", "-SNAPSHOT", "", regex=True)
-print("Updating streams quickstart archetype pom")
-textfiles.replace(f"{repo_dir}/streams/quickstart/java/src/main/resources/archetype-resources/pom.xml", "-SNAPSHOT", "", regex=True)
-print("Updating ducktape version.py")
-textfiles.replace(f"{repo_dir}/tests/kafkatest/version.py", "^DEV_VERSION =.*",
-    f"DEV_VERSION = KafkaVersion(\"{release_version}-SNAPSHOT\")", regex=True)
+cmd("Updating version numbers", f"./gradlew updateVersion -PnewVersion={release_version}", cwd=repo_dir)
 git.commit(f"Bump version to {release_version}")
 git.create_tag(rc_tag)
 git.switch_branch(starting_branch)
@@ -345,8 +486,6 @@ for filename in os.listdir(artifacts_dir):
     # argument for the file is included in the output and verification uses a simple diff that will break if an absolute path
     # is used.
     dir, fname = os.path.split(full_path)
-    cmd(f"Generating MD5    for {full_path}", f"gpg --print-md md5    {fname} > {fname}.md5   ", shell=True, cwd=dir)
-    cmd(f"Generating SHA1   for {full_path}", f"gpg --print-md sha1   {fname} > {fname}.sha1  ", shell=True, cwd=dir)
     cmd(f"Generating SHA512 for {full_path}", f"gpg --print-md sha512 {fname} > {fname}.sha512", shell=True, cwd=dir)
 
 cmd("Listing artifacts to be uploaded:", f"ls -R {artifacts_dir}")
@@ -356,7 +495,26 @@ confirm_or_fail(f"Going to check in artifacts to svn under {SVN_DEV_URL}/{rc_tag
 svn.commit_artifacts(rc_tag, artifacts_dir, work_dir)
 
 confirm_or_fail("Going to build and upload mvn artifacts based on these settings:\n" + textfiles.read(global_gradle_props) + '\nOK?')
-cmd("Building and uploading archives", "./gradlew publish -PscalaVersion=2.13", cwd=kafka_dir, env=jdk25_env, shell=True)
+cmd("Building and uploading archives", "./gradlew publish -PscalaVersion=2.13 --no-parallel", cwd=kafka_dir, env=jdk25_env, shell=True)
+# Publishes the KIP-1265 plugin artifacts to the same Nexus staging repo. The api-checker
+# tree is a separate Gradle build (composite/included) so the root :publish task does not
+# descend into it. The four coordinates uploaded here are:
+#   org.apache.kafka:kafka-api-checker-core                        (shared scanner/reporter jar)
+#   org.apache.kafka:kafka-internal-api-checker-gradle-plugin      (Gradle plugin impl jar)
+#   org.apache.kafka.internal-api-checker:org.apache.kafka.internal-api-checker.gradle.plugin
+#                                                                  (Gradle plugin marker)
+#   org.apache.kafka:kafka-internal-api-checker-maven-plugin       (Maven plugin)
+# The companion `public-api-checker` plugin stays registered in the included build so it can
+# be applied to Kafka's own subprojects, but its marker publication is disabled in
+# api-checker/gradle-plugins/build.gradle — only the internal-api-checker is shipped.
+# The version is read from the root gradle.properties — release.py has already bumped it
+# via `updateVersion` above — and the included build's allprojects block picks it up
+# automatically. The api-checker tree is pure Java with no Scala dependencies, so the
+# scalaVersion flag isn't passed. Publish credentials come from ~/.gradle/gradle.properties
+# (mavenUrl / mavenUsername / mavenPassword).
+cmd("Building and uploading archives",
+    "./gradlew :api-checker:core:publish :api-checker:gradle-plugins:publish :api-checker:maven-plugin:publish --no-parallel",
+    cwd=kafka_dir, env=jdk25_env, shell=True)
 cmd("Building and uploading archives", "mvn deploy -Pgpg-signing", cwd=os.path.join(kafka_dir, "streams/quickstart"), env=jdk25_env, shell=True)
 
 # TODO: Many of these suggested validation steps could be automated
@@ -371,6 +529,8 @@ confirm_or_fail("Have you successfully deployed the artifacts?")
 confirm_or_fail(f"Ok to push RC tag {rc_tag}?")
 git.push_ref(rc_tag)
 git.push_ref(starting_branch)
+
+trigger_docker_workflows(rc_tag, release_version, dev_branch)
 
 # Move back to starting branch and clean out the temporary release branch (e.g. 1.0.0) we used to generate everything
 git.reset_hard_head()
