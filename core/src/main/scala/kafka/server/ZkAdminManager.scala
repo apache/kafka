@@ -541,8 +541,11 @@ class ZkAdminManager(val config: KafkaConfig,
           info(message)
           resource -> ApiError.fromThrowable(new InvalidConfigurationException(message, e))
         case e: Throwable =>
+          val loggableOps = alterConfigOps.map { op =>
+            s"${op.opType} ${op.configEntry.name} -> ${KafkaConfig.loggableValue(resource.`type`, op.configEntry.name, op.configEntry.value)}"
+          }
           // Log client errors at a lower level than unexpected exceptions
-          val message = s"Error processing alter configs request for resource $resource, config $alterConfigOps"
+          val message = s"Error processing alter configs request for resource $resource, config ${loggableOps.mkString(",")}"
           if (e.isInstanceOf[ApiException])
             info(message, e)
           else

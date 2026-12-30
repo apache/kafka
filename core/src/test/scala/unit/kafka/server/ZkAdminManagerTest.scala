@@ -21,17 +21,22 @@ import java.util.Properties
 import kafka.server.metadata.ZkConfigRepository
 import kafka.utils.TestUtils
 import kafka.zk.{AdminZkClient, KafkaZkClient}
+import org.apache.kafka.clients.admin.{AlterConfigOp, ConfigEntry}
+import org.apache.kafka.clients.admin.AlterConfigOp.OpType
 import org.apache.kafka.common.metrics.Metrics
 import org.apache.kafka.common.config.ConfigResource
 import org.apache.kafka.common.message.DescribeConfigsRequestData
 import org.apache.kafka.common.message.DescribeConfigsResponseData
 import org.apache.kafka.common.protocol.Errors
+import org.apache.kafka.common.utils.LogCaptureAppender
 import org.apache.kafka.server.config.ConfigType
+import org.apache.log4j.Level
 import org.junit.jupiter.api.{AfterEach, Test}
-import org.junit.jupiter.api.Assertions.{assertEquals, assertFalse, assertNotEquals, assertNotNull, assertThrows}
+import org.junit.jupiter.api.Assertions.{assertEquals, assertFalse, assertNotEquals, assertNotNull, assertThrows, assertTrue}
 import org.mockito.Mockito.{mock, when}
 
 import scala.jdk.CollectionConverters._
+import scala.util.Using
 
 class ZkAdminManagerTest {
 
@@ -145,5 +150,28 @@ class ZkAdminManagerTest {
         assertNotEquals(s"Config ${c.name} should have non blank documentation", "", c.documentation.trim)
       })
     })
+  }
+
+  @Test
+  def testIncrementalAlterConfigsFailureLogging(): Unit = {
+    when(zkClient.getEntityConfigs(ConfigType.BROKER, brokerId.toString)).thenThrow(new RuntimeException("failed"))
+    val config = KafkaConfig.fromProps(TestUtils.createBrokerConfig(brokerId, "zk"))
+    val adminManager = new ZkAdminManager(config, metrics, metadataCache, zkClient)
+    try {
+      Using.resource(LogCaptureAppender.createAndRegister(classOf[ZkAdminManager])) { appender =>
+        appender.setClassLogger(classOf[ZkAdminManager], Level.INFO)
+        val resource = new ConfigResource(ConfigResource.Type.BROKER, brokerId.toString)
+        val ops = Seq(
+          new AlterConfigOp(new ConfigEntry("listener.name.external.ssl.keystore.password", "secret-password"), OpType.SET),
+          new AlterConfigOp(new ConfigEntry("num.io.threads", "16"), OpType.SET))
+        val results = adminManager.incrementalAlterConfigs(Map(resource -> ops), validateOnly = false)
+        assertEquals(Errors.UNKNOWN_SERVER_ERROR, results(resource).error)
+        val messages = appender.getMessages.asScala
+        assertFalse(messages.exists(_.contains("secret-password")))
+        assertTrue(messages.exists(_.contains("SET listener.name.external.ssl.keystore.password -> [hidden],SET num.io.threads -> 16")))
+      }
+    } finally {
+      adminManager.shutdown()
+    }
   }
 }
