@@ -737,7 +737,7 @@ public final class MessageTest {
         testJsonRoundTrip(version, message, message);
     }
 
-    private Message roundTripThroughByteBuffer(short version, Message message) throws Exception {
+    private void testByteBufferRoundTrip(short version, Message message, Message expected) throws Exception {
         ObjectSerializationCache cache = new ObjectSerializationCache();
         int size = message.size(cache, version);
         ByteBuffer buf = ByteBuffer.allocate(size);
@@ -750,11 +750,6 @@ public final class MessageTest {
         message2.read(byteBufferAccessor, version);
         assertEquals(size, buf.position(), "The result of the size function does not match the number of bytes " +
             "read back in for version " + version);
-        return message2;
-    }
-
-    private void testByteBufferRoundTrip(short version, Message message, Message expected) throws Exception {
-        Message message2 = roundTripThroughByteBuffer(version, message);
         assertEquals(expected, message2, "The message object created after a round trip did not match for " +
             "version " + version);
         assertEquals(expected.hashCode(), message2.hashCode());
@@ -852,8 +847,7 @@ public final class MessageTest {
     @MethodSource("messagesWithRecords")
     public void testRecordsRoundTrip(Message message) throws Exception {
         for (short version = message.lowestSupportedVersion(); version <= message.highestSupportedVersion(); version++) {
-            // MemoryRecords.toString() includes the buffer capacity, which can change after deserialization.
-            assertEquals(message, roundTripThroughByteBuffer(version, message), "Failed to round-trip version " + version);
+            testByteBufferRoundTrip(version, message, message);
         }
     }
 

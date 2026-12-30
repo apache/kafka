@@ -18,6 +18,7 @@ package org.apache.kafka.common.protocol;
 
 import org.junit.jupiter.api.Test;
 
+import java.nio.BufferOverflowException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
@@ -54,9 +55,13 @@ public class ByteBufferAccessorTest {
         accessor.writeInt(12345);
         accessor.flip();
         final ByteBuffer testBuffer = accessor.readByteBuffer(3);
+        assertEquals(testArray.length, testBuffer.capacity());
         final byte[] testArray2 = new byte[3];
         testBuffer.get(testArray2);
         assertArrayEquals(testArray, testArray2);
+        testBuffer.clear();
+        assertThrows(BufferOverflowException.class, () -> testBuffer.putInt(0));
+        assertEquals(0, accessor.readByteBuffer(0).capacity());
         assertEquals(12345, accessor.readInt());
         assertThrows(IllegalArgumentException.class,
             () -> accessor.readByteBuffer(3));
