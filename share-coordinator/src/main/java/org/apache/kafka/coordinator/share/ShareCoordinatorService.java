@@ -80,6 +80,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 
 import static org.apache.kafka.coordinator.common.runtime.CoordinatorOperationExceptionHelper.handleOperationException;
@@ -158,6 +159,7 @@ public class ShareCoordinatorService implements ShareCoordinator {
         private Timer timer;
         private ShareCoordinatorMetrics coordinatorMetrics;
         private CoordinatorRuntimeMetrics coordinatorRuntimeMetrics;
+        private BooleanSupplier transactionalAcksEnabled;
 
         public Builder(int nodeId, ShareCoordinatorConfig config) {
             this.nodeId = nodeId;
@@ -168,6 +170,11 @@ public class ShareCoordinatorService implements ShareCoordinator {
             BiConsumer<ShareCoordinatorShard.TransactionCompletion, TransactionResult> listener
         ) {
             this.transactionCompletionListener = listener;
+            return this;
+        }
+
+        public Builder withTransactionalAcksEnabled(BooleanSupplier transactionalAcksEnabled) {
+            this.transactionalAcksEnabled = transactionalAcksEnabled;
             return this;
         }
 
@@ -223,12 +230,15 @@ public class ShareCoordinatorService implements ShareCoordinator {
             if (coordinatorRuntimeMetrics == null) {
                 throw new IllegalArgumentException("Coordinator runtime metrics must be set.");
             }
+            if (transactionalAcksEnabled == null) {
+                throw new IllegalArgumentException("Transactional acks supplier must be set.");
+            }
 
             String logPrefix = String.format("ShareCoordinator id=%d", nodeId);
             LogContext logContext = new LogContext(String.format("[%s] ", logPrefix));
 
             CoordinatorShardBuilderSupplier<ShareCoordinatorShard, CoordinatorRecord> supplier = () ->
-                new ShareCoordinatorShard.Builder(config);
+                new ShareCoordinatorShard.Builder(config, transactionalAcksEnabled);
 
             CoordinatorEventProcessor processor = new MultiThreadedEventProcessor(
                 logContext,

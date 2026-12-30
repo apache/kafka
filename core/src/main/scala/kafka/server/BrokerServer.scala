@@ -498,7 +498,7 @@ class BrokerServer(
         brokerTopicStats,
         () => ShareVersion.fromFeatureLevel(metadataCache.features.finalizedFeatures.getOrDefault(ShareVersion.FEATURE_NAME, 0.toShort)).supportsShareGroupDLQ(),
         shareGroupDLQManager,
-        () => ShareVersion.fromFeatureLevel(metadataCache.features.finalizedFeatures.getOrDefault(ShareVersion.FEATURE_NAME, 0.toShort)).supportsTransactionalAcknowledgements()
+        () => transactionalShareAcksEnabled()
       )
 
       dataPlaneRequestProcessor = new KafkaApis(
@@ -771,7 +771,13 @@ class BrokerServer(
       .withTransactionCompletionListener((completion, result) => shareTransactionCompletionSender.enqueue(completion, result))
       .withCoordinatorRuntimeMetrics(new ShareCoordinatorRuntimeMetrics(metrics))
       .withCoordinatorMetrics(new ShareCoordinatorMetrics(metrics))
+      .withTransactionalAcksEnabled(() => transactionalShareAcksEnabled())
       .build()
+  }
+
+  private def transactionalShareAcksEnabled(): Boolean = {
+    ShareVersion.fromFeatureLevel(metadataCache.features.finalizedFeatures.getOrDefault(ShareVersion.FEATURE_NAME, 0.toShort))
+      .supportsTransactionalAcknowledgements()
   }
 
   private def createShareStatePersister(): Persister = {
