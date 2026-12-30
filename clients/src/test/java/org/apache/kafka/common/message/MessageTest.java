@@ -846,9 +846,7 @@ public final class MessageTest {
     @ParameterizedTest
     @MethodSource("messagesWithRecords")
     public void testRecordsRoundTrip(Message message) throws Exception {
-        for (short version = message.lowestSupportedVersion(); version <= message.highestSupportedVersion(); version++) {
-            testByteBufferRoundTrip(version, message, message);
-        }
+        testAllMessageRoundTrips(message);
     }
 
     @Test
