@@ -174,9 +174,10 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
           shareGroupHeartbeatResponse.data.assignment == expectedAssignment
       }, msg = s"Could not get partitions assigned. Last response $shareGroupHeartbeatResponse.")
       if (isShareAssignmentBatchingEnabled) {
-        // The group epoch is bumped by the metadata update, but not share partition initialization
-        // due to the pending delayed assignment.
-        expectedMemberEpoch += 1
+        // The group epoch is first bumped by the metadata update. If share partition initialization
+        // completes before the delayed assignment is computed, the group epoch is not bumped again.
+        // Otherwise, it is bumped once more.
+        expectedMemberEpoch += (if (shareGroupHeartbeatResponse.data.memberEpoch == expectedMemberEpoch + 2) 2 else 1)
       } else {
         // The group epoch is bumped by the metadata update and share partition initialization.
         // Assignments are computed for both epoch bumps.
@@ -349,9 +350,10 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
       }, msg = s"Could not get partitions assigned. Last response $shareGroupHeartbeatResponse.")
       // Verify the response.
       if (isShareAssignmentBatchingEnabled) {
-        // The group epoch is bumped by the metadata update, but not share partition initialization
-        // due to the pending delayed assignment.
-        expectedMemberEpoch += 1
+        // The group epoch is first bumped by the metadata update. If share partition initialization
+        // completes before the delayed assignment is computed, the group epoch is not bumped again.
+        // Otherwise, it is bumped once more.
+        expectedMemberEpoch += (if (shareGroupHeartbeatResponse.data.memberEpoch == expectedMemberEpoch + 2) 2 else 1)
       } else {
         // The group epoch is bumped by the metadata update and share partition initialization.
         // Assignments are computed for both epoch bumps.
@@ -527,9 +529,10 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
           shareGroupHeartbeatResponse.data.assignment == expectedAssignment
       }, msg = s"Could not get partitions assigned. Last response $shareGroupHeartbeatResponse.")
       if (isShareAssignmentBatchingEnabled) {
-        // The group epoch is bumped by the metadata update, but not share partition initialization
-        // due to the pending delayed assignment.
-        expectedMemberEpoch += 1
+        // The group epoch is first bumped by the metadata update. If share partition initialization
+        // completes before the delayed assignment is computed, the group epoch is not bumped again.
+        // Otherwise, it is bumped once more.
+        expectedMemberEpoch += (if (shareGroupHeartbeatResponse.data.memberEpoch == expectedMemberEpoch + 2) 2 else 1)
       } else {
         // The group epoch is bumped by the metadata update and share partition initialization.
         // Assignments are computed for both epoch bumps.
@@ -705,9 +708,10 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
           shareGroupHeartbeatResponse.data.assignment.topicPartitions.containsAll(expectedAssignment.topicPartitions)
       }, msg = s"Could not get partitions for topic foo and bar assigned. Last response $shareGroupHeartbeatResponse.")
       if (isShareAssignmentBatchingEnabled) {
-        // The group epoch is bumped by the metadata update, but not share partition initialization
-        // due to the pending delayed assignment.
-        expectedMemberEpoch += 1
+        // The group epoch is first bumped by the metadata update. If share partition initialization
+        // completes before the delayed assignment is computed, the group epoch is not bumped again.
+        // Otherwise, it is bumped once more.
+        expectedMemberEpoch += (if (shareGroupHeartbeatResponse.data.memberEpoch == expectedMemberEpoch + 2) 2 else 1)
       } else {
         // The group epoch is bumped by the metadata update and share partition initialization.
         // Assignments are computed for both epoch bumps.
@@ -751,9 +755,10 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
           shareGroupHeartbeatResponse.data.assignment.topicPartitions.containsAll(expectedAssignment.topicPartitions)
       }, msg = s"Could not get partitions for topic baz assigned. Last response $shareGroupHeartbeatResponse.")
       if (isShareAssignmentBatchingEnabled) {
-        // The group epoch is bumped by the metadata update, but not share partition initialization
-        // due to the pending delayed assignment.
-        expectedMemberEpoch += 1
+        // The group epoch is first bumped by the metadata update. If share partition initialization
+        // completes before the delayed assignment is computed, the group epoch is not bumped again.
+        // Otherwise, it is bumped once more.
+        expectedMemberEpoch += (if (shareGroupHeartbeatResponse.data.memberEpoch == expectedMemberEpoch + 2) 2 else 1)
       } else {
         // The group epoch is bumped by the metadata update and share partition initialization.
         // Assignments are computed for both epoch bumps.
@@ -793,9 +798,10 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
           shareGroupHeartbeatResponse.data.assignment.topicPartitions.containsAll(expectedAssignment.topicPartitions)
       }, msg = s"Could not update partitions assignment for topic bar. Last response $shareGroupHeartbeatResponse.")
       if (isShareAssignmentBatchingEnabled) {
-        // The group epoch is bumped by the metadata update, but not share partition initialization
-        // due to the pending delayed assignment.
-        expectedMemberEpoch += 1
+        // The group epoch is first bumped by the metadata update. If share partition initialization
+        // completes before the delayed assignment is computed, the group epoch is not bumped again.
+        // Otherwise, it is bumped once more.
+        expectedMemberEpoch += (if (shareGroupHeartbeatResponse.data.memberEpoch == expectedMemberEpoch + 2) 2 else 1)
       } else {
         // The group epoch is bumped by the metadata update and share partition initialization.
         // Assignments are computed for both epoch bumps.
@@ -1224,9 +1230,10 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
           shareGroupHeartbeatResponse.data.assignment == expectedAssignment
       }, msg = s"Could not get partitions assigned. Last response $shareGroupHeartbeatResponse.")
       if (isShareAssignmentBatchingEnabled) {
-        // The group epoch is bumped by the metadata update, but not share partition initialization
-        // due to the pending delayed assignment.
-        expectedMemberEpoch += 1
+        // The group epoch is first bumped by the metadata update. If share partition initialization
+        // completes before the delayed assignment is computed, the group epoch is not bumped again.
+        // Otherwise, it is bumped once more.
+        expectedMemberEpoch += (if (shareGroupHeartbeatResponse.data.memberEpoch == expectedMemberEpoch + 2) 2 else 1)
       } else {
         // The group epoch is bumped by the metadata update and share partition initialization.
         // Assignments are computed for both epoch bumps.
