@@ -117,11 +117,12 @@ public class StreamsGroupCommand {
             if (e.getMessage() != null) {
                 System.err.println(e.getMessage());
             }
-        } catch (IllegalArgumentException e) {
+        } catch (CommandLineUtils.UsageException e) {
+            // The usage has already been printed.
             System.err.println(e.getMessage());
             exitCode = 1;
-        } catch (OptionException e) {
-            // Raised when the value of an option is read, for example if the option is repeated.
+        } catch (IllegalArgumentException | OptionException e) {
+            // Raised when the value of an option is read, for example if it is invalid or the option is repeated.
             if (opts != null) {
                 CommandLineUtils.printUsage(opts.parser);
             }

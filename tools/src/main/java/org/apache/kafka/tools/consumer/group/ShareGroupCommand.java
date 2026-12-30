@@ -46,6 +46,7 @@ import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.server.util.CommandLineUtils;
 import org.apache.kafka.tools.GroupOffsetsResetter;
+import org.apache.kafka.tools.TerseException;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectWriter;
@@ -100,11 +101,12 @@ public class ShareGroupCommand {
                 System.err.println(e.getMessage());
             }
             return 0;
-        } catch (IllegalArgumentException e) {
+        } catch (CommandLineUtils.UsageException | TerseException e) {
+            // The usage has already been printed, or the arguments are not the problem.
             System.err.println(e.getMessage());
             return 1;
-        } catch (OptionException e) {
-            // Raised when the value of an option is read, for example if the option is repeated.
+        } catch (IllegalArgumentException | OptionException e) {
+            // Raised when the value of an option is read, for example if it is invalid or the option is repeated.
             if (opts != null) {
                 CommandLineUtils.printUsage(opts.parser);
             }
@@ -113,7 +115,7 @@ public class ShareGroupCommand {
         }
     }
 
-    public static void run(ShareGroupCommandOptions opts) {
+    public static void run(ShareGroupCommandOptions opts) throws TerseException {
         try (ShareGroupService shareGroupService = new ShareGroupService(opts, Map.of())) {
             if (opts.options.has(opts.listOpt)) {
                 shareGroupService.listGroups();
@@ -132,7 +134,7 @@ public class ShareGroupCommand {
             } else if (opts.options.has(opts.deleteOffsetsOpt)) {
                 shareGroupService.deleteOffsets();
             }
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | TerseException e) {
             throw e;
         } catch (Throwable e) {
             // A failed request is only reported. It does not change the exit code.
@@ -449,14 +451,14 @@ public class ShareGroupCommand {
             return new SimpleImmutableEntry<>(topLevelException, topicLevelResult);
         }
 
-        Map<String, Map<TopicPartition, OffsetAndMetadata>> resetOffsets() {
+        Map<String, Map<TopicPartition, OffsetAndMetadata>> resetOffsets() throws TerseException {
             Map<String, Map<TopicPartition, OffsetAndMetadata>> result = new HashMap<>();
 
             String groupId = opts.options.valueOf(opts.groupOpt);
             try {
                 ShareGroupDescription shareGroupDescription = describeShareGroups(List.of(groupId)).get(groupId);
                 if (!(GroupState.EMPTY.equals(shareGroupDescription.groupState()) || GroupState.DEAD.equals(shareGroupDescription.groupState()))) {
-                    throw new IllegalArgumentException(String.format("Share group '%s' is not empty.", groupId));
+                    throw new TerseException(String.format("Share group '%s' is not empty.", groupId));
                 }
                 Map<TopicPartition, OffsetAndMetadata> offsetsToReset = resetOffsetsForInactiveGroup(groupId);
                 if (!offsetsToReset.isEmpty()) {
@@ -472,7 +474,7 @@ public class ShareGroupCommand {
                         result.put(groupId, offsetsToReset);
                     }
                 } else if (cause instanceof KafkaException) {
-                    throw new IllegalArgumentException(cause.getMessage(), cause);
+                    throw new TerseException(cause.getMessage());
                 } else {
                     throw new RuntimeException(cause);
                 }

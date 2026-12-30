@@ -954,6 +954,14 @@ public class StreamsGroupCommandTest {
     }
 
     @Test
+    public void testInvalidStatePrintsUsageAndReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, StreamsGroupCommand.execute(
+            new String[]{"--bootstrap-server", BOOTSTRAP_SERVERS, "--list", "--state", "bad"})));
+        assertTrue(err.contains("Invalid state list 'bad'"), err);
+        assertTrue(err.contains("--version"), err);
+    }
+
+    @Test
     public void testRepeatedOptionPrintsUsageAndReturnsOne() {
         String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, StreamsGroupCommand.execute(
             new String[]{"--bootstrap-server", BOOTSTRAP_SERVERS, "--list", "--timeout", "1", "--timeout", "2"})));

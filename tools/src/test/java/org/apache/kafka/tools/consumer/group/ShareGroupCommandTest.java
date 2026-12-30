@@ -54,6 +54,7 @@ import org.apache.kafka.common.errors.GroupIdNotFoundException;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.test.TestUtils;
+import org.apache.kafka.tools.TerseException;
 import org.apache.kafka.tools.ToolsTestUtils;
 import org.apache.kafka.tools.consumer.group.ShareGroupCommand.ShareGroupService;
 
@@ -1071,7 +1072,7 @@ public class ShareGroupCommandTest {
     }
     
     @Test
-    public void testResetOffsetsMultipleTopicsSuccess() {
+    public void testResetOffsetsMultipleTopicsSuccess() throws TerseException {
         String group = "share-group";
         String topic1 = "topic1";
         String topic2 = "topic2";
@@ -1128,7 +1129,7 @@ public class ShareGroupCommandTest {
     }
 
     @Test
-    public void testResetOffsetsToLatestSuccess() {
+    public void testResetOffsetsToLatestSuccess() throws TerseException {
         String group = "share-group";
         String topic = "topic";
         String bootstrapServer = "localhost:9092";
@@ -1180,7 +1181,7 @@ public class ShareGroupCommandTest {
     }
 
     @Test
-    public void testResetOffsetsAllTopicsToDatetimeSuccess() {
+    public void testResetOffsetsAllTopicsToDatetimeSuccess() throws TerseException {
         String group = "share-group";
         String topic1 = "topic1";
         String topic2 = "topic2";
@@ -1251,7 +1252,7 @@ public class ShareGroupCommandTest {
     }
 
     @Test
-    public void testResetOffsetsToOffsetSuccess() {
+    public void testResetOffsetsToOffsetSuccess() throws TerseException {
         String group = "share-group";
         String topic = "topic";
         String bootstrapServer = "localhost:9092";
@@ -1303,7 +1304,7 @@ public class ShareGroupCommandTest {
     }
 
     @Test
-    public void testResetOffsetsDryRunSuccess() {
+    public void testResetOffsetsDryRunSuccess() throws TerseException {
         String group = "share-group";
         String topic = "topic";
         String bootstrapServer = "localhost:9092";
@@ -1390,7 +1391,7 @@ public class ShareGroupCommandTest {
         when(describeShareGroupsResult.describedGroups()).thenReturn(Map.of(group, KafkaFuture.completedFuture(exp)));
         when(adminClient.describeShareGroups(ArgumentMatchers.anyCollection(), any(DescribeShareGroupsOptions.class))).thenReturn(describeShareGroupsResult);
 
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+        TerseException e = assertThrows(TerseException.class,
             () -> getShareGroupService(cgcArgs, adminClient).resetOffsets());
         assertTrue(e.getMessage().contains("Share group 'share-group' is not empty."));
     }
@@ -1406,7 +1407,7 @@ public class ShareGroupCommandTest {
         when(describeShareGroupsResult.describedGroups()).thenReturn(Map.of(group, future));
         when(adminClient.describeShareGroups(ArgumentMatchers.anyCollection(), any(DescribeShareGroupsOptions.class))).thenReturn(describeShareGroupsResult);
 
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+        TerseException e = assertThrows(TerseException.class,
             () -> getShareGroupService(cgcArgs, adminClient).resetOffsets());
         assertEquals("Not authorized to access the group.", e.getMessage());
     }
@@ -1416,6 +1417,14 @@ public class ShareGroupCommandTest {
         String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ShareGroupCommand.mainNoExit(
             new String[]{"--bootstrap-server", "localhost:9092"})));
         assertTrue(err.contains("Command must include exactly one action"), err);
+    }
+
+    @Test
+    public void testInvalidStatePrintsUsageAndReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ShareGroupCommand.mainNoExit(
+            new String[]{"--bootstrap-server", "localhost:9092", "--list", "--state", "bad"})));
+        assertTrue(err.contains("Invalid state list 'bad'"), err);
+        assertTrue(err.contains("--version"), err);
     }
 
     @Test
@@ -1445,7 +1454,7 @@ public class ShareGroupCommandTest {
     }
     
     @Test
-    public void testResetOffsetsUnsubscribedTopicSuccess() {
+    public void testResetOffsetsUnsubscribedTopicSuccess() throws TerseException {
         String group = "share-group";
         String topic = "none";
         String bootstrapServer = "localhost:9092";
@@ -1491,7 +1500,7 @@ public class ShareGroupCommandTest {
     }
 
     @Test
-    public void testResetOffsetsNonExistentGroupSuccess() {
+    public void testResetOffsetsNonExistentGroupSuccess() throws TerseException {
         String group = "share-group";
         String topic = "none";
         String bootstrapServer = "localhost:9092";

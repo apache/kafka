@@ -75,6 +75,14 @@ public class ConsumerGroupCommandTest {
     }
 
     @Test
+    public void testInvalidStatePrintsUsageAndReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ConsumerGroupCommand.mainNoExit(
+            new String[]{"--bootstrap-server", DUMMY_BOOTSTRAP_SERVERS, "--list", "--state", "bad"})));
+        assertTrue(err.contains("Invalid state list 'bad'"), err);
+        assertTrue(err.contains("--version"), err);
+    }
+
+    @Test
     public void testRepeatedOptionPrintsUsageAndReturnsOne() {
         String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ConsumerGroupCommand.mainNoExit(
             new String[]{"--bootstrap-server", DUMMY_BOOTSTRAP_SERVERS, "--validate-regex", "a", "--validate-regex", "b"})));
