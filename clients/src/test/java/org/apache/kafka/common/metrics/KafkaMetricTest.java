@@ -66,6 +66,22 @@ public class KafkaMetricTest {
     }
 
     @Test
+    public void testWindowSizeRejectsNonRateMeasurable() {
+        Measurable provider = (config, now) -> 1;
+        KafkaMetric metric = new KafkaMetric(new Object(), METRIC_NAME_1, provider, new MetricConfig(), new MockTime());
+
+        assertThrows(IllegalArgumentException.class, () -> metric.windowSize(0));
+    }
+
+    @Test
+    public void testWindowSizeRejectsGauge() {
+        Gauge<Double> provider = (config, now) -> 1.0;
+        KafkaMetric metric = new KafkaMetric(new Object(), METRIC_NAME_1, provider, new MetricConfig(), new MockTime());
+
+        assertThrows(IllegalArgumentException.class, () -> metric.windowSize(0));
+    }
+
+    @Test
     public void testKafkaMetricAcceptsNonMeasurableNonGaugeProvider() {
         MetricValueProvider<String> provider = (config, now) -> "metric value provider";
         KafkaMetric metric = new KafkaMetric(new Object(), METRIC_NAME_1, provider, new MetricConfig(), new MockTime());

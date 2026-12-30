@@ -119,13 +119,12 @@ public final class KafkaMetric implements Metric {
         }
     }
 
-    long windowSize(Measurable measurable, long timeMs) {
+    long windowSize(long timeMs) {
         synchronized (lock) {
-            if (isMeasurable()) {
-                return ((Rate) measurable).windowSize(config, timeMs);
-            } else {
-                return 0;
-            }
+            if (!(metricValueProvider instanceof Rate))
+                throw new IllegalArgumentException("Metric " + metricName + " is not a Rate metric");
+
+            return ((Rate) metricValueProvider).windowSize(config, timeMs);
         }
     }
 

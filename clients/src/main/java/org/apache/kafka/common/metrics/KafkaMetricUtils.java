@@ -47,6 +47,6 @@ public final class KafkaMetricUtils {
         if (windowMs > 0 && config == metric.config())
             return windowMs;
 
-        return metric.windowSize(rate, timeMs);
+        return metric.windowSize(timeMs);
     }
 }
