@@ -174,6 +174,7 @@ public class ClientQuotaManager {
 
     public static final String USER_TAG = "user";
     public static final String CLIENT_ID_TAG = "client-id";
+    static final String EMPTY_CLIENT_ID_TAG = "<empty>";
 
     private final ClientQuotaManagerConfig config;
     protected final Metrics metrics;
@@ -823,11 +824,14 @@ public class ClientQuotaManager {
             String clientIdTag;
 
             // Access the outer class's quotaTypesEnabled field
-            switch (quotaTypesEnabled) {
+            int quotaTypes = quotaTypesEnabled;
+            String quotaClientId = clientId.isEmpty() && quotaTypes != NO_QUOTAS ? EMPTY_CLIENT_ID_TAG : clientId;
+
+            switch (quotaTypes) {
                 case NO_QUOTAS:
                 case CLIENT_ID_QUOTA_ENABLED:
                     userTag = "";
-                    clientIdTag = clientId;
+                    clientIdTag = quotaClientId;
                     break;
                 case USER_QUOTA_ENABLED:
                     userTag = sanitizedUser;
@@ -835,22 +839,22 @@ public class ClientQuotaManager {
                     break;
                 case USER_CLIENT_ID_QUOTA_ENABLED:
                     userTag = sanitizedUser;
-                    clientIdTag = clientId;
+                    clientIdTag = quotaClientId;
                     break;
                 default:
                     // Complex lookup logic for optimizing quota lookups when multiple types of quotas are defined
                     var userEntity = new UserEntity(sanitizedUser);
-                    var clientIdEntity = new ClientIdEntity(clientId);
+                    var clientIdEntity = new ClientIdEntity(quotaClientId);
 
                     // Start with full tags (sanitizedUser, clientId)
                     // 1) /config/users/<user>/clients/<client-id>
                     userTag = sanitizedUser;
-                    clientIdTag = clientId;
+                    clientIdTag = quotaClientId;
 
                     // 2) /config/users/<user>/clients/<default>
                     if (overriddenQuotas.containsKey(new KafkaQuotaEntity(userEntity, clientIdEntity))) break;
                     userTag = sanitizedUser;
-                    clientIdTag = clientId;
+                    clientIdTag = quotaClientId;
 
                     // 3) /config/users/<user>
                     if (overriddenQuotas.containsKey(new KafkaQuotaEntity(userEntity, DEFAULT_USER_CLIENT_ID))) break;
@@ -860,12 +864,12 @@ public class ClientQuotaManager {
                     // 4) /config/users/<default>/clients/<client-id>
                     if (overriddenQuotas.containsKey(new KafkaQuotaEntity(userEntity, null))) break;
                     userTag = sanitizedUser;
-                    clientIdTag = clientId;
+                    clientIdTag = quotaClientId;
 
                     // 5) /config/users/<default>/clients/<default>
                     if (overriddenQuotas.containsKey(new KafkaQuotaEntity(DEFAULT_USER_ENTITY, clientIdEntity))) break;
                     userTag = sanitizedUser;
-                    clientIdTag = clientId;
+                    clientIdTag = quotaClientId;
 
                     // 6) /config/users/<default>
                     if (overriddenQuotas.containsKey(DEFAULT_USER_CLIENT_ID_QUOTA_ENTITY)) break;
@@ -876,7 +880,7 @@ public class ClientQuotaManager {
                     // 8) /config/clients/<default>
                     if (overriddenQuotas.containsKey(DEFAULT_USER_QUOTA_ENTITY)) break;
                     userTag = "";
-                    clientIdTag = clientId;
+                    clientIdTag = quotaClientId;
                     break;
             }
 

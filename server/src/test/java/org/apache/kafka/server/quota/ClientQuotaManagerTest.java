@@ -239,6 +239,30 @@ public class ClientQuotaManagerTest extends BaseClientQuotaManagerTest {
     }
 
     @Test
+    public void testDefaultClientIdQuotasApplyToEmptyClientId() {
+        withQuotaManager(QuotaType.PRODUCE, clientQuotaManager -> {
+            clientQuotaManager.updateQuota(
+                    Optional.empty(),
+                    Optional.of(ClientQuotaManager.DEFAULT_USER_CLIENT_ID),
+                    Optional.of(new Quota(10, true))
+            );
+            checkQuota(clientQuotaManager, "userA", "", 10, 1000, true);
+
+            clientQuotaManager.updateQuota(
+                    Optional.empty(),
+                    Optional.of(ClientQuotaManager.DEFAULT_USER_CLIENT_ID),
+                    Optional.empty()
+            );
+            clientQuotaManager.updateQuota(
+                    Optional.of(ClientQuotaManager.DEFAULT_USER_ENTITY),
+                    Optional.of(ClientQuotaManager.DEFAULT_USER_CLIENT_ID),
+                    Optional.of(new Quota(20, true))
+            );
+            checkQuota(clientQuotaManager, "userA", "", 20, 1000, true);
+        });
+    }
+
+    @Test
     public void testQuotaConfigPrecedence() {
         withQuotaManager(QuotaType.PRODUCE, clientQuotaManager -> {
             clientQuotaManager.updateQuota(
