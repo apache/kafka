@@ -351,7 +351,7 @@ public class TopicCommandTest {
             "--config", "retention.ms=1000="
         });
 
-        assertThrows(ConfigException.class, () -> topicService.createTopic(opts));
+        assertThrows(IllegalArgumentException.class, () -> topicService.createTopic(opts));
         verifyNoInteractions(adminClient);
     }
 
