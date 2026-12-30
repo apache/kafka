@@ -175,13 +175,13 @@ public class CommandLineUtils {
 
     /**
      * Prints the parser usage to {@code System.err}, then throws
-     * {@link IllegalArgumentException} with the given message. The exception's message is
+     * {@link UsageException} with the given message. The exception's message is
      * intended to be rendered by the caller (typically {@code main}) when translating the
      * exception into a non-zero exit code.
      */
     public static void printUsageAndThrow(OptionParser parser, String message) {
         printUsage(parser);
-        throw new IllegalArgumentException(message);
+        throw new UsageException(message);
     }
 
     public static void printVersionAndExit() {
@@ -212,6 +212,20 @@ public class CommandLineUtils {
         }
 
         public HelpOrVersionException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Thrown when the command line arguments are invalid. Tool entry points should catch
+     * this, print only the message and exit with status {@code 1}. They should not catch
+     * {@link IllegalArgumentException} for this purpose, because it can also be raised
+     * while the command is running, where the usual error reporting is needed.
+     */
+    public static class UsageException extends IllegalArgumentException {
+        private static final long serialVersionUID = 1L;
+
+        public UsageException(String message) {
             super(message);
         }
     }

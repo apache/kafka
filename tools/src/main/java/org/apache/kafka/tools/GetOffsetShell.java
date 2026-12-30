@@ -75,7 +75,7 @@ public class GetOffsetShell {
                 System.err.println(e.getMessage());
             }
             return 0;
-        } catch (IllegalArgumentException | TerseException e) {
+        } catch (CommandLineUtils.UsageException | TerseException e) {
             System.err.println("Error occurred: " + e.getMessage());
             return 1;
         } catch (Throwable e) {

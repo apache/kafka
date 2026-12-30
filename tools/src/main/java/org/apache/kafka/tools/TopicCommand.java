@@ -86,7 +86,8 @@ public abstract class TopicCommand {
         Exit.exit(mainNoExit(args));
     }
 
-    private static int mainNoExit(String... args) {
+    // Visible for testing
+    static int mainNoExit(String... args) {
         try {
             execute(args);
             return 0;
@@ -95,7 +96,7 @@ public abstract class TopicCommand {
                 System.err.println(e.getMessage());
             }
             return 0;
-        } catch (IllegalArgumentException e) {
+        } catch (CommandLineUtils.UsageException e) {
             System.err.println(e.getMessage());
             return 1;
         } catch (ExecutionException e) {
@@ -924,7 +925,7 @@ public abstract class TopicCommand {
         private void checkRequiredArgs() {
             // check required args
             if (!has(bootstrapServerOpt))
-                throw new IllegalArgumentException("--bootstrap-server must be specified");
+                throw new CommandLineUtils.UsageException("--bootstrap-server must be specified");
             if (has(describeOpt) && has(ifExistsOpt)) {
                 if (!has(topicOpt) && !has(topicIdOpt))
                     CommandLineUtils.printUsageAndThrow(parser, "--topic or --topic-id is required to describe a topic");

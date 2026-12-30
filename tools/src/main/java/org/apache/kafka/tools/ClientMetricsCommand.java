@@ -70,7 +70,7 @@ public class ClientMetricsCommand {
                 System.err.println(e.getMessage());
             }
             return 0;
-        } catch (IllegalArgumentException e) {
+        } catch (CommandLineUtils.UsageException e) {
             System.err.println(e.getMessage());
             return 1;
         } catch (ExecutionException e) {
@@ -363,7 +363,7 @@ public class ClientMetricsCommand {
 
             // check required args
             if (!has(bootstrapServerOpt))
-                throw new IllegalArgumentException("--bootstrap-server must be specified.");
+                throw new CommandLineUtils.UsageException("--bootstrap-server must be specified.");
 
             // check invalid args
             CommandLineUtils.checkInvalidArgs(parser, options, deleteOpt, generateNameOpt, intervalOpt, matchOpt, metricsOpt);
@@ -374,14 +374,14 @@ public class ClientMetricsCommand {
 
             if (has(alterOpt)) {
                 if ((isNamePresent && has(generateNameOpt)) || (!isNamePresent && !has(generateNameOpt)))
-                    throw new IllegalArgumentException("One of --name or --generate-name must be specified with --alter.");
+                    throw new CommandLineUtils.UsageException("One of --name or --generate-name must be specified with --alter.");
 
                 interval().ifPresent(intervalStr -> {
                     if (!intervalStr.isEmpty()) {
                         try {
                             Integer.parseInt(intervalStr);
                         } catch (NumberFormatException e) {
-                            throw new IllegalArgumentException(
+                            throw new CommandLineUtils.UsageException(
                                     "Invalid interval value. Enter an integer, or leave empty to reset.");
                         }
                     }
@@ -390,7 +390,7 @@ public class ClientMetricsCommand {
             }
 
             if (has(deleteOpt) && !isNamePresent)
-                throw new IllegalArgumentException("A client metrics resource name must be specified with --delete.");
+                throw new CommandLineUtils.UsageException("A client metrics resource name must be specified with --delete.");
         }
     }
 }

@@ -62,7 +62,7 @@ public class ConsoleShareConsumer {
             if (e.getMessage() != null) {
                 System.err.println(e.getMessage());
             }
-        } catch (IllegalArgumentException e) {
+        } catch (CommandLineUtils.UsageException e) {
             System.err.println(e.getMessage());
             Exit.exit(1);
         } catch (AuthenticationException ae) {

@@ -92,7 +92,7 @@ public class MetadataQuorumCommand {
         } catch (ArgumentParserException e) {
             e.getParser().handleError(e);
             return 1;
-        } catch (IllegalArgumentException | TerseException e) {
+        } catch (TerseException e) {
             System.err.println(e.getMessage());
             return 1;
         } catch (Throwable e) {

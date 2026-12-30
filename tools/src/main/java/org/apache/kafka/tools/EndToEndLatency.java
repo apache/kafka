@@ -80,7 +80,7 @@ public class EndToEndLatency {
                 System.err.println(e.getMessage());
             }
             return 0;
-        } catch (IllegalArgumentException | TerseException e) {
+        } catch (CommandLineUtils.UsageException | TerseException e) {
             System.err.println(e.getMessage());
             return 1;
         } catch (Throwable e) {

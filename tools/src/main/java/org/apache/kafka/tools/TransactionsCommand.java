@@ -35,6 +35,7 @@ import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.server.util.CommandLineUtils.HelpOrVersionException;
+import org.apache.kafka.server.util.CommandLineUtils.UsageException;
 
 import net.sourceforge.argparse4j.ArgumentParsers;
 import net.sourceforge.argparse4j.helper.HelpScreenException;
@@ -209,7 +210,7 @@ public abstract class TransactionsCommand {
             Long producerId = ns.getLong("producer_id");
 
             if (startOffset == null && producerId == null) {
-                throw new IllegalArgumentException("The transaction to abort must be identified either with " +
+                throw new UsageException("The transaction to abort must be identified either with " +
                     "--start-offset (for brokers on 3.0 or above) or with " +
                     "--producer-id, --producer-epoch, and --coordinator-epoch (for older brokers)");
             }
@@ -218,12 +219,12 @@ public abstract class TransactionsCommand {
             if (startOffset == null) {
                 Short producerEpoch = ns.getShort("producer_epoch");
                 if (producerEpoch == null) {
-                    throw new IllegalArgumentException("Missing required argument --producer-epoch");
+                    throw new UsageException("Missing required argument --producer-epoch");
                 }
 
                 Integer coordinatorEpoch = ns.getInt("coordinator_epoch");
                 if (coordinatorEpoch == null) {
-                    throw new IllegalArgumentException("Missing required argument --coordinator-epoch");
+                    throw new UsageException("Missing required argument --coordinator-epoch");
                 }
 
                 // If a transaction was started by a new producerId and became hanging
@@ -579,13 +580,13 @@ public abstract class TransactionsCommand {
             Optional<String> topic = Optional.ofNullable(ns.getString("topic"));
 
             if (topic.isEmpty() && brokerId.isEmpty()) {
-                throw new IllegalArgumentException("The `find-hanging` command requires either --topic " +
+                throw new UsageException("The `find-hanging` command requires either --topic " +
                     "or --broker-id to limit the scope of the search");
             }
 
             Optional<Integer> partition = Optional.ofNullable(ns.getInt("partition"));
             if (partition.isPresent() && topic.isEmpty()) {
-                throw new IllegalArgumentException("The --partition argument requires --topic to be provided");
+                throw new UsageException("The --partition argument requires --topic to be provided");
             }
 
             long maxTransactionTimeoutMs = TimeUnit.MINUTES.toMillis(
@@ -953,7 +954,7 @@ public abstract class TransactionsCommand {
             try {
                 properties = Utils.loadProps(configFile);
             } catch (IOException e) {
-                throw new IllegalArgumentException(logAndFormatError("Failed to load admin client properties", e));
+                throw new UsageException(logAndFormatError("Failed to load admin client properties", e));
             }
         }
 
@@ -1023,7 +1024,7 @@ public abstract class TransactionsCommand {
             .findFirst();
 
         if (commandOpt.isEmpty()) {
-            throw new IllegalArgumentException("Unexpected command " + commandName);
+            throw new UsageException("Unexpected command " + commandName);
         }
 
         TransactionsCommand command = commandOpt.get();
@@ -1050,7 +1051,7 @@ public abstract class TransactionsCommand {
         } catch (ArgumentParserException e) {
             e.getParser().handleError(e);
             return 1;
-        } catch (IllegalArgumentException | TerseException e) {
+        } catch (UsageException | TerseException e) {
             System.err.println(e.getMessage());
             return 1;
         }

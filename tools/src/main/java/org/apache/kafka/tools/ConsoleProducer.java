@@ -79,7 +79,7 @@ public class ConsoleProducer {
                 System.err.println(e.getMessage());
             }
             return 0;
-        } catch (IllegalArgumentException | OptionException e) {
+        } catch (CommandLineUtils.UsageException | OptionException e) {
             System.err.println(e.getMessage());
             return 1;
         } catch (Exception e) {

@@ -54,6 +54,7 @@ import org.apache.kafka.common.test.api.ClusterConfig;
 import org.apache.kafka.common.test.api.ClusterTemplate;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.Type;
+import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.metadata.LeaderAndIsr;
 import org.apache.kafka.storage.internals.log.LogConfig;
 import org.apache.kafka.test.TestUtils;
@@ -306,6 +307,34 @@ public class TopicCommandTest {
         expectedAssignment.put(1, List.of(3, 2));
         expectedAssignment.put(2, List.of(1, 0));
         assertEquals(expectedAssignment, actualAssignment);
+    }
+
+    @Test
+    public void testUsageErrorPrintsOnlyTheMessage() {
+        assertUsageError("--bootstrap-server must be specified", "--list");
+        assertUsageError("Command must include exactly one action",
+            "--bootstrap-server", bootstrapServer, "--list", "--create");
+    }
+
+    private void assertUsageError(String expectedMessage, String... args) {
+        Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(
+            () -> assertEquals(1, TopicCommand.mainNoExit(args)));
+        assertTrue(output.getValue().contains(expectedMessage), output.getValue());
+        assertFalse(output.getKey().contains("Error while executing topic command"), output.getKey());
+    }
+
+    @Test
+    public void testIllegalArgumentDuringExecutionIsNotReportedAsUsageError() {
+        try (LogCaptureAppender appender = LogCaptureAppender.createAndRegister()) {
+            // The broker id is not a number, which is only found out after the arguments have been checked.
+            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(
+                () -> assertEquals(1, TopicCommand.mainNoExit("--bootstrap-server", bootstrapServer,
+                    "--create", "--topic", topicName, "--replica-assignment", "a:b")));
+
+            assertTrue(output.getKey().contains("Error while executing topic command : For input string: \"a\""), output.getKey());
+            assertTrue(appender.getEvents().stream().anyMatch(event ->
+                event.getLevel().equals("ERROR") && event.getMessage().contains(NumberFormatException.class.getName())));
+        }
     }
 
     @Test

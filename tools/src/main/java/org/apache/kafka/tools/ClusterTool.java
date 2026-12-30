@@ -63,7 +63,7 @@ public class ClusterTool {
                 System.err.println(e.getMessage());
             }
             return 0;
-        } catch (IllegalArgumentException | TerseException e) {
+        } catch (TerseException e) {
             System.err.println(e.getMessage());
             return 1;
         } catch (Throwable e) {

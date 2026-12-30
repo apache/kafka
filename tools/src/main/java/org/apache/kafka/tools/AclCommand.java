@@ -94,7 +94,7 @@ public class AclCommand {
                 System.err.println(e.getMessage());
             }
             return 0;
-        } catch (IllegalArgumentException e) {
+        } catch (CommandLineUtils.UsageException e) {
             System.err.println(e.getMessage());
             return 1;
         } catch (Throwable e) {

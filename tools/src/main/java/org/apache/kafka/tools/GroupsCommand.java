@@ -61,7 +61,7 @@ public class GroupsCommand {
                 System.err.println(e.getMessage());
             }
             return 0;
-        } catch (IllegalArgumentException e) {
+        } catch (CommandLineUtils.UsageException e) {
             System.err.println(e.getMessage());
             return 1;
         } catch (ExecutionException e) {
@@ -296,7 +296,7 @@ public class GroupsCommand {
 
             if (has(groupTypeOpt)) {
                 if (groupType().isEmpty()) {
-                    throw new IllegalArgumentException("--group-type must be a valid group type.");
+                    throw new CommandLineUtils.UsageException("--group-type must be a valid group type.");
                 }
             }
 

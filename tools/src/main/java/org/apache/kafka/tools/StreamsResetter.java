@@ -179,7 +179,7 @@ public class StreamsResetter {
                 System.err.println(e.getMessage());
             }
             return EXIT_CODE_SUCCESS;
-        } catch (IllegalArgumentException e) {
+        } catch (CommandLineUtils.UsageException e) {
             System.err.println("ERROR: " + e.getMessage());
             return EXIT_CODE_ERROR;
         } catch (Throwable e) {

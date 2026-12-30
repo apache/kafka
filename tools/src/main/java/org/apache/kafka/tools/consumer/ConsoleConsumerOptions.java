@@ -317,7 +317,7 @@ public final class ConsoleConsumerOptions extends CommandDefaultOptions {
             String autoResetOption = props.getProperty(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG);
             if (fromBeginning() && !earliestConfigValue.equals(autoResetOption)) {
                 // conflicting options - latest und earliest, throw an error
-                throw new IllegalArgumentException("Can't simultaneously specify --from-beginning and 'auto.offset.reset=" + autoResetOption + "', " +
+                throw new CommandLineUtils.UsageException("Can't simultaneously specify --from-beginning and 'auto.offset.reset=" + autoResetOption + "', " +
                         "please remove one option");
             }
             // nothing to do, checking for valid parameter values happens later and the specified

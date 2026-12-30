@@ -155,7 +155,7 @@ public class ReassignPartitionsCommand {
                 System.err.println(e.getMessage());
             }
             exitCode = 0;
-        } catch (IllegalArgumentException e) {
+        } catch (CommandLineUtils.UsageException e) {
             System.err.println(e.getMessage());
         } catch (TerseException e) {
             System.out.println(e.getMessage());
