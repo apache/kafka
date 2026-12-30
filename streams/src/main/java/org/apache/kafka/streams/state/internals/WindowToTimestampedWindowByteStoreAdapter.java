@@ -27,6 +27,9 @@ import org.apache.kafka.streams.query.PositionBound;
 import org.apache.kafka.streams.query.Query;
 import org.apache.kafka.streams.query.QueryConfig;
 import org.apache.kafka.streams.query.QueryResult;
+import org.apache.kafka.streams.query.WindowKeyQuery;
+import org.apache.kafka.streams.query.WindowRangeQuery;
+import org.apache.kafka.streams.query.internals.InternalQueryResultUtil;
 import org.apache.kafka.streams.state.KeyValueIterator;
 import org.apache.kafka.streams.state.ReadOnlyWindowStore;
 import org.apache.kafka.streams.state.WindowStore;
@@ -208,13 +211,48 @@ public class WindowToTimestampedWindowByteStoreAdapter implements WindowStore<By
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public <R> QueryResult<R> query(
         final Query<R> query,
         final PositionBound positionBound,
         final QueryConfig config) {
 
         final long start = config.isCollectExecutionInfo() ? System.nanoTime() : -1L;
-        final QueryResult<R> result = store.query(query, positionBound, config);
+        QueryResult<R> result = store.query(query, positionBound, config);
+
+        // This adapter always needs to return timestamped values,
+        // even when the underlying store contains plain values.
+        // we'll add dummy timestamps
+        if (result.isSuccess()) {
+            if (query instanceof WindowKeyQuery) {
+                final WindowStoreIterator<byte[]> wrappedIterator =
+                        new WindowToTimestampedWindowIteratorAdapter(
+                                (WindowStoreIterator<byte[]>) result.getResult()
+                        );
+
+                result = (QueryResult<R>)
+                        InternalQueryResultUtil.copyAndSubstituteDeserializedResult(
+                                result,
+                                wrappedIterator
+                        );
+            } else if (query instanceof WindowRangeQuery) {
+                final KeyValueIterator<Windowed<Bytes>, byte[]> wrappedIterator =
+                        new KeyValueToTimestampedKeyValueIteratorAdapter<>(
+                                (KeyValueIterator<Windowed<Bytes>, byte[]>) result.getResult()
+                        );
+
+                result = (QueryResult<R>)
+                        InternalQueryResultUtil.copyAndSubstituteDeserializedResult(
+                                result,
+                                wrappedIterator
+                        );
+            } else {
+                throw new IllegalArgumentException(
+                        "Unsupported query type: " + query.getClass()
+                );
+            }
+        }
+
         if (config.isCollectExecutionInfo()) {
             final long end = System.nanoTime();
             result.addExecutionInfo(
