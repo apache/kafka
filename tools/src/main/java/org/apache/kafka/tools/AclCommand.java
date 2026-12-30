@@ -130,7 +130,7 @@ public class AclCommand {
             for (AccessControlEntry acl : acls) {
                 AclBinding binding = new AclBinding(resource, acl);
                 if (existingBindingsSet.contains(binding)) {
-                    System.out.println("Acl " + binding + " already exists.");
+                    System.out.println("ACL " + binding + " already exists.");
                 } else {
                     aclBindings.add(binding);
                 }
@@ -228,14 +228,14 @@ public class AclCommand {
     private static Map<ResourcePattern, Set<AccessControlEntry>> getResourceToAcls(AclCommandOptions opts) {
         PatternType patternType = opts.options.valueOf(opts.resourcePatternType);
         if (!patternType.isSpecific()) {
-            CommandLineUtils.printUsageAndThrow(opts.parser, "A '--resource-pattern-type' value of '" + patternType + "' is not valid when adding acls.");
+            CommandLineUtils.printUsageAndThrow(opts.parser, "A '--resource-pattern-type' value of '" + patternType + "' is not valid when adding ACLs.");
         }
         Map<ResourcePattern, Set<AccessControlEntry>> resourceToAcl = getResourceFilterToAcls(opts).entrySet().stream()
                 .collect(Collectors.toMap(entry -> new ResourcePattern(entry.getKey().resourceType(), entry.getKey().name(), entry.getKey().patternType()),
                                           Map.Entry::getValue));
 
         if (resourceToAcl.values().stream().anyMatch(Set::isEmpty)) {
-            CommandLineUtils.printUsageAndThrow(opts.parser, "You must specify one of: --allow-principal, --deny-principal when trying to add ACLs.");
+            CommandLineUtils.printUsageAndThrow(opts.parser, "You must specify one of --allow-principal or --deny-principal when adding ACLs.");
         }
         return resourceToAcl;
     }
@@ -417,7 +417,7 @@ public class AclCommand {
                 }
             }
             if (!unsupportedOps.isEmpty()) {
-                String msg = String.format("ResourceType %s only supports operations %s", resource.resourceType(), validOps);
+                String msg = String.format("Resource type %s only supports operations %s", resource.resourceType(), validOps);
                 CommandLineUtils.printUsageAndThrow(opts.parser, msg);
             }
         }
@@ -451,100 +451,102 @@ public class AclCommand {
 
         public AclCommandOptions(String[] args) {
             super(args);
-            bootstrapServerOpt = parser.accepts("bootstrap-server", "A list of host/port pairs to use for establishing the connection to the Kafka cluster." +
-                            " This list should be in the form host1:port1,host2:port2,... This config is required for acl management using admin client API.")
+            bootstrapServerOpt = parser.accepts("bootstrap-server", "A list of host/port pairs to connect to the Kafka cluster. " +
+                            "This list should be in the form host1:port1,host2:port2,...")
                     .withRequiredArg()
                     .describedAs("server to connect to")
                     .ofType(String.class);
-            bootstrapControllerOpt = parser.accepts("bootstrap-controller", "A list of host/port pairs to use for establishing the connection to the Kafka cluster." +
-                            " This list should be in the form host1:port1,host2:port2,... This config is required for acl management using admin client API.")
+            bootstrapControllerOpt = parser.accepts("bootstrap-controller", "A list of host/port pairs to connect to the KRaft quorum. " +
+                            "This list should be in the form host1:port1,host2:port2,...")
                     .withRequiredArg()
                     .describedAs("controller to connect to")
                     .ofType(String.class);
-            commandConfigOpt = parser.accepts("command-config", "A property file containing configs to be passed to Admin Client.")
+            commandConfigOpt = parser.accepts("command-config", "A property file containing configs to be passed to the admin client.")
                     .withOptionalArg()
                     .describedAs("command-config")
                     .ofType(String.class);
-            topicOpt = parser.accepts("topic", "topic to which ACLs should be added or removed. " +
-                            "A value of '*' indicates ACL should apply to all topics.")
+            topicOpt = parser.accepts("topic", "The topic to which ACLs should be added or removed. " +
+                            "A value of '*' indicates the ACLs should apply to all topics.")
                     .withRequiredArg()
                     .describedAs("topic")
                     .ofType(String.class);
-            clusterOpt = parser.accepts("cluster", "Add/Remove cluster ACLs.");
-            groupOpt = parser.accepts("group", "Consumer Group to which the ACLs should be added or removed. " +
+            clusterOpt = parser.accepts("cluster", "The ACLs should be added or removed for the cluster resource.");
+            groupOpt = parser.accepts("group", "The group to which the ACLs should be added or removed. " +
                             "A value of '*' indicates the ACLs should apply to all groups.")
                     .withRequiredArg()
                     .describedAs("group")
                     .ofType(String.class);
-            transactionalIdOpt = parser.accepts("transactional-id", "The transactionalId to which ACLs should " +
-                            "be added or removed. A value of '*' indicates the ACLs should apply to all transactionalIds.")
+            transactionalIdOpt = parser.accepts("transactional-id", "The transactional id to which ACLs should " +
+                            "be added or removed. A value of '*' indicates the ACLs should apply to all transactional ids.")
                     .withRequiredArg()
                     .describedAs("transactional-id")
                     .ofType(String.class);
             idempotentOpt = parser.accepts("idempotent", "Enable idempotence for the producer. This should be " +
-                    "used in combination with the --producer option. Note that idempotence is enabled automatically if " +
-                    "the producer is authorized to a particular transactional-id.");
-            delegationTokenOpt = parser.accepts("delegation-token", "Delegation token to which ACLs should be added or removed. " +
-                            "A value of '*' indicates ACL should apply to all tokens.")
+                            "used in combination with the --producer option. Note that idempotence is enabled automatically if " +
+                            "the producer is authorized to a particular transactional id.");
+            delegationTokenOpt = parser.accepts("delegation-token", "The delegation token to which ACLs should be added or removed. " +
+                            "A value of '*' indicates the ACL should apply to all tokens.")
                     .withRequiredArg()
                     .describedAs("delegation-token")
                     .ofType(String.class);
-            resourcePatternType = parser.accepts("resource-pattern-type", "The type of the resource pattern or pattern filter. " +
-                            "When adding acls, this should be a specific pattern type, e.g. 'literal' or 'prefixed'. " +
-                            "When listing or removing acls, a specific pattern type can be used to list or remove acls from specific resource patterns, " +
-                            "or use the filter values of 'any' or 'match', where 'any' will match any pattern type, but will match the resource name exactly, " +
-                            "where as 'match' will perform pattern matching to list or remove all acls that affect the supplied resource(s). " +
-                            "WARNING: 'match', when used in combination with the '--remove' switch, should be used with care.")
+            resourcePatternType = parser.accepts("resource-pattern-type", "The resource pattern or pattern filter. " +
+                            "When adding ACLs, a pattern type of 'literal' or 'prefixed' can be used. " +
+                            "When listing or removing ACLs, a pattern type can be used to list or remove ACLs from specific resource patterns, " +
+                            "or a pattern filter of 'any' or 'match' can be used, where 'any' matches any pattern type and matches the resource name exactly, " +
+                            "while 'match' will perform pattern matching to list or remove all ACLs that affect the supplied resources. " +
+                            "WARNING: 'match' when used in combination with the '--remove' switch should be used with care.")
                     .withRequiredArg()
                     .ofType(String.class)
                     .withValuesConvertedBy(new PatternTypeConverter())
                     .defaultsTo(PatternType.LITERAL);
-            addOpt = parser.accepts("add", "Indicates you are trying to add ACLs.");
-            removeOpt = parser.accepts("remove", "Indicates you are trying to remove ACLs.");
-            listOpt = parser.accepts("list", "List ACLs for the specified resource, use --topic <topic> or --group <group> or --cluster to specify a resource.");
+            addOpt = parser.accepts("add", "Add ACLs.");
+            removeOpt = parser.accepts("remove", "Remove ACLs.");
+            listOpt = parser.accepts("list", "List ACLs.");
             operationsOpt = parser.accepts("operation", "Operation that is being allowed or denied. Valid operation names are: " + NL +
                             AclEntry.ACL_OPERATIONS.stream().map(o -> "\t" + SecurityUtils.operationName(o)).collect(Collectors.joining(NL)) + NL)
                     .withRequiredArg()
                     .ofType(String.class)
                     .defaultsTo(SecurityUtils.operationName(AclOperation.ALL));
-            allowPrincipalsOpt = parser.accepts("allow-principal", "principal is in principalType:name format." +
-                            " Note that principalType must be supported by the Authorizer being used." +
-                            " For example, User:'*' is the wild card indicating all users.")
+            allowPrincipalsOpt = parser.accepts("allow-principal", "The principal to be allowed access. " +
+                            "The principal is in principalType:name format. " +
+                            "Note that principalType must be supported by the Authorizer being used. " +
+                            "For example, User:'*' is the wild card indicating all users.")
                     .withRequiredArg()
                     .describedAs("allow-principal")
                     .ofType(String.class);
-            denyPrincipalsOpt = parser.accepts("deny-principal", "principal is in principalType:name format. " +
-                            "By default anyone not added through --allow-principal is denied access. " +
-                            "You only need to use this option as negation to already allowed set. " +
+            denyPrincipalsOpt = parser.accepts("deny-principal", "The principal to be denied access. " +
+                            "The principal is in principalType:name format. " +
+                            "By default, any principal not added through --allow-principal is denied access. " +
+                            "You only need to use this option as negation to the already allowed set. " +
                             "Note that principalType must be supported by the Authorizer being used. " +
-                            "For example if you wanted to allow access to all users in the system but not test-user you can define an ACL that " +
-                            "allows access to User:'*' and specify --deny-principal=User:test@EXAMPLE.COM. " +
-                            "AND PLEASE REMEMBER DENY RULES TAKES PRECEDENCE OVER ALLOW RULES.")
+                            "For example, if you wanted to allow access to all users in the system but not test-user you can define an ACL that " +
+                            "allows access to User:'*' and specify --deny-principal=User:test-user. " +
+                            "PLEASE REMEMBER DENY RULES TAKE PRECEDENCE OVER ALLOW RULES.")
                     .withRequiredArg()
                     .describedAs("deny-principal")
                     .ofType(String.class);
-            listPrincipalsOpt = parser.accepts("principal", "List ACLs for the specified principal. principal is in principalType:name format." +
-                            " Note that principalType must be supported by the Authorizer being used. Multiple --principal option can be passed.")
+            listPrincipalsOpt = parser.accepts("principal", "List ACLs for the specified principal. principal is in principalType:name format. " +
+                            "Note that principalType must be supported by the Authorizer being used. Multiple --principal options can be passed.")
                     .withOptionalArg()
                     .describedAs("principal")
                     .ofType(String.class);
-            allowHostsOpt = parser.accepts("allow-host", "Host from which principals listed in --allow-principal will have access. " +
-                            "If you have specified --allow-principal then the default for this option will be set to '*' which allows access from all hosts.")
+            allowHostsOpt = parser.accepts("allow-host", "The host from which principals listed in --allow-principal will be allowed access. " +
+                            "If you have specified --allow-principal, then the default for this option will be set to '*' which allows access from all hosts.")
                     .withRequiredArg()
                     .describedAs("allow-host")
                     .ofType(String.class);
-            denyHostsOpt = parser.accepts("deny-host", "Host from which principals listed in --deny-principal will be denied access. " +
-                            "If you have specified --deny-principal then the default for this option will be set to '*' which denies access from all hosts.")
+            denyHostsOpt = parser.accepts("deny-host", "The host from which principals listed in --deny-principal will be denied access. " +
+                            "If you have specified --deny-principal, then the default for this option will be set to '*' which denies access from all hosts.")
                     .withRequiredArg()
                     .describedAs("deny-host")
                     .ofType(String.class);
-            producerOpt = parser.accepts("producer", "Convenience option to add/remove ACLs for producer role. " +
-                    "This will generate ACLs that allows WRITE,DESCRIBE and CREATE on topic.");
-            consumerOpt = parser.accepts("consumer", "Convenience option to add/remove ACLs for consumer role. " +
-                    "This will generate ACLs that allows READ,DESCRIBE on topic and READ on group.");
-            forceOpt = parser.accepts("force", "Assume Yes to all queries and do not prompt.");
-            userPrincipalOpt = parser.accepts("user-principal", "Specifies a user principal as a resource in relation with the operation. For instance " +
-                            "one could grant CreateTokens or DescribeTokens permission on a given user principal.")
+            producerOpt = parser.accepts("producer", "A convenience option to add/remove ACLs for the producer role. " +
+                            "This will generate ACLs that allow WRITE,DESCRIBE and CREATE on topic.");
+            consumerOpt = parser.accepts("consumer", "A convenience option to add/remove ACLs for the consumer role. " +
+                            "This will generate ACLs that allow READ,DESCRIBE on topic and READ on group.");
+            forceOpt = parser.accepts("force", "Force removal of ACLs without confirmation.");
+            userPrincipalOpt = parser.accepts("user-principal", "Specifies a user principal as a resource in relation with the operation. For instance, " +
+                            "you can allow CreateTokens or DescribeTokens permission for a user principal.")
                     .withRequiredArg()
                     .describedAs("user-principal")
                     .ofType(String.class);
@@ -558,13 +560,13 @@ public class AclCommand {
         }
 
         void checkArgs() {
-            CommandLineUtils.maybePrintHelpOrVersion(this, "This tool helps to manage acls on kafka.");
+            CommandLineUtils.maybePrintHelpOrVersion(this, "This tool helps to manage access control lists (ACLs).");
 
             if (options.has(bootstrapServerOpt) && options.has(bootstrapControllerOpt)) {
-                CommandLineUtils.printUsageAndThrow(parser, "Only one of --bootstrap-server or --bootstrap-controller must be specified");
+                CommandLineUtils.printUsageAndThrow(parser, "Only one of --bootstrap-server or --bootstrap-controller must be specified.");
             }
             if (!options.has(bootstrapServerOpt) && !options.has(bootstrapControllerOpt)) {
-                CommandLineUtils.printUsageAndThrow(parser, "One of --bootstrap-server or --bootstrap-controller must be specified");
+                CommandLineUtils.printUsageAndThrow(parser, "One of --bootstrap-server or --bootstrap-controller must be specified.");
             }
             List<AbstractOptionSpec<?>> mutuallyExclusiveOptions = List.of(addOpt, removeOpt, listOpt);
             long mutuallyExclusiveOptionsCount = mutuallyExclusiveOptions.stream()
@@ -575,21 +577,21 @@ public class AclCommand {
             }
             CommandLineUtils.checkInvalidArgs(parser, options, listOpt, producerOpt, consumerOpt, allowHostsOpt, allowPrincipalsOpt, denyHostsOpt, denyPrincipalsOpt);
 
-            //when --producer or --consumer is specified , user should not specify operations as they are inferred and we also disallow --deny-principals and --deny-hosts.
+            //when --producer or --consumer is specified, user should not specify operations as they are inferred, and we also disallow --deny-principals and --deny-hosts.
             CommandLineUtils.checkInvalidArgs(parser, options, producerOpt, operationsOpt, denyPrincipalsOpt, denyHostsOpt);
             CommandLineUtils.checkInvalidArgs(parser, options, consumerOpt, operationsOpt, denyPrincipalsOpt, denyHostsOpt);
 
             if (options.has(listPrincipalsOpt) && !options.has(listOpt)) {
-                CommandLineUtils.printUsageAndThrow(parser, "The --principal option is only available if --list is set");
+                CommandLineUtils.printUsageAndThrow(parser, "The --principal option is only available if --list is set.");
             }
             if (options.has(producerOpt) && !options.has(topicOpt)) {
-                CommandLineUtils.printUsageAndThrow(parser, "With --producer you must specify a --topic");
+                CommandLineUtils.printUsageAndThrow(parser, "With --producer, you must specify a --topic.");
             }
             if (options.has(idempotentOpt) && !options.has(producerOpt)) {
-                CommandLineUtils.printUsageAndThrow(parser, "The --idempotent option is only available if --producer is set");
+                CommandLineUtils.printUsageAndThrow(parser, "The --idempotent option is only available if --producer is set.");
             }
             if (options.has(consumerOpt) && (!options.has(topicOpt) || !options.has(groupOpt) || (!options.has(producerOpt) && (options.has(clusterOpt) || options.has(transactionalIdOpt))))) {
-                CommandLineUtils.printUsageAndThrow(parser, "With --consumer you must specify a --topic and a --group and no --cluster or --transactional-id option should be specified.");
+                CommandLineUtils.printUsageAndThrow(parser, "With --consumer, you must specify --topic and --group and not --cluster or --transactional-id.");
             }
         }
     }
@@ -604,7 +606,7 @@ public class AclCommand {
         public PatternType convert(String value) {
             PatternType patternType = super.convert(value);
             if (patternType.isUnknown())
-                throw new ValueConversionException("Unknown resource-pattern-type: " + value);
+                throw new ValueConversionException("Unknown resource pattern type: " + value);
 
             return patternType;
         }

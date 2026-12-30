@@ -288,7 +288,7 @@ public class AclCommandTest {
         callMain(initialAddArgs);
         String out = callMain(initialAddArgs).getKey();
 
-        assertTrue(out.contains("Acl " + binding + " already exists."));
+        assertTrue(out.contains("ACL " + binding + " already exists."));
         assertFalse(out.contains("Adding ACLs for resource"));
     }
 
@@ -319,7 +319,7 @@ public class AclCommandTest {
     public void testUseListPrincipalsOptWithoutListOpt() {
         assertInitializeInvalidOptionsExitCodeAndMsg(
                 List.of(BOOTSTRAP_SERVER, LOCALHOST, ADD, "--principal", "User:CN=client"),
-                "The --principal option is only available if --list is set"
+                "The --principal option is only available if --list is set."
         );
     }
 
@@ -327,7 +327,7 @@ public class AclCommandTest {
     public void testUseProducerOptWithoutTopicOpt() {
         assertInitializeInvalidOptionsExitCodeAndMsg(
                 List.of(BOOTSTRAP_SERVER, LOCALHOST, ADD, PRODUCER),
-                "With --producer you must specify a --topic"
+                "With --producer, you must specify a --topic."
         );
     }
 
@@ -335,7 +335,7 @@ public class AclCommandTest {
     public void testUseIdempotentOptWithoutProducerOpt() {
         assertInitializeInvalidOptionsExitCodeAndMsg(
                 List.of(BOOTSTRAP_SERVER, LOCALHOST, ADD, IDEMPOTENT),
-                "The --idempotent option is only available if --producer is set"
+                "The --idempotent option is only available if --producer is set."
         );
     }
 
@@ -343,7 +343,7 @@ public class AclCommandTest {
     public void testUseConsumerOptWithoutRequiredOpt() {
         assertInitializeInvalidOptionsExitCodeAndMsg(
                 List.of(BOOTSTRAP_SERVER, LOCALHOST, ADD, CONSUMER),
-                "With --consumer you must specify a --topic and a --group and no --cluster or --transactional-id option should be specified."
+                "With --consumer, you must specify --topic and --group and not --cluster or --transactional-id."
         );
         checkNotThrow(List.of(BOOTSTRAP_SERVER, LOCALHOST, ADD, CONSUMER, TOPIC, "test-topic", GROUP, "test-group"));
     }

@@ -29,6 +29,9 @@ jobs:
       github.event.action == 'labeled' &&
       github.event.label.name == 'ci-approved'
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
     steps:
       - name: Env
         run: printenv
