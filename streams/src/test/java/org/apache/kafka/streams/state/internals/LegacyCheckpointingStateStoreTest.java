@@ -30,10 +30,13 @@ import org.apache.kafka.streams.processor.internals.StateDirectory;
 import org.apache.kafka.test.MockKeyValueStore;
 import org.apache.kafka.test.TestUtils;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -44,6 +47,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
@@ -265,6 +269,47 @@ public class LegacyCheckpointingStateStoreTest {
     // =====================================================================
     // init()
     // =====================================================================
+
+    @ParameterizedTest
+    @CsvSource({"true, false, 1", "true, true, 0", "false, false, 0", "false, true, 0"})
+    @SuppressWarnings("deprecation")
+    public void shouldWarnOnlyForPersistentStoresWithoutOffsetManagement(final boolean persistent,
+                                                                         final boolean managesOffsets,
+                                                                         final int expectedWarnings) {
+        final StateStore store = new MockKeyValueStore(STORE_NAME, persistent) {
+            @Override
+            public boolean managesOffsets() {
+                return managesOffsets;
+            }
+        };
+
+        try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(LegacyCheckpointingStateStore.class)) {
+            final StateStore root = LegacyCheckpointingStateStore.maybeWrapStore(
+                store, false, Set.of(partition), stateDirectory, taskId, LOG_PREFIX);
+            assertTrue(appender.getMessages(Level.WARN).isEmpty());
+            root.init(context, root);
+            assertEquals(expectedWarnings, appender.getMessages(Level.WARN).size());
+        }
+    }
+
+    @Test
+    public void shouldWarnOncePerStoreNameAcrossTasks() {
+        try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(LegacyCheckpointingStateStore.class)) {
+            for (final String name : List.of(STORE_NAME, "other-store")) {
+                for (int i = 0; i < 2; i++) {
+                    final StateStore root = LegacyCheckpointingStateStore.maybeWrapStore(
+                        new MockKeyValueStore(name, true), false, Set.of(), stateDirectory, new TaskId(0, i), LOG_PREFIX);
+                    root.init(context, root);
+                    root.close();
+                }
+            }
+
+            final List<String> warnings = appender.getMessages(Level.WARN);
+            assertEquals(2, warnings.size());
+            assertTrue(warnings.get(0).contains("'" + STORE_NAME + "' does not manage its own offsets"));
+            assertTrue(warnings.get(1).contains("'other-store' does not manage its own offsets"));
+        }
+    }
 
     @Test
     public void shouldSucceedOnInitWhenNoCheckpointFileExists() {
