@@ -120,7 +120,7 @@ class PartitionGroup extends AbstractPartitionGroup {
             return new ReadyToProcessResult(true, Optional.empty());
         }
 
-        final Set<TopicPartition> queued = new HashSet<>();
+        boolean hasQueued = false;
         Map<TopicPartition, Long> enforced = null;
 
         for (final Map.Entry<TopicPartition, RecordQueue> entry : partitionQueues.entrySet()) {
@@ -131,7 +131,7 @@ class PartitionGroup extends AbstractPartitionGroup {
                 // this partition is ready for processing
                 logger.trace("Partition {} has buffered data, ready for processing", partition);
                 idlePartitionDeadlines.remove(partition);
-                queued.add(partition);
+                hasQueued = true;
             } else {
                 final Long fetchedLag = fetchedLags.getOrDefault(partition, -1L);
 
@@ -177,23 +177,31 @@ class PartitionGroup extends AbstractPartitionGroup {
         if (enforced == null) {
             logger.trace("All partitions were buffered locally, so this task is ready for processing.");
             return new ReadyToProcessResult(true, Optional.empty());
-        } else if (queued.isEmpty()) {
+        } else if (!hasQueued) {
             final Map<TopicPartition, Long> gaveUpWaiting = enforced;
             return new ReadyToProcessResult(false, Optional.of(() ->
                 "Partitions we gave up waiting for, with their corresponding deadlines: " + gaveUpWaiting +
                     "\nNo partitions were buffered locally, so this task is not ready for processing."), true);
         } else {
             enforcedProcessingSensor.record(1.0d, wallClockTime);
-            logger.trace("Continuing to process although some partitions are empty on the broker." +
-                            "\n\tThere may be out-of-order processing for this task as a result." +
-                            "\n\tPartitions with local data: {}." +
-                            "\n\tPartitions we gave up waiting for, with their corresponding deadlines: {}." +
-                            "\n\tConfigured max.task.idle.ms: {}." +
-                            "\n\tCurrent wall-clock time: {}.",
-                    queued,
-                    enforced,
-                    maxTaskIdleMs,
-                    wallClockTime);
+            if (logger.isTraceEnabled()) {
+                final Set<TopicPartition> queued = new HashSet<>();
+                for (final Map.Entry<TopicPartition, RecordQueue> entry : partitionQueues.entrySet()) {
+                    if (!entry.getValue().isEmpty()) {
+                        queued.add(entry.getKey());
+                    }
+                }
+                logger.trace("Continuing to process although some partitions are empty on the broker." +
+                                "\n\tThere may be out-of-order processing for this task as a result." +
+                                "\n\tPartitions with local data: {}." +
+                                "\n\tPartitions we gave up waiting for, with their corresponding deadlines: {}." +
+                                "\n\tConfigured max.task.idle.ms: {}." +
+                                "\n\tCurrent wall-clock time: {}.",
+                        queued,
+                        enforced,
+                        maxTaskIdleMs,
+                        wallClockTime);
+            }
             return new ReadyToProcessResult(true, Optional.empty());
         }
     }
