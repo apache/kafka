@@ -54,6 +54,7 @@ import org.apache.kafka.common.protocol.Message;
 import org.apache.kafka.common.protocol.MessageUtil;
 import org.apache.kafka.common.protocol.ObjectSerializationCache;
 import org.apache.kafka.common.protocol.types.RawTaggedField;
+import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.utils.annotation.ApiKeyVersionsSource;
 import org.apache.kafka.common.utils.internals.ByteUtils;
 
@@ -62,6 +63,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Method;
@@ -75,6 +77,7 @@ import java.util.function.Supplier;
 import static java.util.Collections.singletonList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -734,7 +737,7 @@ public final class MessageTest {
         testJsonRoundTrip(version, message, message);
     }
 
-    private void testByteBufferRoundTrip(short version, Message message, Message expected) throws Exception {
+    private Message roundTripThroughByteBuffer(short version, Message message) throws Exception {
         ObjectSerializationCache cache = new ObjectSerializationCache();
         int size = message.size(cache, version);
         ByteBuffer buf = ByteBuffer.allocate(size);
@@ -747,6 +750,11 @@ public final class MessageTest {
         message2.read(byteBufferAccessor, version);
         assertEquals(size, buf.position(), "The result of the size function does not match the number of bytes " +
             "read back in for version " + version);
+        return message2;
+    }
+
+    private void testByteBufferRoundTrip(short version, Message message, Message expected) throws Exception {
+        Message message2 = roundTripThroughByteBuffer(version, message);
         assertEquals(expected, message2, "The message object created after a round trip did not match for " +
             "version " + version);
         assertEquals(expected.hashCode(), message2.hashCode());
@@ -819,12 +827,33 @@ public final class MessageTest {
     }
 
     @Test
-    public void testWriteWithDefaultRecords() {
-        for (short version : ApiKeys.FETCH_SNAPSHOT.allVersions()) {
-            verifyWriteSucceeds(version, new FetchSnapshotResponseData.PartitionSnapshot());
-        }
-        for (short version : ApiKeys.SHARE_FETCH.allVersions()) {
-            verifyWriteSucceeds(version, new ShareFetchResponseData.PartitionData());
+    public void testDefaultRecordValues() {
+        assertEquals(MemoryRecords.EMPTY, new FetchSnapshotResponseData.PartitionSnapshot().unalignedRecords());
+        assertEquals(MemoryRecords.EMPTY, new ShareFetchResponseData.PartitionData().records());
+        assertNull(new ProduceRequestData.PartitionProduceData().records());
+        assertNull(new FetchResponseData.PartitionData().records());
+        assertEquals(MemoryRecords.EMPTY, new AllTypeMessageData().myRecords());
+        assertNull(new AllTypeMessageData().myNullableRecords());
+    }
+
+    private static List<Message> messagesWithRecords() {
+        return List.of(
+            new FetchSnapshotResponseData.PartitionSnapshot(),
+            new ShareFetchResponseData.PartitionData(),
+            new ProduceRequestData.PartitionProduceData(),
+            new ProduceRequestData.PartitionProduceData().setRecords(MemoryRecords.EMPTY),
+            new FetchResponseData.PartitionData(),
+            new FetchResponseData.PartitionData().setRecords(MemoryRecords.EMPTY),
+            new AllTypeMessageData()
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("messagesWithRecords")
+    public void testRecordsRoundTrip(Message message) throws Exception {
+        for (short version = message.lowestSupportedVersion(); version <= message.highestSupportedVersion(); version++) {
+            // MemoryRecords.toString() includes the buffer capacity, which can change after deserialization.
+            assertEquals(message, roundTripThroughByteBuffer(version, message), "Failed to round-trip version " + version);
         }
     }
 
