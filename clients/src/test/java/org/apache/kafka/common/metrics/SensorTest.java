@@ -39,6 +39,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -358,5 +360,84 @@ public class SensorTest {
         Mockito.verify(stat).measure(newConfig, 4);
 
         metrics.close();
+    }
+
+    @Test
+    public void testRecordReadsTimestampUnderSensorLock() throws InterruptedException {
+        assertRecordReadsTimestampUnderSensorLock(false);
+        assertRecordReadsTimestampUnderSensorLock(true);
+    }
+
+    private void assertRecordReadsTimestampUnderSensorLock(boolean noArgRecord) throws InterruptedException {
+        final AtomicLong nowMs = new AtomicLong(100L);
+        final Time time = new MockTime() {
+            @Override
+            public long milliseconds() {
+                return nowMs.get();
+            }
+        };
+        try (Metrics metrics = new Metrics(time)) {
+            final Sensor parent = metrics.sensor("parent");
+            final Sensor child = metrics.sensor("child", parent);
+            final List<Long> childTimestamps = Collections.synchronizedList(new ArrayList<>());
+            final List<Long> parentTimestamps = Collections.synchronizedList(new ArrayList<>());
+            final MetricConfig config = new MetricConfig();
+
+            child.add(metrics.metricName("child-stat", "test-group"), new RecordingTimestampStat(childTimestamps), config);
+            parent.add(metrics.metricName("parent-stat", "test-group"), new RecordingTimestampStat(parentTimestamps), config);
+
+            final AtomicReference<Throwable> failure = new AtomicReference<>();
+            final Thread worker = new Thread(() -> {
+                try {
+                    if (noArgRecord) {
+                        child.record();
+                    } else {
+                        child.record(1.0);
+                    }
+                } catch (Throwable t) {
+                    failure.set(t);
+                }
+            }, "sensor-record-waiter");
+
+            synchronized (child) {
+                worker.start();
+                final long deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (worker.getState() != Thread.State.BLOCKED) {
+                    if (!worker.isAlive()) {
+                        throw new AssertionError("Worker thread finished while sensor monitor was held");
+                    }
+                    if (System.nanoTime() >= deadlineNs) {
+                        throw new AssertionError("Timed out waiting for worker thread to block on sensor monitor");
+                    }
+                    Thread.onSpinWait();
+                }
+                nowMs.set(200L);
+                child.record(2.0);
+            }
+            worker.join(TimeUnit.SECONDS.toMillis(5));
+            assertFalse(worker.isAlive(), "Worker thread did not finish after releasing sensor monitor");
+            assertNull(failure.get(), "Unexpected failure in worker thread");
+
+            assertEquals(List.of(200L, 200L), childTimestamps);
+            assertEquals(List.of(200L, 200L), parentTimestamps);
+        }
+    }
+
+    private static final class RecordingTimestampStat implements MeasurableStat {
+        private final List<Long> timestamps;
+
+        private RecordingTimestampStat(List<Long> timestamps) {
+            this.timestamps = timestamps;
+        }
+
+        @Override
+        public void record(MetricConfig config, double value, long timeMs) {
+            timestamps.add(timeMs);
+        }
+
+        @Override
+        public double measure(MetricConfig config, long now) {
+            return timestamps.size();
+        }
     }
 }
