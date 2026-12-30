@@ -117,7 +117,7 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  * {@code group.share.record.lock.partition.limit}. By limiting the duration of the acquisition lock and automatically
  * releasing the locks, the broker ensures delivery progresses even in the presence of consumer failures.
  * <p>
- * The consumer can choose to use implicit or explicit acknowledgement of the records it processes by using the
+ * The consumer can choose to use implicit, explicit or transactional acknowledgement of the records it processes by using the
  * consumer {@code share.acknowledgement.mode} configuration property.
  * <p>
  * If the application sets the property to "implicit" or does not set it at all, then the consumer is using
@@ -143,6 +143,18 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  *     acknowledgements to Kafka.</li>
  *     <li>Calling {@link #close()} which attempts to commit any pending acknowledgements and releases
  *     any remaining acquired records.</li>
+ * </ul>
+ * If the application sets the property to "transactional", then the consumer is using <em>transactional acknowledgement</em>.
+ * The acknowledgements are part of a transaction of the producer given to {@link #setTransactionContextProvider(KafkaProducer)},
+ * so they take effect together with the records which the application sends in the transaction.
+ * The application must acknowledge all records returned from {@link #poll(Duration)} using
+ * {@link #acknowledge(ConsumerRecord, AcknowledgeType)} with {@link AcknowledgeType#ACCEPT} or {@link AcknowledgeType#REJECT}
+ * after it has called {@link KafkaProducer#beginTransaction()}. In this mode, the application completes delivery by:
+ * <ul>
+ *     <li>Calling {@link KafkaProducer#commitTransaction()} which commits the acknowledgements.</li>
+ *     <li>Calling {@link KafkaProducer#abortTransaction()} which makes the acknowledged records available for another
+ *     delivery attempt.</li>
+ *     <li>Calling {@link #close()} which releases any remaining acquired records.</li>
  * </ul>
  * The consumer guarantees that the records returned in the {@code ConsumerRecords} object for a specific topic-partition
  * are in order of increasing offset. For each topic-partition, Kafka guarantees that acknowledgements for the records
