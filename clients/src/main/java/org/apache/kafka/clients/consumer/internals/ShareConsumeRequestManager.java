@@ -95,6 +95,7 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
     private final ShareFetchConfig shareFetchConfig;
     protected final ShareFetchBuffer shareFetchBuffer;
     private final ShareAcknowledgementEventHandler acknowledgeEventHandler;
+    private final TransactionalShareFeature transactionalFeature;
     private final Map<Integer, ShareSessionHandler> sessionHandlers;
     private final Set<Integer> nodesWithPendingRequests;
     private final ShareFetchMetricsManager metricsManager;
@@ -125,6 +126,7 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
                                final ShareFetchBuffer shareFetchBuffer,
                                final ShareAcknowledgementEventHandler acknowledgeEventHandler,
                                final ShareFetchMetricsManager metricsManager,
+                               final TransactionalShareFeature transactionalFeature,
                                final long retryBackoffMs,
                                final long retryBackoffMaxMs) {
         this.time = time;
@@ -137,6 +139,7 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
         this.shareFetchBuffer = shareFetchBuffer;
         this.acknowledgeEventHandler = acknowledgeEventHandler;
         this.metricsManager = metricsManager;
+        this.transactionalFeature = transactionalFeature;
         this.retryBackoffMs = retryBackoffMs;
         this.retryBackoffMaxMs = retryBackoffMaxMs;
         this.sessionHandlers = new HashMap<>();
@@ -169,6 +172,11 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
         }
 
         if (!fetchMoreRecords) {
+            return PollResult.EMPTY;
+        }
+
+        if (shareFetchConfig.transactionalAcknowledgements && transactionalFeature.isMissing()) {
+            stopUnsupportedTransactionalFetch();
             return PollResult.EMPTY;
         }
 
@@ -294,6 +302,16 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
         failAcknowledgementsForNodesWithoutSession();
 
         return new PollResult(requests);
+    }
+
+    /**
+     * Report the problem from the application's poll and do not fetch again until its next poll.
+     */
+    private void stopUnsupportedTransactionalFetch() {
+        if (fetchMoreRecords) {
+            fetchMoreRecords = false;
+            transactionalFeature.reportMissing();
+        }
     }
 
     private boolean isShareAcquireModeRecordLimit() {
@@ -1108,6 +1126,9 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
                 handler.handleError(error);
             }
             forgetLeadersOnNode(fetchTarget.id());
+            if (shareFetchConfig.transactionalAcknowledgements && TransactionalShareFeature.isMissing(error)) {
+                stopUnsupportedTransactionalFetch();
+            }
 
             requestData.topics().forEach(topic -> topic.partitions().forEach(partition -> {
                 TopicIdPartition tip = lookupTopicId(topic.topicId(), partition.partitionIndex());
@@ -1464,7 +1485,7 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
         while (iterator.hasNext()) {
             TransactionalAcknowledgeRequest request = iterator.next();
             if (currentTimeMs >= request.deadlineMs) {
-                request.future.completeExceptionally(new TimeoutException("Timed out staging transactional share acknowledgements"));
+                failTransactionalAcknowledgement(request, new TimeoutException("Timed out staging transactional share acknowledgements"));
             }
             if (request.future.isDone()) {
                 iterator.remove();
@@ -1472,7 +1493,7 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
                 try {
                     requests.add(buildTransactionalAcknowledgement(request));
                 } catch (RuntimeException e) {
-                    request.future.completeExceptionally(e);
+                    failTransactionalAcknowledgement(request, e);
                 }
             }
         }
@@ -1488,6 +1509,7 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
         UnsentRequest unsentRequest = new UnsentRequest(TransactionalShareAcknowledgements.buildRequest(
             request.transaction, groupId, memberId, session, metadata.topicIds(), request.acknowledgements), Optional.of(node));
         request.sent = true;
+        metricsManager.recordAcknowledgementSent(request.acknowledgements.size());
         nodesWithPendingRequests.add(request.nodeId);
         return unsentRequest.whenComplete((response, error) -> handleTransactionalAcknowledgementResponse(request, session, response, error));
     }
@@ -1499,19 +1521,25 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
         nodesWithPendingRequests.remove(request.nodeId);
         if (error != null) {
             session.handleError(error);
-            request.future.completeExceptionally(error);
+            failTransactionalAcknowledgement(request, error);
             return;
         }
         try {
             TransactionalShareAcknowledgements.handleResponse(session, clientResponse, request.acknowledgements);
             request.future.complete(null);
         } catch (RuntimeException e) {
-            request.future.completeExceptionally(e);
+            failTransactionalAcknowledgement(request, e);
+        }
+    }
+
+    private void failTransactionalAcknowledgement(TransactionalAcknowledgeRequest request, Throwable error) {
+        if (request.future.completeExceptionally(error)) {
+            metricsManager.recordFailedAcknowledgements(request.acknowledgements.size());
         }
     }
 
     private void failTransactionalAcknowledgements(RuntimeException error) {
-        transactionalAcknowledgements.forEach(request -> request.future.completeExceptionally(error));
+        transactionalAcknowledgements.forEach(request -> failTransactionalAcknowledgement(request, error));
     }
 
     private static final class TransactionalAcknowledgeRequest {

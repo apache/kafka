@@ -318,7 +318,8 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
                     groupRebalanceConfig,
                     shareFetchMetricsManager,
                     clientTelemetryReporter,
-                    metrics
+                    metrics,
+                    apiVersions
             );
             final Supplier<ApplicationEventProcessor> applicationEventProcessorSupplier = ApplicationEventProcessor.supplier(
                     logContext,
@@ -426,7 +427,8 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
                 groupRebalanceConfig,
                 shareFetchMetricsManager,
                 clientTelemetryReporter,
-                metrics
+                metrics,
+                new ApiVersions()
         );
 
         final Supplier<ApplicationEventProcessor> applicationEventProcessorSupplier = ApplicationEventProcessor.supplier(
