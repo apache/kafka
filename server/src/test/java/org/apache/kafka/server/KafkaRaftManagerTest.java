@@ -56,7 +56,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -145,7 +144,7 @@ class KafkaRaftManagerTest {
             metrics,
             ignored -> { },
             "kafka-raft",
-            CompletableFuture.completedFuture(QuorumConfig.parseVoterConnections(quorumConfig.voters())),
+            QuorumConfig.parseVoterConnections(quorumConfig.voters()),
             QuorumConfig.parseBootstrapServers(quorumConfig.bootstrapServers()),
             endpoints,
             mock(FaultHandler.class)

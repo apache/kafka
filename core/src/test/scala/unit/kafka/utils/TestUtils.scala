@@ -245,10 +245,8 @@ object TestUtils extends Logging {
       props.put(ServerLogConfigs.LOG_DIR_CONFIG, tempDir().getAbsolutePath)
     }
     props.put(KRaftConfigs.PROCESS_ROLES_CONFIG, "broker")
-    // Note: this is just a placeholder value for controller.quorum.voters. JUnit
-    // tests use random port assignment, so the controller ports are not known ahead of
-    // time. Therefore, we ignore controller.quorum.voters and use
-    // controllerQuorumVotersFuture instead.
+    // Note: this is just a placeholder value for controller.quorum.voters. The actual
+    // voters are passed to SharedServer by QuorumTestHarness.
     props.put(QuorumConfig.QUORUM_VOTERS_CONFIG, "1000@localhost:0")
     props.put(ReplicationConfigs.REPLICA_SOCKET_TIMEOUT_MS_CONFIG, "1500")
     props.put(ReplicationConfigs.CONTROLLER_SOCKET_TIMEOUT_MS_CONFIG, "1500")

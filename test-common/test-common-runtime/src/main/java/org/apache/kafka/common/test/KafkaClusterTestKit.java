@@ -327,7 +327,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
                         node.initialMetaPropertiesEnsemble(),
                         Time.SYSTEM,
                         new Metrics(),
-                        CompletableFuture.completedFuture(QuorumConfig.parseVoterConnections(config.quorumConfig().voters())),
+                        QuorumConfig.parseVoterConnections(config.quorumConfig().voters()),
                         QuorumConfig.parseBootstrapServers(config.quorumConfig().bootstrapServers()),
                         faultHandlerFactory,
                         socketFactoryManager.getOrCreateSocketFactory(node.id())
@@ -355,7 +355,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
                             node.initialMetaPropertiesEnsemble(),
                             Time.SYSTEM,
                             new Metrics(),
-                            CompletableFuture.completedFuture(QuorumConfig.parseVoterConnections(config.quorumConfig().voters())),
+                            QuorumConfig.parseVoterConnections(config.quorumConfig().voters()),
                             QuorumConfig.parseBootstrapServers(config.quorumConfig().bootstrapServers()),
                             faultHandlerFactory,
                             socketFactoryManager.getOrCreateSocketFactory(node.id())
@@ -636,8 +636,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
             broker1.sharedServer().metaPropsEnsemble(),
             Time.SYSTEM,
             new Metrics(),
-            CompletableFuture.completedFuture(
-                QuorumConfig.parseVoterConnections(broker1.config().quorumConfig().voters())),
+            QuorumConfig.parseVoterConnections(broker1.config().quorumConfig().voters()),
             QuorumConfig.parseBootstrapServers(broker1.config().quorumConfig().bootstrapServers()),
             faultHandlerFactory,
             socketFactoryManager.getOrCreateSocketFactory(nodeId1)
@@ -650,8 +649,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
             broker2.sharedServer().metaPropsEnsemble(),
             Time.SYSTEM,
             new Metrics(),
-            CompletableFuture.completedFuture(
-                QuorumConfig.parseVoterConnections(broker2.config().quorumConfig().voters())),
+            QuorumConfig.parseVoterConnections(broker2.config().quorumConfig().voters()),
             QuorumConfig.parseBootstrapServers(broker2.config().quorumConfig().bootstrapServers()),
             faultHandlerFactory,
             socketFactoryManager.getOrCreateSocketFactory(nodeId2)
@@ -696,8 +694,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 broker.sharedServer().metaPropsEnsemble(),
                 Time.SYSTEM,
                 new Metrics(),
-                CompletableFuture.completedFuture(
-                    QuorumConfig.parseVoterConnections(newConfig.quorumConfig().voters())),
+                QuorumConfig.parseVoterConnections(newConfig.quorumConfig().voters()),
                 QuorumConfig.parseBootstrapServers(newConfig.quorumConfig().bootstrapServers()),
                 faultHandlerFactory,
                 socketFactoryManager.getOrCreateSocketFactory(nodeId)

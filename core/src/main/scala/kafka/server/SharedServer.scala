@@ -45,7 +45,7 @@ import java.net.InetSocketAddress
 import java.util.Arrays
 import java.util.Optional
 import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.{CompletableFuture, TimeUnit}
+import java.util.concurrent.TimeUnit
 import java.util.{Collection => JCollection}
 import java.util.{Map => JMap}
 import scala.jdk.CollectionConverters._
@@ -99,7 +99,7 @@ class SharedServer(
   val metaPropsEnsemble: MetaPropertiesEnsemble,
   val time: Time,
   private val _metrics: Metrics,
-  val controllerQuorumVotersFuture: CompletableFuture[JMap[Integer, InetSocketAddress]],
+  private val controllerQuorumVoters: JMap[Integer, InetSocketAddress],
   val bootstrapServers: JCollection[InetSocketAddress],
   val faultHandlerFactory: FaultHandlerFactory,
   val socketFactory: ServerSocketFactory
@@ -307,7 +307,7 @@ class SharedServer(
           metrics,
           externalKRaftMetrics,
           s"kafka-${sharedServerConfig.nodeId}-raft", // No dash expected at the end
-          controllerQuorumVotersFuture,
+          controllerQuorumVoters,
           bootstrapServers,
           listenerEndpoints,
           raftManagerFaultHandler

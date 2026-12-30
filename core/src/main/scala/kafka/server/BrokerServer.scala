@@ -249,10 +249,6 @@ class BrokerServer(
       tokenCache = new DelegationTokenCache(ScramMechanism.mechanismNames)
       credentialProvider = new CredentialProvider(ScramMechanism.mechanismNames, tokenCache)
 
-      FutureUtils.waitWithLogging(logger.underlying, logIdent,
-        "controller quorum voters future",
-        sharedServer.controllerQuorumVotersFuture,
-        startupDeadline, time)
       val controllerListenerName = config.controllerListenerName
       val controllerNodeProvider: Supplier[Optional[Node]] = () => raftManager.client.leaderNode(controllerListenerName)
 
