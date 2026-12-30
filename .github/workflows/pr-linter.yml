@@ -21,6 +21,12 @@ on:
     types:
       - completed
 
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+  statuses: write
+
 jobs:
   lint-pr:
     if: github.event.workflow_run.conclusion == 'success'
@@ -41,6 +47,7 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ github.event.workflow_run.id }}
           name: PR_NUMBER.txt
+          path: ${{ runner.temp }}/pr-number
       - name: Handle missing artifact
         if: ${{ steps.load-pr-number.outcome == 'failure' }}
         uses: ./.github/actions/gh-api-update-status
@@ -58,9 +65,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +e
-          echo "Restored PR_NUMBER.txt:"
-          cat PR_NUMBER.txt
-          PR_NUMBER=$(cat PR_NUMBER.txt)
+          PR_NUMBER=$(cat "$RUNNER_TEMP/pr-number/PR_NUMBER.txt")
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "message=Invalid PR number" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "Restored PR number: $PR_NUMBER"
           PR_NUMBER=$PR_NUMBER python .github/scripts/pr-format.py 2>> "$GITHUB_STEP_SUMMARY" 1>> pr-format-output.txt
           exitcode="$?"
           message=$(cat pr-format-output.txt)

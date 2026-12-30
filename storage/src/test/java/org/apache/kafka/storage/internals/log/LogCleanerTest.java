@@ -85,7 +85,6 @@ import java.util.stream.LongStream;
 import java.util.stream.StreamSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -103,6 +102,7 @@ public class LogCleanerTest {
 
     private static final Logger LOG = LoggerFactory.getLogger(LogCleanerTest.class);
 
+    private final BrokerTopicStats brokerTopicStats = new BrokerTopicStats();
     private final File tmpdir = TestUtils.tempDirectory();
     private final File dir = TestUtils.randomPartitionLogDir(tmpdir);
     private final LogConfig logConfig;
@@ -122,8 +122,12 @@ public class LogCleanerTest {
 
     @AfterEach
     public void teardown() throws IOException {
-        Utils.swallow(LOG, time.scheduler::shutdown);
-        Utils.delete(tmpdir);
+        try {
+            Utils.swallow(LOG, time.scheduler::shutdown);
+            Utils.delete(tmpdir);
+        } finally {
+            brokerTopicStats.close();
+        }
     }
 
     @Test
@@ -271,7 +275,7 @@ public class LogCleanerTest {
             offsets.nextOffsetMetadata(), time.scheduler, time, topicPartition, logDirFailureChannel);
         var log = new UnifiedLog(offsets.logStartOffset(),
             localLog,
-            new BrokerTopicStats(),
+            brokerTopicStats,
             producerIdExpirationCheckIntervalMs,
             leaderEpochCache,
             producerStateManager,
@@ -865,6 +869,70 @@ public class LogCleanerTest {
     }
 
     @Test
+    public void testCommittedTombstoneAfterAbortedTransactionBeforeCleaningStart() throws IOException, DigestException {
+        Cleaner cleaner = makeCleaner(Integer.MAX_VALUE);
+        Properties logProps = new Properties();
+        // Index every batch, so that a pass reads from exactly its start offset, as it does in a large segment
+        logProps.put(TopicConfig.INDEX_INTERVAL_BYTES_CONFIG, 1);
+        UnifiedLog log = makeLog(LogConfig.fromProps(logConfig.originals(), logProps));
+        short producerEpoch = 0;
+        long producerId = 1L;
+
+        appendTransactionalAsLeader(log, producerId, producerEpoch).append(List.of(1));           // [0, 0]
+        log.appendAsLeader(abortMarker(producerId, producerEpoch), 0, AppendOrigin.COORDINATOR, // [1, 1]
+            RequestLocal.noCaching(), VerificationGuard.SENTINEL, TransactionVersion.TV_0.featureLevel());
+        for (int key = 2; key <= 5; key++)
+            log.appendAsLeader(record(key, key), 0);                                              // [2, 5]
+        // The same producer deletes key 2 in a committed transaction
+        log.appendAsLeader(MemoryRecords.withTransactionalRecords(Compression.NONE, producerId, producerEpoch, 1,
+            new SimpleRecord(time.milliseconds(), "2".getBytes(), null)), 0);                     // [6, 6]
+        log.appendAsLeader(commitMarker(producerId, producerEpoch), 0, AppendOrigin.COORDINATOR, // [7, 7]
+            RequestLocal.noCaching(), VerificationGuard.SENTINEL, TransactionVersion.TV_0.featureLevel());
+        log.roll();
+        log.updateHighWatermark(log.logEndOffset());
+
+        // A pass that starts after the abort marker, as after an earlier pass that filled its offset map at offset 4
+        long firstDirtyOffset = cleaner.doClean(new LogToClean(log, 4L, log.activeSegment().baseOffset(), false),
+            time.milliseconds()).getKey();
+        // A later pass after the delete horizon of the tombstone
+        log.appendAsLeader(record(8, 8), 0);
+        log.roll();
+        log.updateHighWatermark(log.logEndOffset());
+        cleaner.doClean(new LogToClean(log, firstDirtyOffset, log.activeSegment().baseOffset(), false),
+            time.milliseconds() + tombstoneRetentionMs + 1);
+
+        assertEquals(List.of(3L, 4L, 5L, 8L), LogTestUtils.keysInLog(log));
+    }
+
+    @Test
+    public void testBuildOffsetMapSkipsAbortedTransactionSpanningCleaningStart() throws IOException, DigestException {
+        Cleaner cleaner = makeCleaner(Integer.MAX_VALUE);
+        Properties logProps = new Properties();
+        logProps.put(TopicConfig.INDEX_INTERVAL_BYTES_CONFIG, 1);
+        UnifiedLog log = makeLog(LogConfig.fromProps(logConfig.originals(), logProps));
+        short producerEpoch = 0;
+        long producerId = 1L;
+
+        var appendTransaction = appendTransactionalAsLeader(log, producerId, producerEpoch);
+        appendTransaction.append(List.of(1));                                                     // [0, 0]
+        log.appendAsLeader(record(2, 2), 0);                                                      // [1, 1]
+        log.appendAsLeader(record(3, 3), 0);                                                      // [2, 2]
+        appendTransaction.append(List.of(4));                                                     // [3, 3]
+        log.appendAsLeader(abortMarker(producerId, producerEpoch), 0, AppendOrigin.COORDINATOR, // [4, 4]
+            RequestLocal.noCaching(), VerificationGuard.SENTINEL, TransactionVersion.TV_0.featureLevel());
+        log.appendAsLeader(record(5, 5), 0);                                                      // [5, 5]
+        log.roll();
+
+        // The transaction began before the start offset and was aborted after it
+        var offsetMap = new LogTestUtils.FakeOffsetMap();
+        cleaner.buildOffsetMap(log, 2L, log.activeSegment().baseOffset(), offsetMap, new CleanerStats(time));
+
+        assertEquals(-1L, offsetMap.get(key(4)));
+        assertEquals(2L, offsetMap.get(key(3)));
+        assertEquals(5L, offsetMap.get(key(5)));
+    }
+
+    @Test
     public void testAbortMarkerRemoval() throws IOException, DigestException {
         Cleaner cleaner = makeCleaner(Integer.MAX_VALUE);
         Properties logProps = new Properties();
@@ -1352,7 +1420,7 @@ public class LogCleanerTest {
         List<Integer> result = new ArrayList<>();
         for (LogSegment s : log.logSegments()) {
             Set<String> values = new HashSet<>();
-            for (Record record : s.log().records()) {
+            for (Record record : TestUtils.records(s.log())) {
                 values.add(Utils.utf8(record.value()));
             }
             result.add(values.size());
@@ -1476,7 +1544,7 @@ public class LogCleanerTest {
     private List<Long> offsetsInLog(UnifiedLog log) {
         List<Long> result = new ArrayList<>();
         for (LogSegment seg : log.logSegments()) {
-            for (Record r : seg.log().records()) {
+            for (Record r : TestUtils.records(seg.log())) {
                 if (r.hasValue() && r.hasKey()) {
                     result.add(r.offset());
                 }
@@ -1488,7 +1556,7 @@ public class LogCleanerTest {
     private int unkeyedMessageCountInLog(UnifiedLog log) {
         int count = 0;
         for (LogSegment seg : log.logSegments()) {
-            for (Record r : seg.log().records()) {
+            for (Record r : TestUtils.records(seg.log())) {
                 if (r.hasValue() && !r.hasKey()) count++;
             }
         }
@@ -1558,7 +1626,7 @@ public class LogCleanerTest {
         RecordBatch retainedBatch = batchList.get(0);
         assertEquals(log.logSegments().get(log.logSegments().size() - 1).baseOffset() - 1, retainedBatch.lastOffset(),
             "the retained batch should be the last batch");
-        assertFalse(retainedBatch.iterator().hasNext(), "the retained batch should be an empty batch");
+        assertTrue(TestUtils.records(retainedBatch).isEmpty(), "the retained batch should be an empty batch");
     }
 
     /**
@@ -1914,6 +1982,99 @@ public class LogCleanerTest {
         log.close();
     }
 
+    @Test
+    public void testOverflowedSegmentBaseOffsetIsFirstRetainedBatch() throws IOException {
+        // The overflowing chunk's leading batch is a duplicate that compaction filters out,
+        // so the rolled cleaned segment must use the first retained batch's base offset,
+        // not the base offset of the unfiltered chunk's first batch.
+        Properties logProps = new Properties();
+        logProps.put(LogConfig.INTERNAL_SEGMENT_BYTES_CONFIG, 4096);
+        UnifiedLog log = makeLog(LogConfig.fromProps(logConfig.originals(), logProps));
+
+        log.appendAsLeader(record(0, 0), 0);
+        log.roll();
+        log.appendAsLeader(record(1, 1), 0);
+        log.appendAsLeader(record(2, 2), 0);
+        log.roll();
+        // A newer record for key 1 makes the record at offset 1 an eligible duplicate.
+        log.appendAsLeader(record(1, 3), 0);
+
+        List<LogSegment> sourceSegments = log.logSegments().subList(0, 2);
+        int singleBatchSize = StreamSupport.stream(sourceSegments.get(0).log().batches().spliterator(), false)
+            .mapToInt(RecordBatch::sizeInBytes)
+            .max().orElse(0);
+        // maxCleanedSize allows exactly 1 batch; adding a 2nd batch overflows.
+        long maxCleanedSize = (long) singleBatchSize + 1L;
+
+        Cleaner cleaner = makeCleaner(Integer.MAX_VALUE, tp -> { }, 64 * 1024, maxCleanedSize, Integer.MAX_VALUE);
+        LogTestUtils.FakeOffsetMap offsetMap = new LogTestUtils.FakeOffsetMap(Integer.MAX_VALUE);
+        offsetMap.put(key(1), 3L);
+
+        log.updateHighWatermark(log.logEndOffset());
+        cleaner.cleanSegments(log, sourceSegments, offsetMap, 0L,
+            new CleanerStats(Time.SYSTEM), new CleanedTransactionMetadata(), -1);
+
+        // The second source segment's chunk is filtered to [batch@2] before it overflows,
+        // so the rolled cleaned segment starts at offset 2 rather than offset 1.
+        List<LogSegment> segments = log.logSegments();
+        assertEquals(List.of(0L, 2L, 3L), segments.stream().map(LogSegment::baseOffset).toList());
+        assertEquals(List.of(0L, 2L, 1L), LogTestUtils.keysInLog(log));
+        log.close();
+    }
+
+    @Test
+    public void testCleanedSegmentSizeOverflowWithAbortedTransaction() throws IOException {
+        // The overflowing chunk contains aborted batches and their abort marker. Since
+        // CleanedTransactionMetadata state is consumed during filtering, the chunk must
+        // not be filtered twice; otherwise the aborted data could be retained as
+        // committed, and its transaction index entry could be written to the segment
+        // preceding the marker.
+        Properties logProps = new Properties();
+        logProps.put(LogConfig.INTERNAL_SEGMENT_BYTES_CONFIG, 4096);
+        UnifiedLog log = makeLog(LogConfig.fromProps(logConfig.originals(), logProps));
+
+        short producerEpoch = 0;
+        long producerId = 1L;
+
+        log.appendAsLeader(record(0, 0), 0);
+        log.roll();
+
+        var appendProducer = appendTransactionalAsLeader(log, producerId, producerEpoch);
+        appendProducer.append(List.of(1));
+        log.appendAsLeader(abortMarker(producerId, producerEpoch), 0, AppendOrigin.REPLICATION,
+            RequestLocal.noCaching(), VerificationGuard.SENTINEL, TransactionVersion.TV_UNKNOWN);
+        log.appendAsLeader(record(2, 2), 0);
+        log.roll();
+
+        List<LogSegment> sourceSegments = log.logSegments().subList(0, 2);
+        // maxCleanedSize fits the first source segment only; the second segment's chunk overflows.
+        long maxCleanedSize = (long) sourceSegments.get(0).size() + 1L;
+
+        // No deletions; the offset map is empty.
+        Cleaner cleaner = makeCleaner(Integer.MAX_VALUE, tp -> { }, 64 * 1024, maxCleanedSize, Integer.MAX_VALUE);
+        var offsetMap = new LogTestUtils.FakeOffsetMap(Integer.MAX_VALUE);
+
+        AbortedTxn expectedAbortedTxn = new AbortedTxn().setProducerId(producerId)
+            .setFirstOffset(1).setLastOffset(2).setLastStableOffset(3);
+        assertAllAbortedTxns(List.of(expectedAbortedTxn), log);
+
+        log.updateHighWatermark(sourceSegments.get(1).readNextOffset());
+        cleaner.cleanSegments(log, sourceSegments, offsetMap, 0L,
+            new CleanerStats(Time.SYSTEM), new CleanedTransactionMetadata(), -1);
+
+        // The aborted data must be removed and the abort marker retained.
+        assertEquals(List.of(0L, 2L), LogTestUtils.keysInLog(log));
+        assertAllAbortedTxns(List.of(expectedAbortedTxn), log);
+
+        // The overflow rolls a second cleaned segment; the aborted transaction index entry must be
+        // in the cleaned segment that contains the transaction's offset range, not the previous one.
+        List<LogSegment> cleanedSegments = log.logSegments();
+        assertEquals(3, cleanedSegments.size());
+        assertEquals(List.of(), cleanedSegments.get(0).txnIndex().allAbortedTxns());
+        assertEquals(List.of(expectedAbortedTxn), cleanedSegments.get(1).txnIndex().allAbortedTxns());
+        log.close();
+    }
+
     /**
      * Tests recovery if broker crashes at the following stages during the cleaning sequence
      * <ol>
@@ -1965,7 +2126,7 @@ public class LogCleanerTest {
                     Utils.replaceSuffix(file.getPath(), LogFileUtils.DELETED_FILE_SUFFIX, "")), false);
             }
         }
-        log = LogTestUtils.recoverAndCheck(dir, config, allKeys, new BrokerTopicStats(), time, time.scheduler);
+        log = LogTestUtils.recoverAndCheck(dir, config, allKeys, brokerTopicStats, time, time.scheduler);
 
         // clean again
         cleaner.cleanSegments(log, log.logSegments().subList(0, 9), offsetMap, 0L,
@@ -1985,7 +2146,7 @@ public class LogCleanerTest {
                     Utils.replaceSuffix(file.getPath(), LogFileUtils.DELETED_FILE_SUFFIX, "")), false);
             }
         }
-        log = LogTestUtils.recoverAndCheck(dir, config, allKeys, new BrokerTopicStats(), time, time.scheduler);
+        log = LogTestUtils.recoverAndCheck(dir, config, allKeys, brokerTopicStats, time, time.scheduler);
 
         // clean again
         cleaner.cleanSegments(log, log.logSegments().subList(0, 9), offsetMap, 0L,
@@ -2004,7 +2165,7 @@ public class LogCleanerTest {
                     Utils.replaceSuffix(file.getPath(), LogFileUtils.DELETED_FILE_SUFFIX, "")), false);
             }
         }
-        log = LogTestUtils.recoverAndCheck(dir, config, cleanedKeys, new BrokerTopicStats(), time, time.scheduler);
+        log = LogTestUtils.recoverAndCheck(dir, config, cleanedKeys, brokerTopicStats, time, time.scheduler);
 
         // add some more messages and clean the log again
         while (log.numberOfSegments() < 10) {
@@ -2023,7 +2184,7 @@ public class LogCleanerTest {
         // 4) Simulate recovery after swap file is created and old segments files are renamed
         //    to .deleted. Clean operation is resumed during recovery.
         log.logSegments().get(0).changeFileSuffixes("", UnifiedLog.SWAP_FILE_SUFFIX);
-        log = LogTestUtils.recoverAndCheck(dir, config, cleanedKeys, new BrokerTopicStats(), time, time.scheduler);
+        log = LogTestUtils.recoverAndCheck(dir, config, cleanedKeys, brokerTopicStats, time, time.scheduler);
 
         // add some more messages and clean the log again
         while (log.numberOfSegments() < 10) {
@@ -2043,7 +2204,7 @@ public class LogCleanerTest {
         //    to .deleted. Clean operation is resumed during recovery.
         File timeIndexFile = log.logSegments().get(0).timeIndex().file();
         timeIndexFile.renameTo(new File(Utils.replaceSuffix(timeIndexFile.getPath(), "", UnifiedLog.SWAP_FILE_SUFFIX)));
-        log = LogTestUtils.recoverAndCheck(dir, config, cleanedKeys, new BrokerTopicStats(), time, time.scheduler);
+        log = LogTestUtils.recoverAndCheck(dir, config, cleanedKeys, brokerTopicStats, time, time.scheduler);
 
         // add some more messages and clean the log again
         while (log.numberOfSegments() < 10) {
@@ -2062,7 +2223,7 @@ public class LogCleanerTest {
 
         // 6) Simulate recovery after swap is complete, but async deletion
         //    is not yet complete. Clean operation is resumed during recovery.
-        log = LogTestUtils.recoverAndCheck(dir, config, cleanedKeys, new BrokerTopicStats(), time, time.scheduler);
+        log = LogTestUtils.recoverAndCheck(dir, config, cleanedKeys, brokerTopicStats, time, time.scheduler);
         log.close();
     }
 
@@ -2159,7 +2320,7 @@ public class LogCleanerTest {
 
         for (LogSegment segment : log.logSegments()) {
             for (RecordBatch batch : segment.log().batches()) {
-                for (Record record : batch) {
+                for (Record record : TestUtils.records(batch)) {
                     assertTrue(record.hasMagic(batch.magic()));
                     long value = Long.parseLong(Utils.utf8(record.value()));
                     assertEquals(record.offset(), value);
@@ -2180,7 +2341,7 @@ public class LogCleanerTest {
         MemoryRecords corruptedMessage = invalidCleanedMessage(offset, set);
         MemoryRecords records = MemoryRecords.readableRecords(corruptedMessage.buffer());
 
-        for (Record logEntry : records.records()) {
+        for (Record logEntry : TestUtils.records(records)) {
             long entryOffset = logEntry.offset();
             long value = Long.parseLong(Utils.utf8(logEntry.value()));
             assertEquals(entryOffset, value);
@@ -2568,7 +2729,7 @@ public class LogCleanerTest {
             0L,
             recoveryPoint,
             time.scheduler,
-            new BrokerTopicStats(),
+            brokerTopicStats,
             time,
             5 * 60 * 1000,
             producerStateManagerConfig,

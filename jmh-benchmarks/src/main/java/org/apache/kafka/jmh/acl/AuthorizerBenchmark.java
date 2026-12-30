@@ -23,6 +23,8 @@ import org.apache.kafka.common.acl.AclBinding;
 import org.apache.kafka.common.acl.AclBindingFilter;
 import org.apache.kafka.common.acl.AclOperation;
 import org.apache.kafka.common.acl.AclPermissionType;
+import org.apache.kafka.common.metrics.Metrics;
+import org.apache.kafka.common.metrics.internals.PluginMetricsImpl;
 import org.apache.kafka.common.network.ClientInformation;
 import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.protocol.ApiKeys;
@@ -84,6 +86,7 @@ public class AuthorizerBenchmark {
     private final String resourceNamePrefix = "foo-bar35_resource-";
     private final KafkaPrincipal principal = new KafkaPrincipal(KafkaPrincipal.USER_TYPE, "test-user");
     private final String authorizeByResourceTypeHostName = "127.0.0.2";
+    private Metrics metrics;
     private StandardAuthorizer authorizer;
     private List<Action> actions = new ArrayList<>();
     private RequestContext authorizeContext;
@@ -97,7 +100,9 @@ public class AuthorizerBenchmark {
 
     @Setup(Level.Trial)
     public void setup() throws Exception {
+        metrics = new Metrics();
         authorizer = new StandardAuthorizer();
+        authorizer.withPluginMetrics(new PluginMetricsImpl(metrics, Map.of()));
         filter = AclBindingFilter.ANY;
         op = AclOperation.READ;
         resourceType = ResourceType.TOPIC;
@@ -200,6 +205,7 @@ public class AuthorizerBenchmark {
     @TearDown(Level.Trial)
     public void tearDown() throws IOException {
         authorizer.close();
+        metrics.close();
     }
 
     @Benchmark

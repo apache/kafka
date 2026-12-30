@@ -207,6 +207,9 @@ public class MemberDescription {
 
     /**
      * The assignment of the group member. Provided for both classic group and consumer group.
+     * <p>
+     * For a member of a classic group, the assignment is reported as empty if it cannot be decoded
+     * with the consumer protocol (for example, when the member uses a custom assignment format).
      */
     public MemberAssignment assignment() {
         return assignment;

@@ -39,6 +39,7 @@ import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.BufferSupplier;
 import org.apache.kafka.coordinator.group.ShareGroupAutoOffsetResetStrategy;
 import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfigProvider;
 import org.apache.kafka.server.share.PartitionMetadataProvider;
@@ -69,14 +70,12 @@ import org.apache.kafka.server.share.persister.WriteShareGroupStateParameters;
 import org.apache.kafka.server.storage.log.FetchIsolation;
 import org.apache.kafka.server.storage.log.FetchPartitionData;
 import org.apache.kafka.server.util.timer.Timer;
-import org.apache.kafka.storage.internals.log.LogOffsetMetadata;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -289,11 +288,6 @@ public class SharePartition implements AutoCloseable {
     private GapWindow persisterReadResultGapWindow;
 
     /**
-     * We maintain the latest fetch offset and its metadata to estimate the minBytes requirement more efficiently.
-     */
-    private final OffsetMetadata fetchOffsetMetadata;
-
-    /**
      * The delayed share fetch key is used to track the delayed share fetch requests that are waiting
      * for the respective share partition.
      */
@@ -403,7 +397,6 @@ public class SharePartition implements AutoCloseable {
         this.metadataProvider = metadataProvider;
         this.delayedRequestNotifier = delayedRequestNotifier;
         this.configProvider = configProvider;
-        this.fetchOffsetMetadata = new OffsetMetadata();
         this.delayedShareFetchKey = new DelayedShareFetchGroupKey(groupId, topicIdPartition);
         this.listener = listener;
         this.sharePartitionMetrics = sharePartitionMetrics;
@@ -1021,6 +1014,19 @@ public class SharePartition implements AutoCloseable {
         log.trace("Acknowledgement batch request for share partition: {}-{}", groupId, topicIdPartition);
 
         CompletableFuture<Void> future = new CompletableFuture<>();
+        // The acknowledge types depend only on the request, so validate them before taking the
+        // lock. No state has been changed at this point, hence there is nothing to roll back.
+        for (ShareAcknowledgementBatch batch : acknowledgementBatches) {
+            try {
+                validateAckTypesForBatch(batch);
+            } catch (IllegalArgumentException e) {
+                log.debug("Invalid acknowledge type in acknowledgement batch {} for share partition: {}-{} : {}",
+                    batch, groupId, topicIdPartition, e.getMessage());
+                future.completeExceptionally(new InvalidRequestException("Invalid acknowledge type in batch with first offset " + batch.firstOffset()));
+                return future;
+            }
+        }
+
         Throwable throwable = null;
         List<PersisterBatch> persisterBatches = new ArrayList<>();
         lock.writeLock().lock();
@@ -1028,18 +1034,6 @@ public class SharePartition implements AutoCloseable {
             // Avoided using enhanced for loop as need to check if the last batch have offsets
             // in the range.
             for (ShareAcknowledgementBatch batch : acknowledgementBatches) {
-                // Client can either send a single entry in acknowledgeTypes which represents the state
-                // of the complete batch or can send individual offsets state.
-                Map<Long, Byte> ackTypeMap;
-                try {
-                    ackTypeMap = fetchAckTypeMapForBatch(batch);
-                } catch (IllegalArgumentException e) {
-                    log.debug("Invalid acknowledge type: {} for share partition: {}-{}",
-                        batch.acknowledgeTypes(), groupId, topicIdPartition);
-                    throwable = new InvalidRequestException("Invalid acknowledge type: " + batch.acknowledgeTypes());
-                    break;
-                }
-
                 if (batch.lastOffset() < startOffset) {
                     log.trace("All offsets in the acknowledgement batch {} are already archived: {}-{}",
                         batch, groupId, topicIdPartition);
@@ -1060,7 +1054,6 @@ public class SharePartition implements AutoCloseable {
                 Optional<Throwable> ackThrowable = acknowledgeBatchRecords(
                     memberId,
                     batch,
-                    ackTypeMap,
                     subMap,
                     persisterBatches
                 );
@@ -2137,22 +2130,32 @@ public class SharePartition implements AutoCloseable {
     }
 
     // Visibility for test
-    static Map<Long, Byte> fetchAckTypeMapForBatch(ShareAcknowledgementBatch batch) {
+    static void validateAckTypesForBatch(ShareAcknowledgementBatch batch) {
         // Client can either send a single entry in acknowledgeTypes which represents the state
-        // of the complete batch or can send individual offsets state. Construct a map with record state
-        // for each offset in the batch, if single acknowledge type is sent, the map will have only one entry.
-        Map<Long, Byte> ackTypeMap = new HashMap<>();
-        for (int index = 0; index < batch.acknowledgeTypes().size(); index++) {
-            byte ackType = batch.acknowledgeTypes().get(index);
+        // of the complete batch or can send individual offsets state. The acknowledge types are
+        // validated in place and later looked up by index.
+        for (byte ackType : batch.acknowledgeTypes()) {
             // Validate ackType except values 0, since 0 stands for gap.
             if (ackType != 0) {
                 AcknowledgeType.forId(ackType);
             }
-            ackTypeMap.put(batch.firstOffset() + index, ackType);
         }
-        return ackTypeMap;
     }
 
+    /*
+     * Returns the acknowledge type for the given offset in the acknowledgement batch. If the client
+     * sent a single acknowledge type then it applies to the complete batch, else the list holds one
+     * entry per offset starting at the first offset of the batch.
+     * <p>
+     * The {@link #acknowledge(String, List)} method expects that the batch is already validated
+     * for either a single acknowledge type or the length aligns with the first and last offset of the
+     * batch. Hence, this method does not perform validation.
+     */
+    private static byte ackTypeForOffset(ShareAcknowledgementBatch batch, long offset) {
+        List<Byte> ackTypes = batch.acknowledgeTypes();
+        return ackTypes.size() > 1 ? ackTypes.get((int) (offset - batch.firstOffset())) : ackTypes.get(0);
+    }
+    
     private NavigableMap<Long, InFlightBatch> fetchSubMapForAcknowledgementBatch(
         ShareAcknowledgementBatch batch
     ) {
@@ -2172,6 +2175,15 @@ public class SharePartition implements AutoCloseable {
                     // then post acquisition lock timeout the cache will have data from only from 10 to 15.
                     // Hence, we need to fetch the floor entry from start offset.
                     floorOffset = cachedState.floorEntry(startOffset);
+                    // No cached batch sits at or below the start offset, for example the cache is
+                    // empty as all records up to the start offset are acknowledged. The offsets from
+                    // the start offset onwards are then not acquired, hence fail the batch as not found.
+                    if (floorOffset == null) {
+                        log.debug("Batch record {} not found from start offset {} from share-partition: {}-{}",
+                            batch, startOffset, groupId, topicIdPartition);
+                        throw new InvalidRecordStateException(
+                            "Batch record not found. The request batch offsets are not found in the cache.");
+                    }
                 } else {
                     log.debug("Batch record {} not found for share partition: {}-{}", batch, groupId,
                         topicIdPartition);
@@ -2205,7 +2217,6 @@ public class SharePartition implements AutoCloseable {
     private Optional<Throwable> acknowledgeBatchRecords(
         String memberId,
         ShareAcknowledgementBatch batch,
-        Map<Long, Byte> ackTypeMap,
         NavigableMap<Long, InFlightBatch> subMap,
         List<PersisterBatch> persisterBatches
     ) {
@@ -2268,12 +2279,11 @@ public class SharePartition implements AutoCloseable {
                         inFlightBatch.maybeInitializeOffsetStateUpdate();
                     }
 
-                    throwable = acknowledgePerOffsetBatchRecords(memberId, batch, inFlightBatch,
-                        ackTypeMap, persisterBatches);
+                    throwable = acknowledgePerOffsetBatchRecords(memberId, batch, inFlightBatch, persisterBatches);
                 } else {
                     // The in-flight batch is a full match hence change the state of the complete batch.
                     throwable = acknowledgeCompleteBatch(batch, inFlightBatch,
-                        ackTypeMap.get(batch.firstOffset()), persisterBatches, memberId);
+                        batch.acknowledgeTypes().get(0), persisterBatches, memberId);
                 }
 
                 if (throwable.isPresent()) {
@@ -2309,7 +2319,6 @@ public class SharePartition implements AutoCloseable {
         String memberId,
         ShareAcknowledgementBatch batch,
         InFlightBatch inFlightBatch,
-        Map<Long, Byte> ackTypeMap,
         List<PersisterBatch> persisterBatches
     ) {
         lock.writeLock().lock();
@@ -2353,8 +2362,7 @@ public class SharePartition implements AutoCloseable {
                         new InvalidRecordStateException("Member is not the owner of offset"));
                 }
 
-                // In case of 0 size ackTypeMap, we have already validated the batch.acknowledgeTypes.
-                byte ackType = ackTypeMap.size() > 1 ? ackTypeMap.get(offsetState.getKey()) : batch.acknowledgeTypes().get(0);
+                byte ackType = ackTypeForOffset(batch, offsetState.getKey());
 
                 if (ackType == AcknowledgeType.RENEW.id) {
                     if (!configProvider.isRenewAcknowledgeEnabled(groupId)) {
@@ -2503,26 +2511,6 @@ public class SharePartition implements AutoCloseable {
             lock.writeLock().unlock();
         }
         return Optional.empty();
-    }
-
-    protected void updateFetchOffsetMetadata(long nextFetchOffset, LogOffsetMetadata logOffsetMetadata) {
-        lock.writeLock().lock();
-        try {
-            fetchOffsetMetadata.updateOffsetMetadata(nextFetchOffset, logOffsetMetadata);
-        } finally {
-            lock.writeLock().unlock();
-        }
-    }
-
-    protected Optional<LogOffsetMetadata> fetchOffsetMetadata(long nextFetchOffset) {
-        lock.readLock().lock();
-        try {
-            if (fetchOffsetMetadata.offsetMetadata() == null || fetchOffsetMetadata.offset() != nextFetchOffset)
-                return Optional.empty();
-            return Optional.of(fetchOffsetMetadata.offsetMetadata());
-        } finally {
-            lock.readLock().unlock();
-        }
     }
 
     // Visible for testing
@@ -3448,12 +3436,13 @@ public class SharePartition implements AutoCloseable {
         if (!batch.isControlBatch())
             return false;
 
-        Iterator<Record> batchIterator = batch.iterator();
-        if (!batchIterator.hasNext())
-            return false;
+        try (var batchIterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+            if (!batchIterator.hasNext())
+                return false;
 
-        Record firstRecord = batchIterator.next();
-        return ControlRecordType.ABORT == ControlRecordType.parse(firstRecord.key());
+            Record firstRecord = batchIterator.next();
+            return ControlRecordType.ABORT == ControlRecordType.parse(firstRecord.key());
+        }
     }
 
     // Visible for testing. Should only be used for testing purposes.
@@ -3580,32 +3569,6 @@ public class SharePartition implements AutoCloseable {
 
         void gapStartOffset(long gapStartOffset) {
             this.gapStartOffset = gapStartOffset;
-        }
-    }
-
-    /**
-     * FetchOffsetMetadata class is used to cache offset and its log metadata.
-     */
-    static final class OffsetMetadata {
-        // This offset could be different from offsetMetadata.messageOffset if it's in the middle of a batch.
-        private long offset;
-        private LogOffsetMetadata offsetMetadata;
-
-        OffsetMetadata() {
-            offset = -1;
-        }
-
-        long offset() {
-            return offset;
-        }
-
-        LogOffsetMetadata offsetMetadata() {
-            return offsetMetadata;
-        }
-
-        void updateOffsetMetadata(long offset, LogOffsetMetadata offsetMetadata) {
-            this.offset = offset;
-            this.offsetMetadata = offsetMetadata;
         }
     }
 

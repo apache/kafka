@@ -18,6 +18,7 @@ package org.apache.kafka.clients.producer.internals;
 
 import org.apache.kafka.clients.ApiVersions;
 import org.apache.kafka.clients.ClientResponse;
+import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.Metadata;
 import org.apache.kafka.clients.NodeApiVersions;
 import org.apache.kafka.clients.RequestCompletionHandler;
@@ -74,6 +75,7 @@ import org.apache.kafka.common.requests.TransactionResult;
 import org.apache.kafka.common.requests.TxnOffsetCommitRequest;
 import org.apache.kafka.common.requests.TxnOffsetCommitRequest.CommittedOffset;
 import org.apache.kafka.common.requests.TxnOffsetCommitResponse;
+import org.apache.kafka.common.utils.internals.ExponentialBackoff;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.common.utils.internals.ProducerIdAndEpoch;
 
@@ -134,6 +136,17 @@ public class TransactionManager {
     // For instance, this value is lowered by the AddPartitionsToTxnHandler when it receives a CONCURRENT_TRANSACTIONS
     // error for the first AddPartitionsRequest in a transaction.
     private final long retryBackoffMs;
+
+    // Delays the coordinator lookups that follow repeated failed connections to a known coordinator, or connections
+    // that dropped a request in flight to it. Without it, a producer that can reach some broker but not its
+    // coordinator repeats the lookup as fast as the broker answers it.
+    private final ExponentialBackoff coordinatorLookupBackoff;
+    // Number of times a coordinator connection failed since a coordinator last returned a response. The
+    // transaction and group coordinators share it, so a response from either one resets the backoff for both.
+    private int coordinatorConnectionFailures = 0;
+    // Earliest time at which the coordinator lookup that follows the last failed coordinator connection may be sent,
+    // or 0 if at most one coordinator connection failed since a coordinator last returned a response.
+    private long coordinatorLookupNotBeforeMs = 0;
 
     // The retryBackoff is overridden to the following value if the first AddPartitions receives a
     // CONCURRENT_TRANSACTIONS error.
@@ -237,6 +250,18 @@ public class TransactionManager {
                               final ApiVersions apiVersions,
                               final Metadata metadata,
                               final boolean enable2PC) {
+        this(logContext, transactionalId, transactionTimeoutMs, retryBackoffMs,
+            CommonClientConfigs.DEFAULT_RETRY_BACKOFF_MAX_MS, apiVersions, metadata, enable2PC);
+    }
+
+    public TransactionManager(final LogContext logContext,
+                              final String transactionalId,
+                              final int transactionTimeoutMs,
+                              final long retryBackoffMs,
+                              final long retryBackoffMaxMs,
+                              final ApiVersions apiVersions,
+                              final Metadata metadata,
+                              final boolean enable2PC) {
         this.producerIdAndEpoch = ProducerIdAndEpoch.NONE;
         this.transactionalId = transactionalId;
         this.log = logContext.logger(TransactionManager.class);
@@ -251,6 +276,11 @@ public class TransactionManager {
         this.partitionsWithUnresolvedSequences = new HashMap<>();
         this.partitionsToRewriteSequences = new HashSet<>();
         this.retryBackoffMs = retryBackoffMs;
+        this.coordinatorLookupBackoff = new ExponentialBackoff(
+            retryBackoffMs,
+            CommonClientConfigs.RETRY_BACKOFF_EXP_BASE,
+            retryBackoffMaxMs,
+            CommonClientConfigs.RETRY_BACKOFF_JITTER);
         this.txnPartitionMap = new TxnPartitionMap(logContext);
         this.apiVersions = apiVersions;
         this.metadata = metadata;
@@ -348,7 +378,10 @@ public class TransactionManager {
                     .setEnable2Pc(enable2PC)
                     .setKeepPreparedTxn(keepPreparedTxn);
 
-            InitProducerIdHandler handler = new InitProducerIdHandler(new InitProducerIdRequest.Builder(requestData),
+            // Use unstable API version when 2PC features are enabled (requires InitProducerId v6)
+            boolean enableUnstableLastVersion = enable2PC || keepPreparedTxn;
+            InitProducerIdHandler handler = new InitProducerIdHandler(
+                    new InitProducerIdRequest.Builder(requestData, enableUnstableLastVersion),
                     isEpochBump);
             enqueueRequest(handler);
             return handler.result;
@@ -853,6 +886,15 @@ public class TransactionManager {
         return txnPartitionMap.getOrCreate(topicPartition).hasInflightBatches();
     }
 
+    /**
+     * Returns true if sending another new batch to the partition could push its oldest in-flight batch out of the
+     * broker's deduplication window. Every batch sent after the oldest in-flight batch may be appended before that
+     * batch is retried, so at most {@code RecordBatch.NUM_BATCHES_RETAINED_PER_PRODUCER - 1} of them may exist at any time.
+     */
+    synchronized boolean wouldExceedBrokerDeduplicationWindow(TopicPartition topicPartition) {
+        return txnPartitionMap.numBatchesAheadOfOldestInflight(topicPartition) >= RecordBatch.NUM_BATCHES_RETAINED_PER_PRODUCER - 1;
+    }
+
     synchronized boolean hasStaleProducerIdAndEpoch(TopicPartition topicPartition) {
         return !producerIdAndEpoch.equals(txnPartitionMap.getOrCreate(topicPartition).producerIdAndEpoch());
     }
@@ -996,6 +1038,48 @@ public class TransactionManager {
 
     void lookupCoordinator(TxnRequestHandler request) {
         lookupCoordinator(request.coordinatorType(), request.coordinatorKey());
+    }
+
+    /**
+     * Looks up the coordinator of {@code request} again after it could not be connected to, did not become ready
+     * within the request timeout, or disconnected while {@code request} was in flight.
+     *
+     * <p>The first failure since a coordinator last returned a response does not delay the lookup, so a coordinator
+     * that moved is found again at once. After every further failure, the lookup request is enqueued at once, but
+     * must not be sent before {@link #coordinatorLookupBackoffRemainingMs(long)} has passed, as
+     * {@link #nextRequest(boolean)} does not check it. The delay starts at {@code retry.backoff.ms} and grows
+     * exponentially with jitter up to {@code retry.backoff.max.ms}, until a coordinator returns a response.
+     */
+    synchronized void lookupCoordinatorAfterConnectionFailure(TxnRequestHandler request, long currentTimeMs) {
+        coordinatorConnectionFailures++;
+        if (coordinatorConnectionFailures == 1) {
+            log.debug("Connection to the {} coordinator {} failed, will look it up again",
+                request.coordinatorType(), coordinator(request.coordinatorType()));
+            lookupCoordinator(request);
+            return;
+        }
+        // The second failure is the first one that is backed off, so it uses the initial backoff
+        long backoffMs = coordinatorLookupBackoff.backoff(coordinatorConnectionFailures - 2);
+        coordinatorLookupNotBeforeMs = currentTimeMs + backoffMs;
+        log.debug("Connection to the {} coordinator {} failed, will look it up again in {} ms",
+            request.coordinatorType(), coordinator(request.coordinatorType()), backoffMs);
+        lookupCoordinator(request);
+    }
+
+    /**
+     * Returns how long the next request must still wait before it is sent if it is a coordinator lookup, until the
+     * backoff that followed the last failed coordinator connection has passed, or 0 otherwise.
+     */
+    long coordinatorLookupBackoffRemainingMs(long currentTimeMs) {
+        // Only a transactional producer looks up coordinators, so an idempotent producer does not take the lock
+        if (!isTransactional())
+            return 0;
+        synchronized (this) {
+            // Coordinator lookups have the highest priority, so a pending one is always at the head of the queue
+            if (coordinatorLookupNotBeforeMs == 0 || !(pendingRequests.peek() instanceof FindCoordinatorHandler))
+                return 0;
+            return Math.max(0, coordinatorLookupNotBeforeMs - currentTimeMs);
+        }
     }
 
     void setInFlightCorrelationId(int correlationId) {
@@ -1469,7 +1553,7 @@ public class TransactionManager {
                 if (response.wasDisconnected()) {
                     log.debug("Disconnected from {}. Will retry.", response.destination());
                     if (this.needsCoordinator())
-                        lookupCoordinator(this.coordinatorType(), this.coordinatorKey());
+                        lookupCoordinatorAfterConnectionFailure(this, response.receivedTimeMs());
                     reenqueue();
                 } else if (response.versionMismatch() != null) {
                     fatalError(response.versionMismatch());
@@ -1477,6 +1561,10 @@ public class TransactionManager {
                     log.trace("Received transactional response {} for request {}", response.responseBody(),
                             requestBuilder());
                     synchronized (TransactionManager.this) {
+                        if (needsCoordinator()) {
+                            coordinatorConnectionFailures = 0;
+                            coordinatorLookupNotBeforeMs = 0;
+                        }
                         handleResponse(response.responseBody());
                     }
                 } else {
@@ -1566,6 +1654,9 @@ public class TransactionManager {
                         initProducerIdResponse.data().ongoingTxnProducerId(),
                         initProducerIdResponse.data().ongoingTxnProducerEpoch()
                     );
+                    // Set transactionStarted to true because there is an ongoing transaction
+                    // on the server that needs to be completed with EndTxn.
+                    transactionStarted = true;
                 } else {
                     transitionTo(State.READY);
                 }

@@ -50,26 +50,33 @@ class ExpiringErrorCache {
         this.time = time;
     }
 
-    void put(String topicName, String errorMessage, long ttlMs) {
+    void put(Map<String, String> errorMessageByTopic, long ttlMs) {
         lock.lock();
         try {
             var currentTimeMs = time.milliseconds();
             var expirationTimeMs = currentTimeMs + ttlMs;
-            var entry = new Entry(topicName, errorMessage, expirationTimeMs);
-            byTopic.put(topicName, entry);
-            expiryQueue.add(entry);
-
-            // Clean up expired entries and enforce capacity
-            while (!expiryQueue.isEmpty() &&
-                    (expiryQueue.peek().expirationTimeMs <= currentTimeMs || byTopic.size() > maxSize)) {
-                var evicted = expiryQueue.poll();
-                var current = byTopic.get(evicted.topicName);
-                if (current != null && current == evicted) {
-                    byTopic.remove(evicted.topicName);
-                }
-            }
+            errorMessageByTopic.forEach((topicName, errorMessage) -> {
+                var entry = new Entry(topicName, errorMessage, expirationTimeMs);
+                byTopic.put(topicName, entry);
+                expiryQueue.add(entry);
+                // Evict per entry so oversized batches cannot grow the cache far beyond its configured capacity.
+                evictExpiredOrOverCapacity(currentTimeMs);
+            });
+            // Clean up expired entries even when the batch has no errors to add.
+            evictExpiredOrOverCapacity(currentTimeMs);
         } finally {
             lock.unlock();
+        }
+    }
+
+    private void evictExpiredOrOverCapacity(long currentTimeMs) {
+        while (!expiryQueue.isEmpty() &&
+                (expiryQueue.peek().expirationTimeMs <= currentTimeMs || byTopic.size() > maxSize)) {
+            var evicted = expiryQueue.poll();
+            var current = byTopic.get(evicted.topicName);
+            if (current != null && current == evicted) {
+                byTopic.remove(evicted.topicName);
+            }
         }
     }
 
@@ -87,15 +94,5 @@ class ExpiringErrorCache {
             }
         }
         return result;
-    }
-
-    void clear() {
-        lock.lock();
-        try {
-            byTopic.clear();
-            expiryQueue.clear();
-        } finally {
-            lock.unlock();
-        }
     }
 }

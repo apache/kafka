@@ -19,10 +19,13 @@
   "listeners": ["broker", "controller"],
   "name": "AlterPartitionReassignmentsRequest",
   // Version 1 adds the ability to allow/disallow changing the replication factor as part of the request.
-  "validVersions": "0-1",
+  // Version 2 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-2",
   "flexibleVersions": "0+",
   "headerVersions": {
-    "0+": "2"
+    "0-1": "2",
+    "2+": "3"
   },
   "fields": [
     { "name": "TimeoutMs", "type": "int32", "versions": "0+", "default": "60000",

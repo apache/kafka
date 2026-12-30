@@ -42,10 +42,8 @@ public class ShareAcknowledgeRequest extends AbstractRequest {
                                                                   Map<TopicIdPartition, List<ShareAcknowledgeRequestData.AcknowledgementBatch>> acknowledgementsMap) {
             ShareAcknowledgeRequestData data = new ShareAcknowledgeRequestData();
             data.setGroupId(groupId);
-            if (metadata != null) {
-                data.setMemberId(metadata.memberId().toString());
-                data.setShareSessionEpoch(metadata.epoch());
-            }
+            data.setMemberId(metadata.memberId().toString());
+            data.setShareSessionEpoch(metadata.epoch());
             data.setIsRenewAck(isRenewAck);
 
             ShareAcknowledgeRequestData.AcknowledgeTopicCollection ackTopics = new ShareAcknowledgeRequestData.AcknowledgeTopicCollection();

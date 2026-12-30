@@ -23,7 +23,6 @@ import org.apache.kafka.common.acl.AclBinding;
 import org.apache.kafka.common.acl.AclBindingFilter;
 import org.apache.kafka.common.errors.NotControllerException;
 import org.apache.kafka.common.errors.TimeoutException;
-import org.apache.kafka.common.metrics.Gauge;
 import org.apache.kafka.common.metrics.Monitorable;
 import org.apache.kafka.common.metrics.PluginMetrics;
 import org.apache.kafka.common.metrics.Sensor;
@@ -65,9 +64,9 @@ public class StandardAuthorizer implements ClusterMetadataAuthorizer, Monitorabl
     private final CompletableFuture<Void> initialLoadFuture = new CompletableFuture<>();
 
     /**
-     * The current data. We use a read-write lock to synchronize reads and writes to the data. We
-     * expect one writer and multiple readers accessing the ACL data, and we use the lock to make
-     * sure we have consistent reads when writer tries to change the data.
+     * The current data. There is a single writer (the metadata loader thread) and multiple
+     * readers (the request handler threads). Incremental ACL changes are published through the
+     * volatile aclCache field in StandardAuthorizerData.
      */
     private volatile StandardAuthorizerData data = StandardAuthorizerData.createEmpty();
 
@@ -158,11 +157,6 @@ public class StandardAuthorizer implements ClusterMetadataAuthorizer, Monitorabl
     }
 
     @Override
-    public int aclCount() {
-        return data.aclCount();
-    }
-
-    @Override
     public void close() throws IOException {
         // Complete the initialLoadFuture, if it hasn't been completed already.
         initialLoadFuture.completeExceptionally(new TimeoutException("The authorizer was " +
@@ -241,7 +235,7 @@ public class StandardAuthorizer implements ClusterMetadataAuthorizer, Monitorabl
 
             metrics.addMetric(
                     metrics.metricName("acls-total-count", "The number of acls defined", new LinkedHashMap<>()),
-                    (Gauge<Integer>) (config, now) -> aclCount());
+                    (config, now) -> data.aclCount());
         }
 
         private void recordAuthorizerMetrics(AuthorizationResult authorizationResult) {

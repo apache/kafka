@@ -68,7 +68,7 @@ public class StreamsGroupTopologyDescriptionRequestManagerTest {
         when(membershipManager.groupId()).thenReturn(GROUP_ID);
         when(membershipManager.memberId()).thenReturn(MEMBER_ID);
         streamsRebalanceData = new StreamsRebalanceData(
-            UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), Map::of, Map::of
+            UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
         manager = new StreamsGroupTopologyDescriptionRequestManager(
             logContext, time, RETRY_BACKOFF_MS, RETRY_BACKOFF_MAX_MS,
@@ -258,6 +258,7 @@ public class StreamsGroupTopologyDescriptionRequestManagerTest {
     public void testTerminalErrorsClearFlag() {
         for (final Errors error : new Errors[]{
             Errors.STREAMS_TOPOLOGY_DESCRIPTION_UPDATE_FAILED,
+            Errors.STREAMS_INVALID_TOPOLOGY_EPOCH,
             Errors.INVALID_REQUEST,
             Errors.UNSUPPORTED_VERSION,
             Errors.GROUP_ID_NOT_FOUND,

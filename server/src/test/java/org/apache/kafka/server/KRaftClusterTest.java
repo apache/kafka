@@ -72,7 +72,6 @@ import org.apache.kafka.server.authorizer.AuthorizerServerInfo;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
 import org.apache.kafka.server.common.KRaftVersion;
 import org.apache.kafka.server.common.MetadataVersion;
-import org.apache.kafka.server.config.ReplicationConfigs;
 import org.apache.kafka.server.log.remote.storage.RemoteLogManagerConfig;
 import org.apache.kafka.server.quota.ClientQuotaCallback;
 import org.apache.kafka.server.quota.ClientQuotaType;
@@ -88,7 +87,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.File;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -134,83 +132,6 @@ public class KRaftClusterTest {
     private static final Logger LOG_2 = LoggerFactory.getLogger(KRaftClusterTest.class.getCanonicalName() + "2");
 
     @Test
-    public void testCreateClusterAndClose() throws Exception {
-        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
-            new TestKitNodes.Builder()
-                .setNumBrokerNodes(1)
-                .setNumControllerNodes(1)
-                .build())
-            .build()) {
-            cluster.format();
-            cluster.startup();
-        }
-    }
-
-    @Test
-    public void testCreateClusterAndRestartBrokerNode() throws Exception {
-        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
-            new TestKitNodes.Builder()
-                .setNumBrokerNodes(1)
-                .setNumControllerNodes(1)
-                .build())
-            .build()) {
-            cluster.format();
-            cluster.startup();
-            var broker = cluster.brokers().values().iterator().next();
-            broker.shutdown();
-            broker.startup();
-        }
-    }
-
-    @Test
-    public void testClusterWithLowerCaseListeners() throws Exception {
-        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
-            new TestKitNodes.Builder()
-                .setNumBrokerNodes(1)
-                .setBrokerListenerName(new ListenerName("external"))
-                .setNumControllerNodes(3)
-                .build())
-            .build()) {
-            cluster.format();
-            cluster.startup();
-            cluster.brokers().forEach((brokerId, broker) -> {
-                assertEquals(List.of("external://localhost:0"), broker.config().get(SocketServerConfigs.LISTENERS_CONFIG));
-                assertEquals("external", broker.config().get(ReplicationConfigs.INTER_BROKER_LISTENER_NAME_CONFIG));
-                assertEquals("external:PLAINTEXT,CONTROLLER:PLAINTEXT", broker.config().get(SocketServerConfigs.LISTENER_SECURITY_PROTOCOL_MAP_CONFIG));
-            });
-            TestUtils.waitForCondition(() -> cluster.brokers().get(0).brokerState() == BrokerState.RUNNING,
-                "Broker never made it to RUNNING state.");
-            TestUtils.waitForCondition(() -> cluster.raftManagers().get(0).client().leaderAndEpoch().leaderId().isPresent(),
-                "RaftManager was not initialized.");
-            try (Admin admin = cluster.admin()) {
-                assertEquals(cluster.nodes().clusterId(),
-                    admin.describeCluster().clusterId().get());
-            }
-        }
-    }
-
-    @Test
-    public void testCreateClusterAndWaitForBrokerInRunningState() throws Exception {
-        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
-            new TestKitNodes.Builder()
-                .setNumBrokerNodes(1)
-                .setNumControllerNodes(1)
-                .build())
-            .build()) {
-            cluster.format();
-            cluster.startup();
-            TestUtils.waitForCondition(() -> cluster.brokers().get(0).brokerState() == BrokerState.RUNNING,
-                "Broker never made it to RUNNING state.");
-            TestUtils.waitForCondition(() -> cluster.raftManagers().get(0).client().leaderAndEpoch().leaderId().isPresent(),
-                "RaftManager was not initialized.");
-            try (Admin admin = cluster.admin()) {
-                assertEquals(cluster.nodes().clusterId(),
-                    admin.describeCluster().clusterId().get());
-            }
-        }
-    }
-
-    @Test
     public void testRemoteLogManagerInstantiation() throws Exception {
         try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
             new TestKitNodes.Builder()
@@ -231,22 +152,6 @@ public class KRaftClusterTest {
         }
     }
 
-    @Test
-    public void testAuthorizerFailureFoundInControllerStartup() throws Exception {
-        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
-            new TestKitNodes.Builder()
-                .setNumControllerNodes(3).build())
-            .setConfigProp("authorizer.class.name", BadAuthorizer.class.getName())
-            .build()) {
-            cluster.format();
-            ExecutionException exception = assertThrows(ExecutionException.class,
-                cluster::startup);
-            assertEquals("java.lang.IllegalStateException: test authorizer exception",
-                exception.getMessage());
-            cluster.fatalFaultHandler().setIgnore(true);
-        }
-    }
-
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     public void testReconfigureControllerClientQuotas(boolean combinedController) throws Exception {
@@ -261,7 +166,6 @@ public class KRaftClusterTest {
             .build()) {
             cluster.format();
             cluster.startup();
-            cluster.waitForReadyBrokers();
             assertConfigValue(cluster, 0);
 
             try (Admin admin = cluster.admin()) {
@@ -300,7 +204,6 @@ public class KRaftClusterTest {
             .build()) {
             cluster.format();
             cluster.startup();
-            cluster.waitForReadyBrokers();
 
             assertFoobarValue(cluster, 0);
 
@@ -442,7 +345,6 @@ public class KRaftClusterTest {
                 .build()).build()) {
             cluster.format();
             cluster.startup();
-            cluster.waitForReadyBrokers();
             TestUtils.waitForCondition(() -> brokerIsUnfenced(clusterImage(cluster, 1), 0),
                 "Timed out waiting for broker 0 to be unfenced.");
             cluster.brokers().get(0).shutdown();
@@ -577,7 +479,6 @@ public class KRaftClusterTest {
                 .build()).build()) {
             cluster.format();
             cluster.startup();
-            cluster.waitForReadyBrokers();
 
             try (Admin admin = cluster.admin()) {
                 // Create the topic.
@@ -673,7 +574,6 @@ public class KRaftClusterTest {
                 .build()).build()) {
             cluster.format();
             cluster.startup();
-            cluster.waitForReadyBrokers();
 
             try (Admin admin = cluster.admin()) {
                 Map<ConfigResource, Collection<AlterConfigOp>> brokerConfigs = Map.of(
@@ -792,7 +692,6 @@ public class KRaftClusterTest {
                 .build()).build()) {
             cluster.format();
             cluster.startup();
-            cluster.waitForReadyBrokers();
 
             try (Admin admin = cluster.admin()) {
                 LOG.debug("setting log4j");
@@ -865,7 +764,6 @@ public class KRaftClusterTest {
                 .build()).build()) {
             cluster.format();
             cluster.startup();
-            cluster.waitForReadyBrokers();
 
             try (Admin admin = createAdminClient(cluster, false)) {
                 QuorumInfo quorumInfo = admin.describeMetadataQuorum(new DescribeMetadataQuorumOptions()).quorumInfo().get();
@@ -931,7 +829,6 @@ public class KRaftClusterTest {
                 .build()).build()) {
             cluster.format();
             cluster.startup();
-            cluster.waitForReadyBrokers();
 
             try (Admin admin = createAdminClient(cluster, true)) {
                 QuorumInfo quorumInfo = admin.describeMetadataQuorum(new DescribeMetadataQuorumOptions()).quorumInfo().get();
@@ -981,7 +878,6 @@ public class KRaftClusterTest {
                 .build()).build()) {
             cluster.format();
             cluster.startup();
-            cluster.waitForReadyBrokers();
 
             try (Admin admin = cluster.admin()) {
                 admin.updateFeatures(
@@ -1011,7 +907,6 @@ public class KRaftClusterTest {
             .build()) {
             cluster.format();
             cluster.startup();
-            cluster.waitForReadyBrokers();
             TestUtils.waitForCondition(() -> cluster.brokers().get(0).brokerState() == BrokerState.RUNNING,
                 "Broker never made it to RUNNING state.");
             TestUtils.waitForCondition(() -> cluster.raftManagers().get(0).client().leaderAndEpoch().leaderId().isPresent(),
@@ -1049,7 +944,7 @@ public class KRaftClusterTest {
                 .findFirst()
                 .get();
             var port = controller.socketServer().boundPort(
-                ListenerName.normalised(controller.config().controllerListeners().head().listener()));
+                ListenerName.normalised(controller.config().controllerListeners().get(0).listener()));
 
             // shutdown active controller
             controller.shutdown();
@@ -1119,7 +1014,6 @@ public class KRaftClusterTest {
                 .build()).build()) {
             cluster.format();
             cluster.startup();
-            cluster.waitForReadyBrokers();
         }
     }
 
@@ -1136,7 +1030,6 @@ public class KRaftClusterTest {
             cluster.format();
             cluster.startup();
             var controller = cluster.controllers().values().iterator().next();
-            controller.controller().waitForReadyBrokers(3).get();
             TestUtils.retryOnExceptionWithTimeout(60000, () -> {
                 var latch = pause((QuorumController) controller.controller());
                 Thread.sleep(1001);
@@ -1171,14 +1064,13 @@ public class KRaftClusterTest {
             .build()) {
             cluster.format();
             cluster.startup();
-            TestUtils.retryOnExceptionWithTimeout(60000, () -> {
-                var controller = cluster.controllers().values().iterator().next();
-                var registeredControllers = controller.registrationsPublisher().controllers();
-                assertEquals(3, registeredControllers.size(), "Expected 3 controller registrations");
-                registeredControllers.values().forEach(registration -> {
-                    assertNotNull(registration.listeners().get("CONTROLLER"));
-                    assertNotEquals(0, registration.listeners().get("CONTROLLER").port());
-                });
+            // startup() now waits for all controllers to be registered, so no retry is needed here.
+            var controller = cluster.controllers().values().iterator().next();
+            var registeredControllers = controller.registrationsPublisher().controllers();
+            assertEquals(3, registeredControllers.size(), "Expected 3 controller registrations");
+            registeredControllers.values().forEach(registration -> {
+                assertNotNull(registration.listeners().get("CONTROLLER"));
+                assertNotEquals(0, registration.listeners().get("CONTROLLER").port());
             });
         }
     }
@@ -1412,7 +1304,6 @@ public class KRaftClusterTest {
                 .setNumControllerNodes(3).build()).build()) {
             cluster.format();
             cluster.startup();
-            cluster.waitForReadyBrokers();
             TestUtils.waitForCondition(() -> cluster.brokers().get(0).brokerState() == BrokerState.RUNNING,
                 "Broker never made it to RUNNING state.");
             TestUtils.waitForCondition(() -> cluster.raftManagers().get(0).client().leaderAndEpoch().leaderId().isPresent(),
@@ -1449,11 +1340,9 @@ public class KRaftClusterTest {
                 .setNumControllerNodes(1)
                 .setBaseDirectory(baseDirectory)
                 .build())
-            .setDeleteOnClose(false)
             .build()) {
             cluster.format();
             cluster.startup();
-            cluster.waitForReadyBrokers();
         }
         var oldBootstrapMetadata = BootstrapMetadata.fromRecords(
             List.of(
@@ -1475,48 +1364,6 @@ public class KRaftClusterTest {
                 .setBootstrapMetadata(oldBootstrapMetadata)
                 .build()).build()) {
             cluster.startup();
-            cluster.waitForReadyBrokers();
-        }
-    }
-
-    public static class BadAuthorizer implements Authorizer {
-        // Default constructor needed for reflection object creation
-        public BadAuthorizer() {
-        }
-
-        @Override
-        public Map<Endpoint, ? extends CompletionStage<Void>> start(AuthorizerServerInfo serverInfo) {
-            throw new IllegalStateException("test authorizer exception");
-        }
-
-        @Override
-        public List<AuthorizationResult> authorize(AuthorizableRequestContext requestContext, List<Action> actions) {
-            return null;
-        }
-
-        @Override
-        public List<? extends CompletionStage<AclCreateResult>> createAcls(AuthorizableRequestContext requestContext,
-            List<AclBinding> aclBindings) {
-            return null;
-        }
-
-        @Override
-        public List<? extends CompletionStage<AclDeleteResult>> deleteAcls(AuthorizableRequestContext requestContext,
-            List<AclBindingFilter> aclBindingFilters) {
-            return null;
-        }
-
-        @Override
-        public Iterable<AclBinding> acls(AclBindingFilter filter) {
-            return null;
-        }
-
-        @Override
-        public void close() throws IOException {
-        }
-
-        @Override
-        public void configure(Map<String, ?> configs) {
         }
     }
 

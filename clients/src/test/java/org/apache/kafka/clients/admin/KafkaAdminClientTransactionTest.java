@@ -16,6 +16,8 @@
  */
 package org.apache.kafka.clients.admin;
 
+import org.apache.kafka.clients.ClientRequest;
+import org.apache.kafka.clients.MockClient;
 import org.apache.kafka.common.Cluster;
 import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.Node;
@@ -32,6 +34,7 @@ import org.apache.kafka.common.message.MetadataResponseData.MetadataResponsePart
 import org.apache.kafka.common.message.MetadataResponseData.MetadataResponseTopic;
 import org.apache.kafka.common.message.WriteTxnMarkersResponseData;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.requests.AbstractRequest;
 import org.apache.kafka.common.requests.DescribeProducersRequest;
 import org.apache.kafka.common.requests.DescribeProducersResponse;
 import org.apache.kafka.common.requests.DescribeTransactionsRequest;
@@ -53,6 +56,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -507,6 +512,44 @@ public class KafkaAdminClientTransactionTest extends KafkaAdminClientTestBase {
 
             ListTransactionsResult result = env.adminClient().listTransactions();
             assertEquals(new HashSet<>(expected), new HashSet<>(result.all().get()));
+        }
+    }
+
+    @Test
+    public void testListTransactionsWhenBrokerIsMissingFromCachedMetadata() throws Exception {
+        // The cached metadata of the admin client does not have broker 2, but the brokers report it.
+        Cluster cachedCluster = mockCluster(2, 0);
+        Cluster currentCluster = mockCluster(3, 0);
+
+        MockTime time = new MockTime();
+        try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(time, cachedCluster,
+                newStrMap(AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, "5000"))) {
+            MockClient mockClient = env.kafkaClient();
+            KafkaFuture<Collection<TransactionListing>> all = env.adminClient().listTransactions().all();
+
+            // Answer every request the admin client sends: the broker lookup and the metadata refresh see all
+            // three brokers, and each broker reports one transaction.
+            TestUtils.waitForCondition(() -> {
+                time.sleep(20);
+                for (ClientRequest request : new ArrayList<>(mockClient.requests())) {
+                    AbstractRequest body = request.requestBuilder().build();
+                    if (body instanceof MetadataRequest) {
+                        mockClient.respondToRequest(request, prepareMetadataResponse(currentCluster, Errors.NONE));
+                    } else if (body instanceof ListTransactionsRequest) {
+                        ListTransactionsResponseData data = new ListTransactionsResponseData()
+                            .setErrorCode(Errors.NONE.code());
+                        data.transactionStates().add(new ListTransactionsResponseData.TransactionState()
+                            .setTransactionalId("txn-" + request.destination())
+                            .setProducerId(1L)
+                            .setTransactionState(TransactionState.ONGOING.toString()));
+                        mockClient.respondToRequest(request, new ListTransactionsResponse(data));
+                    }
+                }
+                return all.isDone();
+            }, "Timed out waiting for listTransactions to complete");
+
+            assertEquals(Set.of("txn-0", "txn-1", "txn-2"), all.get().stream()
+                .map(TransactionListing::transactionalId).collect(Collectors.toSet()));
         }
     }
 

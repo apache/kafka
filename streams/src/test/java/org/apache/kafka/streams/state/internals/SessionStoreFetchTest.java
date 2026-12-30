@@ -288,7 +288,7 @@ public class SessionStoreFetchTest {
         return builder.build();
     }
 
-    private Materialized<String, Long, SessionStore<Bytes, byte[]>> getStoreConfig(final StoreType type, final boolean cachingEnabled, final boolean loggingEnabled) {
+    private Materialized<String, Long, SessionStore<Bytes, byte[]>> getStoreConfig(final StoreType type, final boolean loggingEnabled, final boolean cachingEnabled) {
         final Supplier<SessionBytesStoreSupplier> createStore = () -> {
             if (type == StoreType.InMemory) {
                 return Stores.inMemorySessionStore(STORE_NAME, Duration.ofMillis(RETENTION_MS));
