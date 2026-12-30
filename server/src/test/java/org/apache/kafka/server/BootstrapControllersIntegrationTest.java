@@ -42,6 +42,8 @@ import org.apache.kafka.common.acl.AclOperation;
 import org.apache.kafka.common.acl.AclPermissionType;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.config.TopicConfig;
+import org.apache.kafka.common.errors.InvalidConfigurationException;
+import org.apache.kafka.common.errors.InvalidRequestException;
 import org.apache.kafka.common.errors.InvalidUpdateVersionException;
 import org.apache.kafka.common.errors.MismatchedEndpointTypeException;
 import org.apache.kafka.common.errors.UnsupportedEndpointTypeException;
@@ -60,6 +62,7 @@ import org.apache.kafka.metadata.authorizer.StandardAuthorizer;
 import org.apache.kafka.network.SocketServerConfigs;
 import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.config.QuotaConfig;
+import org.apache.kafka.server.config.ServerLogConfigs;
 import org.apache.kafka.test.TestUtils;
 
 import java.util.Collection;
@@ -80,6 +83,7 @@ import static org.apache.kafka.server.config.ServerConfigs.AUTHORIZER_CLASS_NAME
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -266,6 +270,32 @@ public class BootstrapControllersIntegrationTest {
                 // Verify MAX_CONNECTION_CREATION_RATE_CONFIG is also updated
                 // The default config value should be used (per-broker config doesn't set this)
                 verifySocketServerMaxConnectionCreationRateUpdated(node, Integer.parseInt(defaultConnectionRateValue));
+            }
+        }
+    }
+
+    @ClusterTest
+    public void testInvalidBrokerConfigValuesAreRejectedByControllers(ClusterInstance clusterInstance) throws Exception {
+        testInvalidBrokerConfigValuesAreRejected(clusterInstance, true);
+    }
+
+    @ClusterTest
+    public void testInvalidBrokerConfigValuesAreRejected(ClusterInstance clusterInstance) throws Exception {
+        testInvalidBrokerConfigValuesAreRejected(clusterInstance, false);
+    }
+
+    private void testInvalidBrokerConfigValuesAreRejected(ClusterInstance clusterInstance, boolean usingBootstrapControllers) throws Exception {
+        try (Admin admin = Admin.create(adminConfig(clusterInstance, usingBootstrapControllers))) {
+            Class<? extends Throwable> expectedException = usingBootstrapControllers ?
+                InvalidConfigurationException.class : InvalidRequestException.class;
+            ConfigResource resource = new ConfigResource(BROKER, "");
+            for (String name : List.of(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, ServerLogConfigs.LOG_RETENTION_TIME_MILLIS_CONFIG)) {
+                ExecutionException exception = assertThrows(ExecutionException.class, () -> admin.incrementalAlterConfigs(Map.of(
+                    resource, List.of(new AlterConfigOp(new ConfigEntry(name, "garbage"), AlterConfigOp.OpType.SET))
+                )).all().get(1, TimeUnit.MINUTES), name + " accepted an invalid value");
+                assertInstanceOf(expectedException, exception.getCause());
+                assertTrue(exception.getCause().getMessage().contains("Invalid value garbage for configuration " + name),
+                    exception.getCause().getMessage());
             }
         }
     }
