@@ -30,10 +30,12 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * {@code MetricsLedger} records the {@link MetricName}s and {@link Sensor}s that are created
- * using the internal {@link Metrics} instance in a ledger. Then, in {@link #close()}, the
- * ledger is reviewed and each of the {@link MetricName}s and {@link Sensor}s are removed from
- * the underlying {@link Metrics} instance.
+ * {@code MetricsLedger} records the {@link Sensor}s created, and the metrics added directly (via
+ * {@link #addMetric(MetricName, Measurable)} or {@link #addMetricIfAbsent(MetricName, MetricConfig, MetricValueProvider)}),
+ * using the internal {@link Metrics} instance. Then, in {@link #close()}, each of those {@link Sensor}s and
+ * metrics is removed from the underlying {@link Metrics} instance. The metrics of a {@link Sensor} are removed
+ * along with it. {@link #metricName(String, String, String)} and {@link #metricInstance(MetricNameTemplate, Map)}
+ * only create names and record nothing, so a name must be registered through one of the above to be cleaned up.
  *
  * <p/>
  *
