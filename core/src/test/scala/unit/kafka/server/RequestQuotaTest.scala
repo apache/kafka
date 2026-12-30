@@ -733,6 +733,12 @@ class RequestQuotaTest extends BaseRequestTest {
               .setGroupId("test-share-group")
               .setMemberId(Uuid.randomUuid().toString))
 
+        case ApiKeys.TXN_SHARE_ACKNOWLEDGE =>
+          new TxnShareAcknowledgeRequest.Builder(new TxnShareAcknowledgeRequestData(), true)
+
+        case ApiKeys.TXN_COMPLETE =>
+          new TxnCompleteRequest.Builder(new TxnCompleteRequestData(), true)
+
         case ApiKeys.ADD_RAFT_VOTER =>
           new AddRaftVoterRequest.Builder(new AddRaftVoterRequestData(), true)
 
