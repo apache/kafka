@@ -1683,10 +1683,10 @@ public class SharePartitionManagerTest {
         when(sp.acknowledgeTransactional(any(), any(), anyLong(), anyShort(), any())).thenReturn(CompletableFuture.completedFuture(null));
         Uuid acquisitionId = Uuid.randomUuid();
 
-        acknowledgeTransactional(tp, sp, List.of(
+        assertEquals(Errors.NONE, acknowledgeTransactional(tp, sp, List.of(
             transactionalBatch(acquisitionId, 10, 14, 1, 0, 0, 3, 1),
             transactionalBatch(acquisitionId, 20, 24, 0),
-            transactionalBatch(acquisitionId, 30, 34, 1))).join();
+            transactionalBatch(acquisitionId, 30, 34, 1))));
 
         verify(sp).acknowledge("member", List.of(
             new ShareAcknowledgementBatch(11, 12, List.of((byte) 0)),
@@ -1703,10 +1703,8 @@ public class SharePartitionManagerTest {
         SharePartition sp = mock(SharePartition.class);
         when(sp.acknowledge(any(), any())).thenReturn(CompletableFuture.failedFuture(new InvalidRecordStateException("gap")));
 
-        CompletableFuture<Void> result = acknowledgeTransactional(tp, sp,
-            List.of(transactionalBatch(Uuid.randomUuid(), 10, 14, 0)));
-
-        TestUtils.assertFutureThrows(InvalidRecordStateException.class, result);
+        assertEquals(Errors.INVALID_RECORD_STATE, acknowledgeTransactional(tp, sp,
+            List.of(transactionalBatch(Uuid.randomUuid(), 10, 14, 0))));
         verify(sp, never()).acknowledgeTransactional(any(), any(), anyLong(), anyShort(), any());
     }
 
@@ -1720,19 +1718,52 @@ public class SharePartitionManagerTest {
             transactionalBatch(Uuid.randomUuid(), 10, 14, 0, 1),
             transactionalBatch(Uuid.randomUuid(), 14, 10, 0));
 
-        TestUtils.assertFutureThrows(InvalidRecordStateException.class, acknowledgeTransactional(tp, sp, batches));
+        assertEquals(Errors.INVALID_RECORD_STATE, acknowledgeTransactional(tp, sp, batches));
 
         verify(sp).acknowledgeTransactional("member", "txn", 42L, (short) 7, batches);
         verify(sp, never()).acknowledge(any(), any());
     }
 
     @Test
-    public void testAcknowledgeTransactionalUnknownSharePartition() {
-        sharePartitionManager = SharePartitionManagerBuilder.builder().withBrokerTopicStats(brokerTopicStats).build();
+    public void testAcknowledgeTransactionalUpdatesMetrics() throws Exception {
+        Uuid topicId = Uuid.randomUuid();
+        TopicIdPartition staged = new TopicIdPartition(topicId, new TopicPartition("foo", 0));
+        TopicIdPartition refused = new TopicIdPartition(topicId, new TopicPartition("foo", 1));
+        TopicIdPartition unknown = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("bar", 0));
+        SharePartition sp0 = mock(SharePartition.class);
+        SharePartition sp1 = mock(SharePartition.class);
+        when(sp0.acknowledge(any(), any())).thenReturn(CompletableFuture.completedFuture(null));
+        when(sp0.acknowledgeTransactional(any(), any(), anyLong(), anyShort(), any())).thenReturn(CompletableFuture.completedFuture(null));
+        when(sp1.acknowledgeTransactional(any(), any(), anyLong(), anyShort(), any()))
+            .thenReturn(CompletableFuture.failedFuture(new InvalidRecordStateException("not acquired")));
+        SharePartitionCache partitionCache = new SharePartitionCache();
+        partitionCache.put(new SharePartitionKey("grp", staged), sp0);
+        partitionCache.put(new SharePartitionKey("grp", refused), sp1);
+        ShareGroupMetrics shareGroupMetrics = new ShareGroupMetrics(time);
+        sharePartitionManager = SharePartitionManagerBuilder.builder()
+            .withPartitionCache(partitionCache)
+            .withShareGroupMetrics(shareGroupMetrics)
+            .withBrokerTopicStats(brokerTopicStats)
+            .build();
 
-        TestUtils.assertFutureThrows(NotLeaderOrFollowerException.class, sharePartitionManager.acknowledgeTransactional("grp",
-            "member", new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0)), "txn", 42L, (short) 7,
-            List.of(transactionalBatch(Uuid.randomUuid(), 10, 14, 1))));
+        Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData> result = sharePartitionManager.acknowledgeTransactional(
+            "grp", "member", "txn", 42L, (short) 7, Map.of(
+                staged, List.of(transactionalBatch(Uuid.randomUuid(), 10, 14, 1), transactionalBatch(Uuid.randomUuid(), 15, 18, 3, 0, 1, 1)),
+                refused, List.of(transactionalBatch(Uuid.randomUuid(), 0, 99, 1)),
+                unknown, List.of(transactionalBatch(Uuid.randomUuid(), 0, 99, 1)))).join();
+
+        assertEquals(Errors.NONE.code(), result.get(staged).errorCode());
+        assertEquals(Errors.INVALID_RECORD_STATE.code(), result.get(refused).errorCode());
+        assertEquals("not acquired", result.get(refused).errorMessage());
+        assertEquals(Errors.NOT_LEADER_OR_FOLLOWER.code(), result.get(unknown).errorCode());
+        assertEquals(7, shareGroupMetrics.recordAcknowledgementMeter(AcknowledgeType.ACCEPT.id).count());
+        assertEquals(1, shareGroupMetrics.recordAcknowledgementMeter(AcknowledgeType.REJECT.id).count());
+        validateBrokerTopicStatsMetrics(
+            brokerTopicStats,
+            new TopicMetrics(0, 0, 2, 2),
+            Map.of("foo", new TopicMetrics(0, 0, 1, 1), "bar", new TopicMetrics(0, 0, 1, 1))
+        );
+        shareGroupMetrics.close();
     }
 
     @Test
@@ -3496,14 +3527,15 @@ public class SharePartitionManagerTest {
             "Found unexpected reaper threads with name containing: " + TIMER_NAME_PREFIX);
     }
 
-    private CompletableFuture<Void> acknowledgeTransactional(TopicIdPartition tp, SharePartition sp, List<AcknowledgementBatch> batches) {
+    private Errors acknowledgeTransactional(TopicIdPartition tp, SharePartition sp, List<AcknowledgementBatch> batches) {
         SharePartitionCache partitionCache = new SharePartitionCache();
         partitionCache.put(new SharePartitionKey("grp", tp), sp);
         sharePartitionManager = SharePartitionManagerBuilder.builder()
             .withPartitionCache(partitionCache)
             .withBrokerTopicStats(brokerTopicStats)
             .build();
-        return sharePartitionManager.acknowledgeTransactional("grp", "member", tp, "txn", 42L, (short) 7, batches);
+        return Errors.forCode(sharePartitionManager.acknowledgeTransactional("grp", "member", "txn", 42L, (short) 7,
+            Map.of(tp, batches)).join().get(tp).errorCode());
     }
 
     private static AcknowledgementBatch transactionalBatch(Uuid acquisitionId, long firstOffset, long lastOffset, int... types) {

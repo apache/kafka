@@ -3834,33 +3834,41 @@ class KafkaApis(val requestChannel: RequestChannel,
     }
 
     val topicNames = metadataCache.topicIdsToNames()
-    val responses = data.topics.asScala.map { topic =>
+    val topicErrors = mutable.Map.empty[Uuid, Errors]
+    val acknowledgeTopics = new util.HashMap[TopicIdPartition, util.List[TxnShareAcknowledgeRequestData.AcknowledgementBatch]]()
+    def topicIdPartition(topicId: Uuid, partition: Int) =
+      new TopicIdPartition(topicId, new TopicPartition(topicNames.get(topicId), partition))
+
+    data.topics.forEach { topic =>
       val topicName = topicNames.get(topic.topicId)
-      val topicError = if (topicName == null) Errors.UNKNOWN_TOPIC_ID
-      else if (!authHelper.authorize(request.context, READ, TOPIC, topicName)) Errors.TOPIC_AUTHORIZATION_FAILED
-      else Errors.NONE
-      val results = topic.partitions.asScala.map { partition =>
-        val staged = if (topicError == Errors.NONE) {
-          val source = new TopicIdPartition(topic.topicId, new TopicPartition(topicName, partition.partitionIndex))
-          sharePartitionManager.acknowledgeTransactional(data.groupId, data.memberId, source,
-            data.transactionalId, data.producerId, data.producerEpoch, partition.acknowledgementBatches)
-        } else {
-          CompletableFuture.failedFuture[Void](topicError.exception)
+      if (topicName == null) {
+        topicErrors += topic.topicId -> Errors.UNKNOWN_TOPIC_ID
+      } else if (!authHelper.authorize(request.context, READ, TOPIC, topicName)) {
+        topicErrors += topic.topicId -> Errors.TOPIC_AUTHORIZATION_FAILED
+      } else {
+        topic.partitions.forEach { partition =>
+          acknowledgeTopics.put(topicIdPartition(topic.topicId, partition.partitionIndex), partition.acknowledgementBatches)
         }
-        staged.handle[TxnShareAcknowledgeResponseData.TxnShareAcknowledgePartitionResponse] { (_, failure) =>
-          val error = if (failure == null) Errors.NONE else Errors.forException(failure)
-          new TxnShareAcknowledgeResponseData.TxnShareAcknowledgePartitionResponse()
-            .setPartitionIndex(partition.partitionIndex).setErrorCode(error.code)
-        }
-      }
-      CompletableFuture.allOf(results.toArray: _*).thenApply[TxnShareAcknowledgeResponseData.TxnShareAcknowledgeTopicResponse] { _ =>
-        new TxnShareAcknowledgeResponseData.TxnShareAcknowledgeTopicResponse()
-          .setTopicId(topic.topicId).setPartitions(results.iterator.map(_.join()).toList.asJava)
       }
     }
-    CompletableFuture.allOf(responses.toArray: _*).thenApply[Unit] { _ =>
+
+    sharePartitionManager.acknowledgeTransactional(data.groupId, data.memberId, data.transactionalId, data.producerId,
+      data.producerEpoch, acknowledgeTopics).thenApply[Unit] { results =>
       val response = new TxnShareAcknowledgeResponseData()
-      response.responses.addAll(responses.iterator.map(_.join()).toList.asJava)
+      data.topics.forEach { topic =>
+        val partitions = topic.partitions.asScala.map { partition =>
+          val partitionResponse = new TxnShareAcknowledgeResponseData.TxnShareAcknowledgePartitionResponse()
+            .setPartitionIndex(partition.partitionIndex)
+          topicErrors.get(topic.topicId) match {
+            case Some(error) => partitionResponse.setErrorCode(error.code)
+            case None =>
+              val result = results.get(topicIdPartition(topic.topicId, partition.partitionIndex))
+              partitionResponse.setErrorCode(result.errorCode).setErrorMessage(result.errorMessage)
+          }
+        }
+        response.responses.add(new TxnShareAcknowledgeResponseData.TxnShareAcknowledgeTopicResponse()
+          .setTopicId(topic.topicId).setPartitions(partitions.toList.asJava))
+      }
       requestHelper.sendMaybeThrottle(request, new TxnShareAcknowledgeResponse(response))
     }
   }

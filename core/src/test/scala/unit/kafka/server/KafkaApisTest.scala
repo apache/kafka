@@ -8575,17 +8575,19 @@ class KafkaApisTest extends Logging {
     authorizeResource(authorizer, AclOperation.WRITE, ResourceType.TRANSACTIONAL_ID, "txn", AuthorizationResult.ALLOWED)
     authorizeResource(authorizer, AclOperation.READ, ResourceType.TOPIC, "foo", AuthorizationResult.ALLOWED)
     authorizeResource(authorizer, AclOperation.READ, ResourceType.TOPIC, "bar", AuthorizationResult.DENIED)
-    val staged = new CompletableFuture[Void]()
-    when(sharePartitionManager.acknowledgeTransactional(any(), any(), any(), any(), anyLong, anyShort, any()))
-      .thenReturn(staged)
-      .thenReturn(CompletableFuture.failedFuture[Void](Errors.INVALID_RECORD_STATE.exception))
+    val foo1 = new TopicIdPartition(foo.topicId, 1, "foo")
+    val staged = new CompletableFuture[util.Map[TopicIdPartition, ShareAcknowledgeResponseData.PartitionData]]()
+    when(sharePartitionManager.acknowledgeTransactional(any(), any(), any(), anyLong, anyShort, any())).thenReturn(staged)
     val data = txnShareAcknowledgeData(foo.topicId -> Seq(0, 1), bar.topicId -> Seq(0), unknown -> Seq(0))
     val request = buildRequest(new TxnShareAcknowledgeRequest.Builder(data).build(0))
 
     kafkaApis = createKafkaApis(authorizer = Some(authorizer))
     kafkaApis.handleTxnShareAcknowledgeRequest(request)
     verify(requestChannel, never()).sendResponse(any(), any())
-    staged.complete(null)
+    staged.complete(util.Map.of(
+      foo, new ShareAcknowledgeResponseData.PartitionData(),
+      foo1, new ShareAcknowledgeResponseData.PartitionData().setPartitionIndex(1)
+        .setErrorCode(Errors.INVALID_RECORD_STATE.code).setErrorMessage("not acquired")))
 
     val response = verifyNoThrottling[TxnShareAcknowledgeResponse](request).data
     assertEquals(Errors.NONE.code, response.errorCode)
@@ -8593,12 +8595,14 @@ class KafkaApisTest extends Logging {
       Errors.forCode(response.responses.find(topicId).partitions.get(partition).errorCode)
     assertEquals(Errors.NONE, error(foo.topicId, 0))
     assertEquals(Errors.INVALID_RECORD_STATE, error(foo.topicId, 1))
+    assertEquals("not acquired", response.responses.find(foo.topicId).partitions.get(1).errorMessage)
     assertEquals(Errors.TOPIC_AUTHORIZATION_FAILED, error(bar.topicId, 0))
     assertEquals(Errors.UNKNOWN_TOPIC_ID, error(unknown, 0))
     verify(sharePartitionManager).acknowledgeSessionUpdate("group", data.memberId, 1, request.context.connectionId)
-    verify(sharePartitionManager).acknowledgeTransactional("group", data.memberId, foo, "txn", 42L, 7.toShort,
-      data.topics.find(foo.topicId).partitions.find(0).acknowledgementBatches)
-    verify(sharePartitionManager, times(2)).acknowledgeTransactional(any(), any(), any(), any(), anyLong, anyShort, any())
+    val fooPartitions = data.topics.find(foo.topicId).partitions
+    verify(sharePartitionManager).acknowledgeTransactional("group", data.memberId, "txn", 42L, 7.toShort, util.Map.of(
+      foo, fooPartitions.find(0).acknowledgementBatches,
+      foo1, fooPartitions.find(1).acknowledgementBatches))
   }
 
   @Test
@@ -8649,7 +8653,7 @@ class KafkaApisTest extends Logging {
     kafkaApis = createKafkaApis(authorizer = authorizer)
     kafkaApis.handleTxnShareAcknowledgeRequest(request)
     assertEquals(expected.code, verifyNoThrottling[TxnShareAcknowledgeResponse](request).data.errorCode)
-    verify(sharePartitionManager, never()).acknowledgeTransactional(any(), any(), any(), any(), anyLong, anyShort, any())
+    verify(sharePartitionManager, never()).acknowledgeTransactional(any(), any(), any(), anyLong, anyShort, any())
   }
 
   private def txnShareAcknowledgeData(topics: (Uuid, Seq[Int])*): TxnShareAcknowledgeRequestData = {
