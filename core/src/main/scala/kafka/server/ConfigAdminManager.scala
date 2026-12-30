@@ -180,7 +180,7 @@ class ConfigAdminManager(nodeId: Int,
     try {
       validateBrokerConfigChange(configProps, configResource)
     } catch {
-      case t: Throwable => error(s"validation of configProps $configProps for $configResource failed with exception", t)
+      case t: Throwable => error(s"validation of configProps ${toLoggableProps(configResource, configProps).mkString(",")} for $configResource failed with exception", t)
         throw t
     }
   }
