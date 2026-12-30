@@ -28,8 +28,10 @@ import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.DeleteShareGroupStateResponseData;
 import org.apache.kafka.common.message.FindCoordinatorResponseData;
 import org.apache.kafka.common.message.InitializeShareGroupStateResponseData;
+import org.apache.kafka.common.message.ReadShareGroupStateRequestData;
 import org.apache.kafka.common.message.ReadShareGroupStateResponseData;
 import org.apache.kafka.common.message.ReadShareGroupStateSummaryResponseData;
+import org.apache.kafka.common.message.WriteShareGroupStateRequestData;
 import org.apache.kafka.common.message.WriteShareGroupStateResponseData;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
@@ -77,10 +79,12 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntSupplier;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -1669,6 +1673,105 @@ class PersisterStateManagerTest {
             .map(PersisterStateManager.WriteStateHandler::result).toArray(CompletableFuture[]::new)).get();
 
         TestUtils.waitForCondition(isBatchingSuccess::get, TestUtils.DEFAULT_MAX_WAIT_MS, 10L, () -> "unable to verify batching");
+    }
+
+    @Test
+    public void testFencedWritesAreBatched() {
+        String groupId = "group1";
+        Uuid topicId = Uuid.randomUuid();
+        PersisterStateManager stateManager = PersisterStateManagerBuilder.builder()
+            .withCacheHelper(getCoordinatorCacheHelper(new Node(1, HOST, PORT)))
+            .build();
+
+        List<WriteShareGroupStateRequestData.PartitionData> writes = IntStream.range(0, 3)
+            .mapToObj(PersisterStateManagerTest::fencedWrite).toList();
+        writes.forEach(write -> stateManager.enqueue(
+            stateManager.new FencedWriteStateHandler(groupId, topicId, write, new CompletableFuture<>())));
+
+        // The first write is sent at once. The others are collected until its response arrives.
+        RequestAndCompletionHandler first = onlyRequest(stateManager.generateRequests());
+        assertEquals(List.of(writes.get(0)), writtenPartitions(first));
+        assertTrue(stateManager.generateRequests().isEmpty());
+        assertTrue(stateManager.generateRequests().isEmpty());
+        first.handler.onComplete(writeStateClientResponse(new WriteShareGroupStateResponseData()
+            .setResults(List.of(writeStateResult(topicId, writePartitionResult(0, Errors.NONE))))));
+        assertEquals(writes.subList(1, 3), writtenPartitions(onlyRequest(stateManager.generateRequests())));
+    }
+
+    @Test
+    public void testFencedReadsAreBatched() {
+        String groupId = "group1";
+        Uuid topicId = Uuid.randomUuid();
+        PersisterStateManager stateManager = PersisterStateManagerBuilder.builder()
+            .withCacheHelper(getCoordinatorCacheHelper(new Node(1, HOST, PORT)))
+            .build();
+
+        List<ReadShareGroupStateRequestData.PartitionData> reads = IntStream.range(0, 3)
+            .mapToObj(partition -> new ReadShareGroupStateRequestData.PartitionData()
+                .setPartition(partition)
+                .setLeaderEpoch(2)
+                .setExpectedWriterGeneration(Uuid.randomUuid())
+                .setNewWriterGeneration(Uuid.randomUuid())).toList();
+        reads.forEach(read -> stateManager.enqueue(stateManager.new FencedReadStateHandler(groupId, topicId, read.partition(),
+            read.leaderEpoch(), read.expectedWriterGeneration(), read.newWriterGeneration(), new CompletableFuture<>())));
+
+        RequestAndCompletionHandler first = onlyRequest(stateManager.generateRequests());
+        assertTrue(stateManager.generateRequests().isEmpty());
+        assertTrue(stateManager.generateRequests().isEmpty());
+        first.handler.onComplete(null);
+        AbstractRequest.Builder<?> second = onlyRequest(stateManager.generateRequests()).request;
+        assertEquals(2, second.oldestAllowedVersion());
+        assertEquals(reads.subList(1, 3), ((ReadShareGroupStateRequest) second.build()).data().topics().get(0).partitions());
+    }
+
+    @Test
+    public void testTransactionalWriteDoesNotHoldBackTheQueue() {
+        KafkaClient client = mock(KafkaClient.class);
+        PersisterStateManager stateManager = PersisterStateManagerBuilder.builder()
+            .withKafkaClient(client)
+            .withCacheHelper(getCoordinatorCacheHelper(new Node(1, HOST, PORT)))
+            .build();
+        for (int partition = 0; partition < 2; partition++) {
+            stateManager.enqueue(stateManager.new TransactionalWriteStateHandler("group1", Uuid.randomUuid(), fencedWrite(partition),
+                "txn", 17L, (short) 2, new CompletableFuture<>()));
+        }
+        verify(client, times(2)).wakeup();
+
+        // The network client may not send this request yet, because the coordinator has not answered an earlier one.
+        // The next write can be for another coordinator, so the thread has to continue without a response.
+        WriteShareGroupStateRequest request = (WriteShareGroupStateRequest) onlyRequest(stateManager.generateRequests()).request.build();
+        assertEquals("txn", request.data().transactionalId());
+        assertEquals(17L, request.data().producerId());
+        assertEquals((short) 2, request.data().producerEpoch());
+        assertEquals(List.of(fencedWrite(0)), request.data().topics().get(0).partitions());
+        verify(client, times(3)).wakeup();
+        onlyRequest(stateManager.generateRequests());
+    }
+
+    private static final Uuid STATE_INCARNATION_ID = Uuid.randomUuid();
+    private static final Uuid WRITER_GENERATION = Uuid.randomUuid();
+
+    private static WriteShareGroupStateRequestData.PartitionData fencedWrite(int partition) {
+        return new WriteShareGroupStateRequestData.PartitionData()
+            .setPartition(partition)
+            .setStateEpoch(1)
+            .setLeaderEpoch(2)
+            .setStartOffset(5)
+            .setDeliveryCompleteCount(3)
+            .setStateIncarnationId(STATE_INCARNATION_ID)
+            .setWriterGeneration(WRITER_GENERATION)
+            .setStateBatches(List.of(new WriteShareGroupStateRequestData.StateBatch()
+                .setFirstOffset(5).setLastOffset(9).setDeliveryCount((short) 1).setDeliveryState((byte) 2)));
+    }
+
+    private static RequestAndCompletionHandler onlyRequest(Collection<RequestAndCompletionHandler> requests) {
+        assertEquals(1, requests.size());
+        return requests.iterator().next();
+    }
+
+    private static List<WriteShareGroupStateRequestData.PartitionData> writtenPartitions(RequestAndCompletionHandler request) {
+        assertEquals(3, request.request.oldestAllowedVersion());
+        return ((WriteShareGroupStateRequest) request.request.build()).data().topics().get(0).partitions();
     }
 
     private static WriteShareGroupStateResponseData.PartitionResult writePartitionResult(int partition, Errors error) {

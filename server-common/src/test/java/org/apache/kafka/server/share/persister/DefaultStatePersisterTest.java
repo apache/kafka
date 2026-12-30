@@ -53,6 +53,8 @@ import org.apache.kafka.server.util.timer.Timer;
 import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -672,8 +674,9 @@ class DefaultStatePersisterTest {
         assertEquals(expectedResultMap, resultMap);
     }
 
-    @Test
-    public void testTransactionalStateWriteRetriesTheSameIntent() throws Exception {
+    @ParameterizedTest
+    @EnumSource(value = Errors.class, names = {"CONCURRENT_TRANSACTIONS", "COORDINATOR_LOAD_IN_PROGRESS"})
+    public void testTransactionalStateWriteRetriesTheSameIntent(Errors conflict) throws Exception {
         MockTime time = new MockTime();
         MockTimer timer = new MockTimer(time);
         MockClient client = new MockClient(time);
@@ -699,7 +702,7 @@ class DefaultStatePersisterTest {
                 .setTopicId(key.topicId()).setPartitions(List.of(partition))));
         MockClient.RequestMatcher sameIntent = request -> request.version() == 3 && expected.equals(request.data());
         client.prepareResponseFrom(sameIntent, new WriteShareGroupStateResponse(WriteShareGroupStateResponse.toErrorResponseData(
-            key.topicId(), key.partition(), Errors.CONCURRENT_TRANSACTIONS, null)), coordinator);
+            key.topicId(), key.partition(), conflict, null)), coordinator);
         client.prepareResponseFrom(sameIntent, new WriteShareGroupStateResponse(WriteShareGroupStateResponse.toResponseData(
             key.topicId(), key.partition())), coordinator);
 
@@ -708,7 +711,8 @@ class DefaultStatePersisterTest {
             CompletableFuture<Void> result = persister.writeFencedState(key, partition, "task", 5, (short) 7);
             TestUtils.waitForCondition(() -> timer.size() == 1, "The transactional write did not schedule a retry");
             assertFalse(result.isDone());
-            assertTrue(timer.advanceClock(PersisterStateManager.REQUEST_BACKOFF_MAX_MS + 1));
+            // The conflict is short, hence the retry comes long before the regular backoff of a second or more.
+            assertTrue(timer.advanceClock(15));
             result.get(10L, TimeUnit.SECONDS);
         } finally {
             persister.stop();
