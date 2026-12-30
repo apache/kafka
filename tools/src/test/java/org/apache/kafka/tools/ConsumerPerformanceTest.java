@@ -18,6 +18,7 @@ package org.apache.kafka.tools;
 
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.MockConsumer;
 import org.apache.kafka.clients.consumer.internals.AutoOffsetResetStrategy;
 import org.apache.kafka.common.TopicPartition;
@@ -28,6 +29,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.File;
 import java.io.IOException;
@@ -35,6 +38,9 @@ import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.function.Function;
@@ -303,6 +309,43 @@ public class ConsumerPerformanceTest {
 
         String err = ToolsTestUtils.captureStandardErr(() -> ConsumerPerformance.run(args, consumerCreator));
         assertTrue(Utils.isBlank(err), "Should be no stderr message, but was \"" + err + "\"");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "true, false, 2147483647", "true, true, 2147483647",
+        "false, false, 2147483647", "false, true, 2147483647",
+        "true, false, 1", "true, true, 1"
+    })
+    public void testDetailedStatsIncludeFinalPartialInterval(boolean detailed, boolean timeout, long reportingInterval) {
+        List<String> args = new ArrayList<>(List.of(
+            "--bootstrap-server", "localhost:9092",
+            "--topic", "test",
+            "--num-records", timeout ? "3" : "2",
+            "--timeout", "1",
+            "--reporting-interval", Long.toString(reportingInterval)
+        ));
+        if (detailed)
+            args.add("--show-detailed-stats");
+        MockConsumer<byte[], byte[]> consumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name());
+        TopicPartition partition = new TopicPartition("test", 0);
+        consumer.schedulePollTask(() -> {
+            if (reportingInterval == 1)
+                Utils.sleep(5);
+            consumer.rebalance(List.of(partition));
+            consumer.updateBeginningOffsets(Map.of(partition, 0L));
+            consumer.addRecord(new ConsumerRecord<>("test", 0, 0, null, new byte[1024 * 1024]));
+            consumer.addRecord(new ConsumerRecord<>("test", 0, 1, null, new byte[1024 * 1024]));
+        });
+
+        String output = ToolsTestUtils.captureStandardOut(() -> ConsumerPerformance.run(args.toArray(String[]::new), properties -> consumer));
+        List<String> stats = output.lines().filter(line -> !line.startsWith("WARNING:")).toList();
+        assertEquals(reportingInterval == 1 ? 3 : 2, stats.size(), output);
+        String[] fields = stats.get(stats.size() - 1).split(", ");
+        assertEquals(stats.get(0).split(", ").length, fields.length);
+        assertEquals("2.0000", fields[2]);
+        assertEquals("2", fields[4]);
+        assertEquals(timeout, output.contains("WARNING: Exiting before consuming the expected number of records"));
     }
 
     @Test
