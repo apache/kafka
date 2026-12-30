@@ -2017,12 +2017,14 @@ public class ReplicationControlManager {
             throw new UnknownServerException("Invalid state: topic " + topic.name() +
                 " appears to have no partition 0.");
         }
-        if (partitionInfo.replicas.length > Short.MAX_VALUE) {
+        // During a reassignment, replicas also contains the replicas being removed.
+        int targetReplicaCount = partitionInfo.replicas.length - partitionInfo.removingReplicas.length;
+        if (targetReplicaCount > Short.MAX_VALUE) {
             throw new UnknownServerException("Invalid replication factor " +
-                partitionInfo.replicas.length + ": expected a number equal to less than " +
+                targetReplicaCount + ": expected a number equal to less than " +
                 Short.MAX_VALUE);
         }
-        short replicationFactor = (short) partitionInfo.replicas.length;
+        short replicationFactor = (short) targetReplicaCount;
         int startPartitionId = topicInfo.parts.size();
 
         List<PartitionAssignment> partitionAssignments;
