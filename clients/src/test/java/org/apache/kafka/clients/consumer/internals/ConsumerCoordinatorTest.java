@@ -96,6 +96,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -106,6 +107,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -1159,6 +1161,73 @@ public abstract class ConsumerCoordinatorTest {
         assertNull(rebalanceListener.revoked);
         assertEquals(1, rebalanceListener.assignedCount);
         assertEquals(getAdded(owned, assigned), rebalanceListener.assigned);
+    }
+
+    @Test
+    public void testLeaderAssignmentIgnoresMetadataRequestedBeforeNewTopics() {
+        final String consumerId = "leader";
+        final String otherConsumerId = "follower";
+        final MetadataResponse topic1Metadata = RequestTestUtils.metadataUpdateWith(1, singletonMap(topic1, 1));
+        final Queue<Runnable> metadataUpdates = new ArrayDeque<>();
+        client = new MockClient(time, new MockClient.MockMetadataUpdater() {
+            @Override
+            public List<Node> fetchNodes() {
+                return metadata.fetch().nodes();
+            }
+
+            @Override
+            public boolean isUpdateNeeded() {
+                return metadata.updateRequested();
+            }
+
+            @Override
+            public void update(Time time, MockClient.MetadataUpdate update) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public void updateWithCurrentMetadata(Time time) {
+                metadataUpdates.remove().run();
+            }
+        });
+        consumerClient = new ConsumerNetworkClient(new LogContext(), client, metadata, time, retryBackoffMs,
+            requestTimeoutMs, Integer.MAX_VALUE);
+
+        final Set<String> assignableTopics = new HashSet<>();
+        final MockPartitionAssignor assignor = new MockPartitionAssignor(singletonList(protocol)) {
+            @Override
+            public Map<String, List<TopicPartition>> assign(Map<String, Integer> partitionsPerTopic,
+                                                            Map<String, Subscription> subscriptions) {
+                assignableTopics.addAll(partitionsPerTopic.keySet());
+                return super.assign(partitionsPerTopic, subscriptions);
+            }
+        };
+        assignor.prepare(Map.of(consumerId, singletonList(t1p), otherConsumerId, singletonList(t2p)));
+
+        try (ConsumerCoordinator coordinator = buildCoordinator(rebalanceConfig, new Metrics(), singletonList(assignor),
+            false, subscriptions)) {
+            subscriptions.subscribe(singleton(topic1));
+            metadata.updateWithCurrentRequestVersion(topic1Metadata, false, time.milliseconds());
+            client.prepareResponse(groupCoordinatorResponse(node, Errors.NONE));
+            coordinator.ensureCoordinatorReady(time.timer(Long.MAX_VALUE));
+
+            // The response to a metadata request which was sent before the leader found out that another
+            // member is subscribed to topic2 arrives first
+            final int olderRequestVersion = metadata.newMetadataRequestAndVersion(time.milliseconds()).requestVersion;
+            metadataUpdates.add(() -> metadata.update(olderRequestVersion, topic1Metadata, false, time.milliseconds()));
+            metadataUpdates.add(() -> metadata.updateWithCurrentRequestVersion(metadataResponse, false, time.milliseconds()));
+
+            client.prepareResponse(joinGroupLeaderResponse(1, consumerId,
+                Map.of(consumerId, singletonList(topic1), otherConsumerId, singletonList(topic2)), Errors.NONE));
+            client.prepareResponse(syncGroupResponse(singletonList(t1p), Errors.NONE));
+            // Advance the time while polling so that an unexpected second rebalance does not block the test
+            client.advanceTimeDuringPoll(true);
+            final boolean joined = coordinator.joinGroupIfNeeded(time.timer(requestTimeoutMs));
+
+            assertEquals(Set.of(topic1, topic2), assignableTopics);
+            assertTrue(joined);
+            assertTrue(metadataUpdates.isEmpty());
+        }
     }
 
     @Test

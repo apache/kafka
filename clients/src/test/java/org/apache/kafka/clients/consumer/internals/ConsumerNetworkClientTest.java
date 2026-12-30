@@ -45,6 +45,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -71,6 +72,30 @@ public class ConsumerNetworkClientTest {
     private MockClient client = new MockClient(time, metadata);
     private ConsumerNetworkClient consumerClient = new ConsumerNetworkClient(new LogContext(),
             client, metadata, time, 100, 1000, Integer.MAX_VALUE);
+
+    @Test
+    public void testEnsureFreshMetadataIgnoresResponseToOlderRequest() {
+        MetadataResponse response = RequestTestUtils.metadataUpdateWith(1, Collections.singletonMap("topic", 1));
+        int olderRequestVersion = metadata.newMetadataRequestAndVersion(time.milliseconds()).requestVersion;
+        AtomicBoolean olderResponseReceived = new AtomicBoolean();
+        client = new MockClient(time, metadata) {
+            @Override
+            public List<ClientResponse> poll(long timeoutMs, long now) {
+                if (olderResponseReceived.compareAndSet(false, true))
+                    metadata.update(olderRequestVersion, response, false, now);
+                time.sleep(timeoutMs);
+                return Collections.emptyList();
+            }
+        };
+        consumerClient = new ConsumerNetworkClient(new LogContext(), client, metadata, time, 100, 1000, Integer.MAX_VALUE);
+
+        metadata.requestUpdateForNewTopics();
+        assertFalse(consumerClient.ensureFreshMetadata(time.timer(1000)));
+        assertTrue(olderResponseReceived.get());
+
+        metadata.updateWithCurrentRequestVersion(response, false, time.milliseconds());
+        assertTrue(consumerClient.ensureFreshMetadata(time.timer(0)));
+    }
 
     @Test
     public void send() {
