@@ -23,13 +23,13 @@ import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
+import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig;
 import org.apache.kafka.coordinator.mirror.ClusterMirrorBrokerConfig;
 import org.apache.kafka.coordinator.share.ShareCoordinatorConfig;
 import org.apache.kafka.coordinator.transaction.TransactionLogConfig;
 import org.apache.kafka.network.SocketServer;
 import org.apache.kafka.network.SocketServerConfigs;
 import org.apache.kafka.server.DynamicThreadPool;
-import org.apache.kafka.server.log.remote.storage.RemoteLogManagerConfig;
 import org.apache.kafka.server.metrics.MetricConfigs;
 import org.apache.kafka.storage.internals.log.LogCleaner;
 
@@ -61,7 +61,8 @@ public class DynamicBrokerConfig {
     private static final Set<String> CLUSTER_LEVEL_LISTENER_CONFIGS = Set.of(
             SocketServerConfigs.MAX_CONNECTIONS_CONFIG,
             SocketServerConfigs.MAX_CONNECTION_CREATION_RATE_CONFIG,
-            SocketServerConfigs.NUM_NETWORK_THREADS_CONFIG);
+            SocketServerConfigs.NUM_NETWORK_THREADS_CONFIG,
+            BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG);
 
     private static final Set<String> PER_BROKER_CONFIGS = Stream.of(
             DYNAMIC_SECURITY_CONFIGS,
@@ -84,6 +85,7 @@ public class DynamicBrokerConfig {
             DYNAMIC_REPLICATION_CONFIGS,
             List.of(AbstractConfig.CONFIG_PROVIDERS_CONFIG),
             GroupCoordinatorConfig.RECONFIGURABLE_CONFIGS,
+            ShareGroupConfig.RECONFIGURABLE_CONFIGS,
             DynamicClusterMirrorConfig.RECONFIGURABLE_CONFIGS,
             DynamicQuotaConfig.RECONFIGURABLE_CONFIGS,
             ShareCoordinatorConfig.RECONFIGURABLE_CONFIGS)
@@ -264,20 +266,10 @@ public class DynamicBrokerConfig {
                 SocketServerConfigs.MAX_CONNECTION_CREATION_RATE_CONFIG,
 
                 // Network threads
-                SocketServerConfigs.NUM_NETWORK_THREADS_CONFIG);
-    }
+                SocketServerConfigs.NUM_NETWORK_THREADS_CONFIG,
 
-    public static class DynamicRemoteLogConfig {
-        public static final Set<String> RECONFIGURABLE_CONFIGS = Set.of(
-                RemoteLogManagerConfig.REMOTE_LOG_INDEX_FILE_CACHE_TOTAL_SIZE_BYTES_PROP,
-                RemoteLogManagerConfig.REMOTE_FETCH_MAX_WAIT_MS_PROP,
-                RemoteLogManagerConfig.REMOTE_LOG_MANAGER_COPY_MAX_BYTES_PER_SECOND_PROP,
-                RemoteLogManagerConfig.REMOTE_LOG_MANAGER_FETCH_MAX_BYTES_PER_SECOND_PROP,
-                RemoteLogManagerConfig.REMOTE_LIST_OFFSETS_REQUEST_TIMEOUT_MS_PROP,
-                RemoteLogManagerConfig.REMOTE_LOG_MANAGER_COPIER_THREAD_POOL_SIZE_PROP,
-                RemoteLogManagerConfig.REMOTE_LOG_MANAGER_EXPIRATION_THREAD_POOL_SIZE_PROP,
-                RemoteLogManagerConfig.REMOTE_LOG_MANAGER_FOLLOWER_THREAD_POOL_SIZE_PROP,
-                RemoteLogManagerConfig.REMOTE_LOG_READER_THREADS_PROP);
+                // SslTransportLayer configs
+                BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG);
     }
 
     public static class DynamicQuotaConfig {

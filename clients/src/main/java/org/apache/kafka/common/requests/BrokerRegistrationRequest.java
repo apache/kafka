@@ -27,8 +27,8 @@ public class BrokerRegistrationRequest extends AbstractRequest {
     public static class Builder extends AbstractRequest.Builder<BrokerRegistrationRequest> {
         private final BrokerRegistrationRequestData data;
 
-        public Builder(BrokerRegistrationRequestData data) {
-            super(ApiKeys.BROKER_REGISTRATION);
+        public Builder(BrokerRegistrationRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.BROKER_REGISTRATION, enableUnstableLastVersion);
             this.data = data;
         }
 

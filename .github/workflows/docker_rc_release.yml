@@ -35,7 +35,26 @@ jobs:
   release:
     if: github.repository == 'apache/kafka'
     runs-on: ubuntu-latest
+    environment: docker-release
     steps:
+    - name: Validate inputs
+      env:
+        RC_DOCKER_IMAGE: ${{ github.event.inputs.rc_docker_image }}
+        KAFKA_URL: ${{ github.event.inputs.kafka_url }}
+        IMAGE_TYPE: ${{ github.event.inputs.image_type }}
+      run: |
+        if [[ ! "$RC_DOCKER_IMAGE" =~ ^apache/kafka(-native)?:[0-9]+\.[0-9]+\.[0-9]+-rc[0-9]+$ ]]; then
+          echo "Invalid rc_docker_image"
+          exit 1
+        fi
+        if [[ ! "$KAFKA_URL" =~ ^https://(dist\.apache\.org/repos/dist/dev/kafka|archive\.apache\.org/dist/kafka|downloads\.apache\.org/kafka)/[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?/kafka_[0-9.]+-[0-9]+\.[0-9]+\.[0-9]+\.tgz$ ]]; then
+          echo "Invalid kafka_url"
+          exit 1
+        fi
+        if [[ ! "$IMAGE_TYPE" =~ ^(jvm|native)$ ]]; then
+          echo "Invalid image_type"
+          exit 1
+        fi
     - name: Checkout
       uses: actions/checkout@v5
     - name: Set up Python 3.10
@@ -47,9 +66,9 @@ jobs:
         python -m pip install --upgrade pip
         pip install -r docker/requirements.txt
     - name: Set up QEMU
-      uses: docker/setup-qemu-action@1f40c72289eff860ee54a304f1438e3cff362e0a # v4.3.0
+      uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
     - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
     - name: Login to Docker Hub
       uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
       with:
@@ -61,4 +80,4 @@ jobs:
         KAFKA_URL: ${{ github.event.inputs.kafka_url }}
         IMAGE_TYPE: ${{ github.event.inputs.image_type }}
       run: |
-        python docker/docker_release.py $RC_DOCKER_IMAGE --kafka-url $KAFKA_URL --image-type $IMAGE_TYPE
+        python docker/docker_release.py "$RC_DOCKER_IMAGE" --kafka-url "$KAFKA_URL" --image-type "$IMAGE_TYPE"

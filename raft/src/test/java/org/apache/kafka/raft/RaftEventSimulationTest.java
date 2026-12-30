@@ -50,6 +50,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -1375,6 +1376,7 @@ public class RaftEventSimulationTest {
                 .map(node ->
                     new RaftRequest.Inbound(
                         node.channel.listenerName(),
+                        InetAddress.getLoopbackAddress(),
                         correlationId,
                         ApiMessageType
                             .fromApiKey(outbound.data().apiKey())

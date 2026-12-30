@@ -17,11 +17,13 @@
   "apiKey": 27,
   "type": "response",
   "name": "WriteTxnMarkersResponse",
-  "validVersions": "1-2",
+  "validVersions": "1-3",
   // Version 0 was removed in Apache Kafka 4.0, Version 1 is the new baseline.
   //
   // Version 1 enables flexible versions.
   // Version 2 matches WriteTxnMarkersRequest version 2 (KIP-1228).
+  //
+  // Version 3 is the same as version 2 (KIP-1313).
   "flexibleVersions": "1+",
   "headerVersions": {
     "0": "0",

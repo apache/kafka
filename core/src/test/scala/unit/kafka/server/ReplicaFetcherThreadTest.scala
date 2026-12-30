@@ -116,11 +116,15 @@ class ReplicaFetcherThreadTest {
     val testingVersion = MetadataVersion.latestTesting
     assertEquals(
       ApiKeys.FETCH.latestVersion(true),
-      testingVersion.fetchRequestVersion
+      testingVersion.fetchRequestVersion(true)
     )
     assertEquals(
       ApiKeys.LIST_OFFSETS.latestVersion(true),
-      testingVersion.listOffsetRequestVersion
+      testingVersion.listOffsetRequestVersion(true)
+    )
+    assertEquals(
+      ApiKeys.OFFSET_FOR_LEADER_EPOCH.latestVersion(true),
+      testingVersion.offsetForLeaderEpochRequestVersion(true)
     )
   }
 

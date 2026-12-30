@@ -25,16 +25,6 @@ import java.util.Set;
 
 public interface TasksRegistry {
 
-    Map<TaskId, Set<TopicPartition>> drainPendingActiveTasksForTopologies(final Set<String> currentTopologies);
-
-    Map<TaskId, Set<TopicPartition>> drainPendingStandbyTasksForTopologies(final Set<String> currentTopologies);
-
-    void addPendingActiveTasksToCreate(final Map<TaskId, Set<TopicPartition>> pendingTasks);
-
-    void addPendingStandbyTasksToCreate(final Map<TaskId, Set<TopicPartition>> pendingTasks);
-
-    void clearPendingTasksToCreate();
-
     Set<Task> drainPendingTasksToInit();
 
     Set<StreamTask> drainPendingActiveTasksToInit();

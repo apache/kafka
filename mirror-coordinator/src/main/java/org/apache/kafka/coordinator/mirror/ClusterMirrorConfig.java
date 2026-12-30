@@ -46,8 +46,8 @@ import static org.apache.kafka.common.config.ConfigDef.Type.INT;
 import static org.apache.kafka.common.config.ConfigDef.Type.LIST;
 import static org.apache.kafka.common.config.ConfigDef.Type.LONG;
 import static org.apache.kafka.common.config.ConfigDef.Type.STRING;
-import static org.apache.kafka.server.util.MirrorUtils.compilePattern;
-import static org.apache.kafka.server.util.MirrorUtils.compilePatternList;
+import static org.apache.kafka.server.mirror.PatternUtils.compilePattern;
+import static org.apache.kafka.server.mirror.PatternUtils.compilePatternList;
 
 /**
  * Cluster Mirror configurations.

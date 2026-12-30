@@ -29,13 +29,13 @@ import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.server.LeaderEndPoint;
 import org.apache.kafka.server.PartitionFetchState;
 import org.apache.kafka.server.ReplicaState;
-import org.apache.kafka.server.common.CheckpointFile;
 import org.apache.kafka.server.common.OffsetAndEpoch;
 import org.apache.kafka.server.log.remote.storage.RemoteLogManager;
 import org.apache.kafka.server.log.remote.storage.RemoteLogSegmentMetadata;
 import org.apache.kafka.server.log.remote.storage.RemoteStorageException;
 import org.apache.kafka.server.log.remote.storage.RemoteStorageManager;
 import org.apache.kafka.server.log.remote.storage.RemoteStorageNotReadyException;
+import org.apache.kafka.storage.internals.checkpoint.CheckpointFile;
 import org.apache.kafka.storage.internals.checkpoint.LeaderEpochCheckpointFile;
 import org.apache.kafka.storage.internals.log.EpochEntry;
 import org.apache.kafka.storage.internals.log.LogFileUtils;
@@ -152,27 +152,8 @@ public class TierStateMachine {
                                                        RemoteLogSegmentMetadata remoteLogSegmentMetadata) throws IOException, RemoteStorageException {
         try (InputStream inputStream = rlm.storageManager().fetchIndex(remoteLogSegmentMetadata, RemoteStorageManager.IndexType.LEADER_EPOCH);
              BufferedReader bufferedReader = new BufferedReader(new InputStreamReader(inputStream, StandardCharsets.UTF_8))) {
-            CheckpointFile.CheckpointReadBuffer<EpochEntry> readBuffer = new CheckpointFile.CheckpointReadBuffer<>("", bufferedReader, 0, LeaderEpochCheckpointFile.FORMATTER);
-            return readBuffer.read();
+            return CheckpointFile.read("", bufferedReader, 0, LeaderEpochCheckpointFile.FORMATTER);
         }
-    }
-
-    private void buildProducerSnapshotFile(UnifiedLog unifiedLog,
-                                           long nextOffset,
-                                           RemoteLogSegmentMetadata remoteLogSegmentMetadata,
-                                           RemoteLogManager rlm) throws IOException, RemoteStorageException {
-        // Restore producer snapshot
-        File snapshotFile = LogFileUtils.producerSnapshotFile(unifiedLog.dir(), nextOffset);
-        Path tmpSnapshotFile = Paths.get(snapshotFile.getAbsolutePath() + ".tmp");
-        // Copy it to snapshot file in atomic manner.
-        try (InputStream inputStream = rlm.storageManager().fetchIndex(remoteLogSegmentMetadata, RemoteStorageManager.IndexType.PRODUCER_SNAPSHOT)) {
-            Files.copy(inputStream, tmpSnapshotFile, StandardCopyOption.REPLACE_EXISTING);
-        }
-        Utils.atomicMoveWithFallback(tmpSnapshotFile, snapshotFile.toPath(), false);
-
-        // Reload producer snapshots.
-        unifiedLog.producerStateManager().truncateFullyAndReloadSnapshots();
-        unifiedLog.loadProducerState(nextOffset);
     }
 
     /**
@@ -243,7 +224,17 @@ public class TierStateMachine {
         // Assign nextOffset with the offset from which next fetch should happen.
         long nextOffset = remoteLogSegmentMetadata.endOffset() + 1;
 
-        // Truncate the existing local log before restoring the leader epoch cache and producer snapshots.
+        // Read everything needed from remote storage before modifying the local log, so that a failed read
+        // leaves the local log and its leader epoch cache untouched and the next fetch retries this state machine.
+        List<EpochEntry> epochs = readLeaderEpochCheckpoint(rlm, remoteLogSegmentMetadata);
+        // Download the producer snapshot to a temp file. It is moved to the snapshot file after the truncation.
+        File snapshotFile = LogFileUtils.producerSnapshotFile(unifiedLog.dir(), nextOffset);
+        Path tmpSnapshotFile = Paths.get(snapshotFile.getAbsolutePath() + ".tmp");
+        try (InputStream inputStream = rlm.storageManager().fetchIndex(remoteLogSegmentMetadata, RemoteStorageManager.IndexType.PRODUCER_SNAPSHOT)) {
+            Files.copy(inputStream, tmpSnapshotFile, StandardCopyOption.REPLACE_EXISTING);
+        }
+
+        // Truncate the existing local log, then restore the leader epoch cache and the producer snapshot.
         Partition partition = replicaMgr.getPartitionOrException(topicPartition);
         partition.truncateFullyAndStartAt(nextOffset, useFutureLog, Optional.of(leaderLogStartOffset));
         // Increment start offsets
@@ -251,12 +242,16 @@ public class TierStateMachine {
         unifiedLog.maybeIncrementLocalLogStartOffset(nextOffset, LeaderOffsetIncremented);
 
         // Build leader epoch cache.
-        List<EpochEntry> epochs = readLeaderEpochCheckpoint(rlm, remoteLogSegmentMetadata);
         unifiedLog.leaderEpochCache().assign(epochs);
 
         log.info("Updated the epoch cache from remote tier till offset: {} with size: {} for {}", leaderLocalLogStartOffset, epochs.size(), partition);
 
-        buildProducerSnapshotFile(unifiedLog, nextOffset, remoteLogSegmentMetadata, rlm);
+        // Restore producer snapshot. Move it to the snapshot file in atomic manner.
+        Utils.atomicMoveWithFallback(tmpSnapshotFile, snapshotFile.toPath(), false);
+
+        // Reload producer snapshots.
+        unifiedLog.producerStateManager().truncateFullyAndReloadSnapshots();
+        unifiedLog.loadProducerState(nextOffset);
 
         log.debug("Built the leader epoch cache and producer snapshots from remote tier for {}, " +
                         "with active producers size: {}, leaderLogStartOffset: {}, and logEndOffset: {}",

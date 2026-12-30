@@ -44,7 +44,6 @@ import org.apache.kafka.common.utils.internals.ChildFirstClassLoader;
 import org.apache.kafka.common.utils.internals.CloseableIterator;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.common.utils.internals.ThreadUtils;
-import org.apache.kafka.server.common.CheckpointFile;
 import org.apache.kafka.server.common.OffsetAndEpoch;
 import org.apache.kafka.server.common.StopPartition;
 import org.apache.kafka.server.log.remote.TopicPartitionLog;
@@ -59,6 +58,7 @@ import org.apache.kafka.server.purgatory.DelayedRemoteListOffsets;
 import org.apache.kafka.server.purgatory.TopicPartitionOperationKey;
 import org.apache.kafka.server.quota.QuotaType;
 import org.apache.kafka.server.storage.log.FetchIsolation;
+import org.apache.kafka.storage.internals.checkpoint.CheckpointFile;
 import org.apache.kafka.storage.internals.checkpoint.LeaderEpochCheckpointFile;
 import org.apache.kafka.storage.internals.epoch.LeaderEpochFileCache;
 import org.apache.kafka.storage.internals.log.AsyncOffsetReadFutureHolder;
@@ -407,7 +407,11 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         rsmProps.put(BROKER_ID, brokerId);
         rsmProps.put(NODE_ID, brokerId);
         rsm.configure(rsmProps);
-        return Plugin.wrapInstance(rsm, metrics, RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_NAME_PROP);
+
+        RemoteStorageManager plugin = rsm instanceof ClassLoaderAwareRemoteStorageManager rsmWrapper ?
+                rsmWrapper.delegate() : rsm;
+
+        return Plugin.wrapInstance(rsm, metrics, RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_NAME_PROP, plugin.getClass());
     }
 
     RemoteLogMetadataManager createRemoteLogMetadataManager() {
@@ -438,7 +442,11 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         rlmmProps.put("cluster.id", clusterId);
 
         rlmm.configure(rlmmProps);
-        return Plugin.wrapInstance(rlmm, metrics, RemoteLogManagerConfig.REMOTE_LOG_METADATA_MANAGER_CLASS_NAME_PROP);
+
+        RemoteLogMetadataManager plugin = rlmm instanceof ClassLoaderAwareRemoteLogMetadataManager rlmmWrapper ?
+                rlmmWrapper.delegate() : rlmm;
+
+        return Plugin.wrapInstance(rlmm, metrics, RemoteLogManagerConfig.REMOTE_LOG_METADATA_MANAGER_CLASS_NAME_PROP, plugin.getClass());
     }
 
     public RemoteLogMetadataManager remoteLogMetadataManager() {
@@ -498,8 +506,35 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
             // background thread and might emit metrics. So, removing the metrics after marking this node as follower.
             followerPartitions.forEach((tp, __) -> removeRemoteTopicPartitionMetrics(tp));
 
+            filterPartitions(partitionsBecomeLeader)
+                    .forEach(partition -> warnIfLeaderEpochCacheMissesRemoteRange(partition.unifiedLog().get()));
             leaderPartitions.forEach(this::doHandleLeaderPartition);
         }
+    }
+
+    private void warnIfLeaderEpochCacheMissesRemoteRange(UnifiedLog log) {
+        if (isLeaderEpochCacheMissingRemoteEntries(log)) {
+            LOGGER.warn("The leader epoch cache of {} does not cover the remote log range [{}, {}), its earliest entry is {}. " +
+                            "Remote log segments of the missing epochs cannot be read through this replica and may be " +
+                            "deleted as unreferenced.",
+                    log.topicPartition(), log.logStartOffset(), log.localLogStartOffset(),
+                    log.leaderEpochCache().earliestEntry().orElse(null));
+        }
+    }
+
+    /**
+     * Returns true if the log has a remote range [logStartOffset, localLogStartOffset) whose leader epochs are
+     * missing from the leader epoch cache, which happens when the remote log aux state was lost (KAFKA-17249).
+     */
+    // Visible for testing
+    static boolean isLeaderEpochCacheMissingRemoteEntries(UnifiedLog log) {
+        long logStartOffset = log.logStartOffset();
+        if (logStartOffset >= log.localLogStartOffset()) {
+            return false;
+        }
+        return log.leaderEpochCache().earliestEntry()
+                .map(entry -> entry.startOffset() > logStartOffset)
+                .orElse(true);
     }
 
     public void stopLeaderCopyRLMTasks(Set<TopicPartitionLog> partitions) {
@@ -520,8 +555,8 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
 
     /**
      * Stop the remote-log-manager task for the given partitions. And, calls the
-     * {@link RemoteLogMetadataManager#onStopPartitions(Set)} when {@link StopPartition#deleteLocalLog} is true.
-     * Deletes the partitions from the remote storage when {@link StopPartition#deleteRemoteLog} is true.
+     * {@link RemoteLogMetadataManager#onStopPartitions(Set)} when {@link StopPartition#deleteLocalLog()} is true.
+     * Deletes the partitions from the remote storage when {@link StopPartition#deleteRemoteLog()} is true.
      *
      * @param stopPartitions topic partitions that needs to be stopped.
      * @param errorHandler   callback to handle any errors while stopping the partitions.
@@ -530,7 +565,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
                                BiConsumer<TopicPartition, Throwable> errorHandler) {
         LOGGER.debug("Stop partitions: {}", stopPartitions);
         for (StopPartition stopPartition: stopPartitions) {
-            TopicPartition tp = stopPartition.topicPartition;
+            TopicPartition tp = stopPartition.topicPartition();
             try {
                 if (topicIdByPartitionMap.containsKey(tp)) {
                     TopicIdPartition tpId = new TopicIdPartition(topicIdByPartitionMap.get(tp), tp);
@@ -552,7 +587,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
 
                     removeRemoteTopicPartitionMetrics(tpId);
 
-                    if (stopPartition.deleteRemoteLog) {
+                    if (stopPartition.deleteRemoteLog()) {
                         LOGGER.info("Deleting the remote log segments task for partition: {}", tpId);
                         deleteRemoteLogPartition(tpId);
                     }
@@ -568,8 +603,8 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         // We want to remote topicId map and stopPartition on RLMM for deleteLocalLog or stopRLMM partitions because
         // in both case, they all mean the topic will not be held in this broker anymore.
         Set<TopicIdPartition> pendingActionsPartitions = stopPartitions.stream()
-                .filter(sp -> (sp.stopRemoteLogMetadataManager || sp.deleteLocalLog) && topicIdByPartitionMap.containsKey(sp.topicPartition))
-                .map(sp -> new TopicIdPartition(topicIdByPartitionMap.get(sp.topicPartition), sp.topicPartition))
+                .filter(sp -> (sp.stopRemoteLogMetadataManager() || sp.deleteLocalLog()) && topicIdByPartitionMap.containsKey(sp.topicPartition()))
+                .map(sp -> new TopicIdPartition(topicIdByPartitionMap.get(sp.topicPartition()), sp.topicPartition()))
                 .collect(Collectors.toSet());
 
         if (!pendingActionsPartitions.isEmpty()) {
@@ -1924,6 +1959,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
                 enrichedRecordBatch = findFirstBatch(remoteLogInputStream, offset);
                 if (enrichedRecordBatch.batch == null) {
                     Utils.closeQuietly(remoteSegInputStream, "RemoteLogSegmentInputStream");
+                    remoteSegInputStream = null;
                     rlsMetadataOptional = findNextSegmentMetadata(rlsMetadataOptional.get(), logOptional.get().leaderEpochCache());
                 }
             }
@@ -1967,9 +2003,9 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
 
             return fetchDataInfo;
         } finally {
-            if (enrichedRecordBatch.batch != null) {
-                Utils.closeQuietly(remoteSegInputStream, "RemoteLogSegmentInputStream");
-            }
+            // The stream is set to null after it is closed within the loop above, so this closes the
+            // currently-open segment stream exactly once, including when findFirstBatch throws.
+            Utils.closeQuietly(remoteSegInputStream, "RemoteLogSegmentInputStream");
         }
     }
     // for testing
@@ -2304,9 +2340,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
     static ByteBuffer epochEntriesAsByteBuffer(List<EpochEntry> epochEntries) throws IOException {
         ByteArrayOutputStream stream = new ByteArrayOutputStream();
         try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8))) {
-            CheckpointFile.CheckpointWriteBuffer<EpochEntry> writeBuffer =
-                    new CheckpointFile.CheckpointWriteBuffer<>(writer, 0, LeaderEpochCheckpointFile.FORMATTER);
-            writeBuffer.write(epochEntries);
+            CheckpointFile.write(writer, 0, LeaderEpochCheckpointFile.FORMATTER, epochEntries);
             writer.flush();
         }
 

@@ -40,10 +40,15 @@ import org.apache.kafka.common.message.IncrementalAlterConfigsResponseData.{Alte
 import org.apache.kafka.common.protocol.Errors
 import org.apache.kafka.common.protocol.Errors.{INVALID_REQUEST, NONE}
 import org.apache.kafka.common.requests.ApiError
+import org.apache.kafka.common.utils.LogCaptureAppender
 import org.apache.kafka.metadata.MockConfigRepository
+import org.apache.logging.log4j.Level
 import org.junit.jupiter.api.Assertions.{assertEquals, assertFalse, assertTrue}
 import org.junit.jupiter.api.{Assertions, Test}
 import org.slf4j.LoggerFactory
+
+import scala.jdk.CollectionConverters._
+import scala.util.Using
 
 class ConfigAdminManagerTest {
   val logger = LoggerFactory.getLogger(classOf[ConfigAdminManagerTest])
@@ -415,6 +420,31 @@ class ConfigAdminManagerTest {
         setResources(new LAlterConfigsResourceCollection(util.Arrays.asList(
           unknown))),
         (_, _) => true))
+  }
+
+  @Test
+  def testPreprocessIncrementalValidationFailureLogging(): Unit = {
+    val manager = newConfigAdminManager(1)
+    Using.resource(LogCaptureAppender.createAndRegister(classOf[ConfigAdminManager])) { appender =>
+      appender.setClassLogger(classOf[ConfigAdminManager], Level.ERROR)
+      val broker1 = new IAlterConfigsResource().
+        setResourceName("1").
+        setResourceType(BROKER.id()).
+        setConfigs(new IAlterableConfigCollection(util.Arrays.asList(
+          new IAlterableConfig().setName("listener.name.external.ssl.keystore.password").
+            setValue("secret-password").
+            setConfigOperation(OpType.SET.id()),
+          new IAlterableConfig().setName("num.io.threads").
+            setValue("-1").
+            setConfigOperation(OpType.SET.id()))))
+      val result = manager.preprocess(new IncrementalAlterConfigsRequestData().
+        setResources(new IAlterConfigsResourceCollection(util.Arrays.asList(broker1))),
+        (_, _) => true)
+      assertEquals(Errors.INVALID_REQUEST, result.get(broker1).error)
+      val messages = appender.getMessages.asScala
+      assertFalse(messages.exists(_.contains("secret-password")))
+      assertTrue(messages.exists(_.contains("listener.name.external.ssl.keystore.password -> [hidden]")))
+    }
   }
 
   @Test
