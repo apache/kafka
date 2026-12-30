@@ -17,17 +17,18 @@
 package org.apache.kafka.streams.processor.internals;
 
 import org.apache.kafka.clients.admin.MockAdminClient;
+import org.apache.kafka.clients.consumer.CloseOptions.GroupMembershipOperation;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerGroupMetadata;
-import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.InvalidOffsetException;
 import org.apache.kafka.clients.consumer.MockConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.consumer.RebalanceConsumer;
+import org.apache.kafka.clients.consumer.RebalanceListener;
 import org.apache.kafka.clients.consumer.internals.AsyncKafkaConsumer;
 import org.apache.kafka.clients.consumer.internals.AutoOffsetResetStrategy;
-import org.apache.kafka.clients.consumer.internals.MockRebalanceListener;
 import org.apache.kafka.clients.consumer.internals.StreamsRebalanceData;
 import org.apache.kafka.clients.producer.MockProducer;
 import org.apache.kafka.clients.producer.Producer;
@@ -40,6 +41,7 @@ import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.config.TopicConfig;
+import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.errors.InvalidPidMappingException;
 import org.apache.kafka.common.errors.ProducerFencedException;
 import org.apache.kafka.common.errors.TimeoutException;
@@ -52,25 +54,27 @@ import org.apache.kafka.common.metrics.KafkaMetricsContext;
 import org.apache.kafka.common.metrics.Measurable;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.metrics.MetricsContext;
+import org.apache.kafka.common.metrics.MetricsReporter;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.requests.StreamsGroupHeartbeatResponse;
 import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.common.utils.LogCaptureAppender;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.CloseOptions;
 import org.apache.kafka.streams.GroupProtocol;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.StreamsConfig.InternalConfig;
+import org.apache.kafka.streams.TaskMetadata;
 import org.apache.kafka.streams.ThreadMetadata;
-import org.apache.kafka.streams.TopologyConfig;
 import org.apache.kafka.streams.errors.LogAndContinueExceptionHandler;
 import org.apache.kafka.streams.errors.MissingSourceTopicException;
 import org.apache.kafka.streams.errors.StreamsException;
 import org.apache.kafka.streams.errors.TaskCorruptedException;
 import org.apache.kafka.streams.errors.TaskMigratedException;
 import org.apache.kafka.streams.errors.TopologyException;
+import org.apache.kafka.streams.internals.metrics.StreamsThreadMetricsDelegatingReporter;
 import org.apache.kafka.streams.kstream.Consumed;
 import org.apache.kafka.streams.kstream.Materialized;
 import org.apache.kafka.streams.kstream.internals.ConsumedInternal;
@@ -107,9 +111,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.AdditionalAnswers;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
+import org.mockito.MockedConstruction;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -129,11 +137,13 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.BiConsumer;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import static java.util.Collections.emptyMap;
@@ -147,18 +157,11 @@ import static org.apache.kafka.streams.processor.internals.ClientUtils.adminClie
 import static org.apache.kafka.test.StreamsTestUtils.TaskBuilder.statelessTask;
 import static org.apache.kafka.test.TestUtils.DEFAULT_MAX_WAIT_MS;
 import static org.apache.kafka.test.TestUtils.waitForCondition;
-import static org.hamcrest.CoreMatchers.equalTo;
-import static org.hamcrest.CoreMatchers.not;
-import static org.hamcrest.CoreMatchers.startsWith;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.empty;
-import static org.hamcrest.Matchers.is;
-import static org.hamcrest.Matchers.isA;
-import static org.hamcrest.core.IsInstanceOf.instanceOf;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -168,6 +171,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atMostOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
@@ -175,6 +179,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -205,7 +210,10 @@ public class StreamThreadTest {
     @Mock
     private Consumer<byte[], byte[]> consumer;
 
-    private static final BiConsumer<Throwable, Boolean> HANDLER = (e, b) -> {
+    @Mock
+    private RebalanceConsumer rebalanceConsumer;
+
+    private static final java.util.function.Consumer<Throwable> HANDLER = e -> {
         if (e instanceof RuntimeException) {
             throw (RuntimeException) e;
         } else if (e instanceof Error) {
@@ -234,6 +242,7 @@ public class StreamThreadTest {
         final Set<Thread> t = Collections.unmodifiableSet(Thread.getAllStackTraces().keySet());
         assertTrue(t.stream().noneMatch(thread -> thread.getName().contains("TaskExecutor")));
         assertTrue(t.stream().noneMatch(thread -> thread.getName().contains("StateUpdater")));
+        verifyNoInteractions(rebalanceConsumer);
         stateDirectory = null;
     }
 
@@ -248,6 +257,7 @@ public class StreamThreadTest {
     private final TaskId task1 = new TaskId(0, 1);
     private final TaskId task2 = new TaskId(0, 2);
 
+    @SuppressWarnings("deprecation")
     private Properties configProps(final boolean enableEoS, final boolean processingThreadsEnabled) {
         return mkProperties(mkMap(
             mkEntry(StreamsConfig.APPLICATION_ID_CONFIG, APPLICATION_ID),
@@ -308,11 +318,10 @@ public class StreamThreadTest {
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
 
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+            StreamsMetadataState.UNKNOWN_HOST
         );
         return StreamThread.create(
             topologyMetadata,
@@ -325,6 +334,8 @@ public class StreamThreadTest {
             time,
             streamsMetadataState,
             0,
+            -1L,
+            Long.MAX_VALUE,
             stateDirectory,
             new MockStateRestoreListener(),
             new MockStandbyUpdateListener(),
@@ -363,7 +374,7 @@ public class StreamThreadTest {
         thread.setStateListener(stateListener);
         assertEquals(StreamThread.State.CREATED, thread.state());
 
-        final ConsumerRebalanceListener rebalanceListener = thread.rebalanceListener();
+        final RebalanceListener rebalanceListener = thread.rebalanceListener();
 
         final List<TopicPartition> revokedPartitions;
         final List<TopicPartition> assignedPartitions;
@@ -371,7 +382,7 @@ public class StreamThreadTest {
         // revoke nothing
         thread.setState(StreamThread.State.STARTING);
         revokedPartitions = Collections.emptyList();
-        rebalanceListener.onPartitionsRevoked(revokedPartitions);
+        rebalanceListener.onPartitionsRevoked(revokedPartitions, rebalanceConsumer);
 
         assertEquals(StreamThread.State.PARTITIONS_REVOKED, thread.state());
 
@@ -381,7 +392,7 @@ public class StreamThreadTest {
         final MockConsumer<byte[], byte[]> mockConsumer = (MockConsumer<byte[], byte[]>) thread.mainConsumer();
         mockConsumer.assign(assignedPartitions);
         mockConsumer.updateBeginningOffsets(Collections.singletonMap(t1p1, 0L));
-        rebalanceListener.onPartitionsAssigned(assignedPartitions);
+        rebalanceListener.onPartitionsAssigned(assignedPartitions, rebalanceConsumer);
         runOnce(processingThreadsEnabled);
         assertEquals(StreamThread.State.RUNNING, thread.state());
         assertEquals(4, stateListener.numChanges);
@@ -588,7 +599,7 @@ public class StreamThreadTest {
         final TaskId taskId = new TaskId(0, 0);
         final Task runningTask = statelessTask(taskId)
             .inState(Task.State.RUNNING).build();
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
         when(taskManager.allRunningTasks()).thenReturn(Collections.singletonMap(taskId, runningTask));
         when(taskManager.commit(Collections.singleton(runningTask))).thenReturn(0);
 
@@ -618,7 +629,7 @@ public class StreamThreadTest {
         final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
         when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
 
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
@@ -635,6 +646,255 @@ public class StreamThreadTest {
         verify(taskManager, times(2)).maybePurgeCommittedRecords();
     }
 
+    @ParameterizedTest
+    @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+    public void shouldPublishTaskOffsetSumSnapshotOnEveryIteration(final boolean processingThreadsEnabled,
+                                                                   final boolean streamsGroupReady) {
+        // The group coordinator places tasks based on the offsets reported to it, so they have to be published on every
+        // iteration, including the ones that return early because the group is not ready -- which is exactly when a
+        // task may still be restoring.
+        final StreamsConfig config = new StreamsConfig(configProps(false, processingThreadsEnabled));
+        final TaskManager taskManager = mockTaskManager();
+        when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+
+        final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
+            UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY);
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = new StreamThread(
+            mockTime, config, null,
+            mainConsumer, consumer,
+            changelogReader, null, taskManager, null,
+            new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
+            topologyMetadata,
+            PROCESS_ID, CLIENT_ID, new LogContext(""),
+            new AtomicInteger(), new AtomicLong(Long.MAX_VALUE),
+            null, HANDLER, null, Long.MAX_VALUE,
+            Optional.of(streamsRebalanceData), mock(StreamsMetadataState.class), null, -1L
+        ).updateThreadMetadata(adminClientId(CLIENT_ID));
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+
+        thread.setStreamsGroupReady(streamsGroupReady);
+        if (processingThreadsEnabled) {
+            thread.runOnceWithProcessingThreads();
+        } else {
+            thread.runOnceWithoutProcessingThreads();
+        }
+
+        verify(taskManager).maybeUpdateTaskOffsetSumSnapshot();
+    }
+
+    @Test
+    public void shouldNotProcessOrPunctuateWhileUncommittedBytesExceedLimit() {
+        final long maxUncommittedBytesPerThread = 1024L;
+        final StreamsConfig config = new StreamsConfig(configProps(false, false));
+        when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final TaskManager taskManager = mockTaskManager();
+        when(taskManager.totalUncommittedBytes()).thenReturn(maxUncommittedBytesPerThread + 1);
+        // a rebalance is in progress, so the commit is skipped
+        when(taskManager.commit(Mockito.any())).thenReturn(-1);
+
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThread(mainConsumer, taskManager, config, topologyMetadata, maxUncommittedBytesPerThread);
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+        thread.runOnceWithoutProcessingThreads();
+
+        verify(mainConsumer).poll(Mockito.any());
+        verify(taskManager).commit(Mockito.any());
+        verify(taskManager, never()).process(Mockito.anyInt(), Mockito.any());
+        verify(taskManager, never()).punctuate();
+    }
+
+    @Test
+    public void shouldResumeProcessingOnceUncommittedBytesAreCommitted() {
+        final long maxUncommittedBytesPerThread = 1024L;
+        final StreamsConfig config = new StreamsConfig(configProps(false, false));
+        when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final AtomicLong uncommittedBytes = new AtomicLong(maxUncommittedBytesPerThread + 1);
+        final AtomicBoolean rebalanceInProgress = new AtomicBoolean(true);
+        final TaskManager taskManager = mockTaskManager();
+        when(taskManager.totalUncommittedBytes()).thenAnswer(invocation -> uncommittedBytes.get());
+        when(taskManager.commit(Mockito.any())).thenAnswer(invocation -> {
+            if (rebalanceInProgress.get()) {
+                return -1;
+            }
+            uncommittedBytes.set(0L);
+            return 1;
+        });
+
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThread(mainConsumer, taskManager, config, topologyMetadata, maxUncommittedBytesPerThread);
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+
+        thread.runOnceWithoutProcessingThreads();
+        verify(taskManager, never()).process(Mockito.anyInt(), Mockito.any());
+
+        // the rebalance completes: processing stays paused until the commit at the end of this iteration succeeds
+        rebalanceInProgress.set(false);
+        thread.runOnceWithoutProcessingThreads();
+        verify(taskManager, never()).process(Mockito.anyInt(), Mockito.any());
+        verify(taskManager, never()).punctuate();
+
+        thread.runOnceWithoutProcessingThreads();
+        verify(taskManager).process(Mockito.anyInt(), Mockito.any());
+        verify(taskManager).punctuate();
+    }
+
+    @Test
+    public void shouldPauseProcessingThreadsWhileUncommittedBytesExceedLimit() {
+        final long maxUncommittedBytesPerThread = 1024L;
+        final StreamsConfig config = new StreamsConfig(configProps(false, true));
+        when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final AtomicLong uncommittedBytes = new AtomicLong(maxUncommittedBytesPerThread + 1);
+        final AtomicBoolean rebalanceInProgress = new AtomicBoolean(true);
+        final TaskManager taskManager = mockTaskManager();
+        when(taskManager.totalUncommittedBytes()).thenAnswer(invocation -> uncommittedBytes.get());
+        when(taskManager.commit(Mockito.any())).thenAnswer(invocation -> {
+            if (rebalanceInProgress.get()) {
+                return -1;
+            }
+            uncommittedBytes.set(0L);
+            return 1;
+        });
+
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThread(mainConsumer, taskManager, config, topologyMetadata, maxUncommittedBytesPerThread);
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+
+        thread.runOnceWithProcessingThreads();
+        verify(taskManager).commit(Mockito.any());
+        verify(taskManager).setProcessingThreadsPaused(true);
+        verify(taskManager, never()).setProcessingThreadsPaused(false);
+
+        // still paused: the commit is skipped again, and processing threads are not paused a second time
+        thread.runOnceWithProcessingThreads();
+        verify(taskManager).setProcessingThreadsPaused(true);
+        verify(taskManager, never()).setProcessingThreadsPaused(false);
+
+        rebalanceInProgress.set(false);
+        thread.runOnceWithProcessingThreads();
+        verify(taskManager).setProcessingThreadsPaused(false);
+    }
+
+    @Test
+    public void shouldPauseProcessingThreadsWhileUncommittedBytesExceedLimitAndStreamsGroupNotReady() {
+        final long maxUncommittedBytesPerThread = 1024L;
+        final StreamsConfig config = new StreamsConfig(configProps(false, true));
+        when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final AtomicLong uncommittedBytes = new AtomicLong(0L);
+        final TaskManager taskManager = mockTaskManager();
+        when(taskManager.totalUncommittedBytes()).thenAnswer(invocation -> uncommittedBytes.get());
+        when(taskManager.commit(Mockito.any())).thenAnswer(invocation -> {
+            uncommittedBytes.set(0L);
+            return 1;
+        });
+
+        final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
+            UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY);
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = new StreamThread(
+            mockTime, config, null,
+            mainConsumer, consumer,
+            changelogReader, null, taskManager, null,
+            new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
+            topologyMetadata,
+            PROCESS_ID, CLIENT_ID, new LogContext(""),
+            new AtomicInteger(), new AtomicLong(Long.MAX_VALUE),
+            null, HANDLER, null, Long.MAX_VALUE,
+            Optional.of(streamsRebalanceData), mock(StreamsMetadataState.class), null, maxUncommittedBytesPerThread
+        ).updateThreadMetadata(adminClientId(CLIENT_ID));
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+
+        thread.setStreamsGroupReady(true);
+        thread.runOnceWithProcessingThreads();
+        verify(taskManager, never()).setProcessingThreadsPaused(true);
+
+        // the group is no longer ready, but this thread keeps its tasks, so the task executors keep writing to them
+        thread.setStreamsGroupReady(false);
+        uncommittedBytes.set(maxUncommittedBytesPerThread + 1);
+        thread.runOnceWithProcessingThreads();
+        verify(taskManager).setProcessingThreadsPaused(true);
+        verify(taskManager, never()).setProcessingThreadsPaused(false);
+
+        thread.setStreamsGroupReady(true);
+        thread.runOnceWithProcessingThreads();
+        verify(taskManager).setProcessingThreadsPaused(false);
+    }
+
+    @Test
+    public void shouldNotProcessWhenUncommittedBytesPlusLargestStoreExceedLimit() {
+        final long maxUncommittedBytesPerThread = 1024L;
+        final StreamsConfig config = new StreamsConfig(configProps(false, false));
+        when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final TaskManager taskManager = mockTaskManager();
+        when(taskManager.totalUncommittedBytes()).thenReturn(maxUncommittedBytesPerThread - 10);
+        when(taskManager.maxStoreUncommittedBytes()).thenReturn(20L);
+        // a rebalance is in progress, so the commit is skipped
+        when(taskManager.commit(Mockito.any())).thenReturn(-1);
+
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThread(mainConsumer, taskManager, config, topologyMetadata, maxUncommittedBytesPerThread);
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+        thread.runOnceWithoutProcessingThreads();
+
+        verify(mainConsumer).poll(Mockito.any());
+        verify(taskManager).commit(Mockito.any());
+        verify(taskManager, never()).process(Mockito.anyInt(), Mockito.any());
+        verify(taskManager, never()).punctuate();
+    }
+
+    @Test
+    public void shouldProcessWhenUncommittedBytesPlusLargestStoreAreWithinLimit() {
+        final long maxUncommittedBytesPerThread = 1024L;
+        final StreamsConfig config = new StreamsConfig(configProps(false, false));
+        when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final TaskManager taskManager = mockTaskManager();
+        when(taskManager.totalUncommittedBytes()).thenReturn(maxUncommittedBytesPerThread - 30);
+        when(taskManager.maxStoreUncommittedBytes()).thenReturn(20L);
+
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThread(mainConsumer, taskManager, config, topologyMetadata, maxUncommittedBytesPerThread);
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+        thread.runOnceWithoutProcessingThreads();
+
+        verify(taskManager).process(Mockito.anyInt(), Mockito.any());
+        verify(taskManager).punctuate();
+    }
+
     @Test
     public void shouldNotProcessWhenPartitionRevoked() {
         final Properties props = configProps(false, false);
@@ -644,7 +904,7 @@ public class StreamThreadTest {
         final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
         when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
-        final TaskManager taskManager = Mockito.mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
 
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
@@ -665,7 +925,7 @@ public class StreamThreadTest {
         final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
         when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
-        final TaskManager taskManager = Mockito.mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
 
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
@@ -680,6 +940,238 @@ public class StreamThreadTest {
     }
 
     @Test
+    public void shouldPauseNonEmptyPartitionsWhenInputBufferBytesAboveThreshold() {
+        final Properties props = configProps(false, false);
+        final StreamsConfig config = new StreamsConfig(props);
+        when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());
+        final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final TaskManager taskManager = mockTaskManager();
+        final TopicPartition tp = new TopicPartition("topic", 0);
+        when(taskManager.getInputBufferSizeInBytes()).thenReturn(2_000L);
+        when(taskManager.nonEmptyPartitions()).thenReturn(Set.of(tp));
+        when(mainConsumer.assignment()).thenReturn(Set.of(tp));
+
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThreadWithBufferCap(mainConsumer, taskManager, config, topologyMetadata, 1_000L);
+        thread.updateThreadMetadata("admin");
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+        thread.setState(State.RUNNING);
+        runOnce(false);
+
+        Mockito.verify(mainConsumer).pause(Set.of(tp));
+    }
+
+    @Test
+    public void shouldResumeOnlyPartitionsWePausedWhenBytesDropBelowThreshold() {
+        // resume must not undo pauses from rebalance settle / offset reset.
+        final Properties props = configProps(false, false);
+        final StreamsConfig config = new StreamsConfig(props);
+        when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());
+        final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final TaskManager taskManager = mockTaskManager();
+        final TopicPartition pausedByBytes = new TopicPartition("topic", 0);
+        // runOnce 1 stays above the cap (pause fires); runOnce 2 drops below it (resume fires).
+        // The trailing 100L covers any extra reads from the top-of-loop resume check.
+        when(taskManager.getInputBufferSizeInBytes()).thenReturn(2_000L, 2_000L, 100L, 100L, 100L);
+        when(taskManager.nonEmptyPartitions()).thenReturn(Set.of(pausedByBytes));
+        when(taskManager.activeInitializedInputPartitions()).thenReturn(Set.of(pausedByBytes));
+        when(mainConsumer.assignment()).thenReturn(Set.of(pausedByBytes));
+
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThreadWithBufferCap(mainConsumer, taskManager, config, topologyMetadata, 1_000L);
+        thread.updateThreadMetadata("admin");
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+        thread.setState(State.RUNNING);
+        runOnce(false);
+        Mockito.verify(mainConsumer).pause(Set.of(pausedByBytes));
+        runOnce(false);
+        Mockito.verify(mainConsumer).resume(Set.of(pausedByBytes));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void shouldNotResumeUnassignedPartitionsAfterRebalance(final boolean stillAboveBound) {
+        final Properties props = configProps(false, false);
+        final StreamsConfig config = new StreamsConfig(props);
+        when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());
+        final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final TaskManager taskManager = mockTaskManager();
+        final TopicPartition stillOwned = new TopicPartition("topic", 0);
+        final TopicPartition revoked = new TopicPartition("topic", 1);
+        // runOnce 1 stays above the cap (pause both, both still assigned); in runOnce 2 the buffer drops below it, or
+        // stays above it with both partitions drained and blocking their task, but `revoked` has since left the
+        // assignment, so only `stillOwned` is resumed.
+        stubBufferForResume(taskManager, stillAboveBound, Set.of(stillOwned, revoked));
+        when(taskManager.nonEmptyPartitions()).thenReturn(Set.of(stillOwned, revoked), Set.of());
+        when(taskManager.activeInitializedInputPartitions()).thenReturn(Set.of(stillOwned, revoked));
+        // both assigned while pausing; `revoked` gone by the time we resume.
+        when(mainConsumer.assignment()).thenReturn(Set.of(stillOwned, revoked), Set.of(stillOwned));
+
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThreadWithBufferCap(mainConsumer, taskManager, config, topologyMetadata, 1_000L);
+        thread.updateThreadMetadata("admin");
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+        thread.setState(State.RUNNING);
+        runOnce(false);
+        Mockito.verify(mainConsumer).pause(Set.of(stillOwned, revoked));
+        runOnce(false);
+        Mockito.verify(mainConsumer).resume(Set.of(stillOwned));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void shouldNotResumePartitionsPrunedFromBufferOverflowTrackingOnRevoke(final boolean stillAboveBound) {
+        final Properties props = configProps(false, false);
+        final StreamsConfig config = new StreamsConfig(props);
+        when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());
+        final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final TaskManager taskManager = mockTaskManager();
+        final TopicPartition pausedByBytes = new TopicPartition("topic", 0);
+        if (stillAboveBound) {
+            when(taskManager.getInputBufferSizeInBytes()).thenReturn(2_000L);
+            // lenient: only read if the tracking set wrongly still holds the partition
+            lenient().when(taskManager.emptyPartitionsBlockingProcessing()).thenReturn(Set.of(), Set.of(pausedByBytes));
+        } else {
+            when(taskManager.getInputBufferSizeInBytes()).thenReturn(2_000L, 2_000L, 100L, 100L, 100L);
+        }
+        when(taskManager.nonEmptyPartitions()).thenReturn(Set.of(pausedByBytes), Set.of());
+        // lenient: only read if the tracking set wrongly still holds the partition, which then resumes it
+        lenient().when(taskManager.activeInitializedInputPartitions()).thenReturn(Set.of(pausedByBytes));
+        when(mainConsumer.assignment()).thenReturn(Set.of(pausedByBytes));
+
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThreadWithBufferCap(mainConsumer, taskManager, config, topologyMetadata, 1_000L);
+        thread.updateThreadMetadata("admin");
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+        thread.setState(State.RUNNING);
+        runOnce(false);
+        Mockito.verify(mainConsumer).pause(Set.of(pausedByBytes));
+
+        // partition is revoked before the buffer drains — prune it from tracking.
+        thread.removePartitionsFromBufferOverflowTracking(Set.of(pausedByBytes));
+
+        // buffer now drains below the cap (or the drained partition blocks its task), but the bytes guard must not
+        // resume the revoked partition.
+        runOnce(false);
+        Mockito.verify(mainConsumer, Mockito.never()).resume(Set.of(pausedByBytes));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void shouldNotResumePartitionsWithoutActiveInitializedTask(final boolean stillAboveBound) {
+        final Properties props = configProps(false, false);
+        final StreamsConfig config = new StreamsConfig(props);
+        when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());
+        final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final TaskManager taskManager = mockTaskManager();
+        final TopicPartition stillActive = new TopicPartition("topic", 0);
+        final TopicPartition revived = new TopicPartition("topic", 1);
+        stubBufferForResume(taskManager, stillAboveBound, Set.of(stillActive, revived));
+        when(taskManager.nonEmptyPartitions()).thenReturn(Set.of(stillActive, revived), Set.of());
+        // closeDirtyAndRevive keeps `revived` assigned but removes its task and pauses it for offset reset.
+        when(mainConsumer.assignment()).thenReturn(Set.of(stillActive, revived));
+        when(taskManager.activeInitializedInputPartitions()).thenReturn(Set.of(stillActive));
+
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThreadWithBufferCap(mainConsumer, taskManager, config, topologyMetadata, 1_000L);
+        thread.updateThreadMetadata("admin");
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+        thread.setState(State.RUNNING);
+        runOnce(false);
+        Mockito.verify(mainConsumer).pause(Set.of(stillActive, revived));
+        runOnce(false);
+        // resuming `revived` would undo the offset-reset pause and poll records no task can receive
+        Mockito.verify(mainConsumer).resume(Set.of(stillActive));
+    }
+
+    @Test
+    public void shouldExcludePartitionsPausedByBytesGuardFromLegacyResume() {
+        final Properties props = configProps(false, false);
+        final StreamsConfig config = new StreamsConfig(props);
+        when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());
+        final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final TaskManager taskManager = mockTaskManager();
+        final TopicPartition pausedByBytes = new TopicPartition("topic", 0);
+        // stays above the cap, so the bytes guard keeps the partition paused across both iterations
+        when(taskManager.getInputBufferSizeInBytes()).thenReturn(2_000L);
+        when(taskManager.nonEmptyPartitions()).thenReturn(Set.of(pausedByBytes));
+        when(mainConsumer.assignment()).thenReturn(Set.of(pausedByBytes));
+        // the thread passes its live tracking set, so snapshot it at call time
+        final List<Set<TopicPartition>> excludedPerCall = new ArrayList<>();
+        doAnswer(invocation -> {
+            excludedPerCall.add(new HashSet<>(invocation.<Set<TopicPartition>>getArgument(0)));
+            return null;
+        }).when(taskManager).resumePollingForPartitionsWithAvailableSpace(Mockito.any());
+
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThreadWithBufferCap(mainConsumer, taskManager, config, topologyMetadata, 1_000L);
+        thread.updateThreadMetadata("admin");
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+        thread.setState(State.RUNNING);
+        runOnce(false);
+        runOnce(false);
+
+        assertEquals(List.of(Set.of(), Set.of(pausedByBytes)), excludedPerCall);
+    }
+
+    @Test
+    public void shouldNotResumePartitionsAfterBufferOverflowTrackingIsCleared() {
+        final Properties props = configProps(false, false);
+        final StreamsConfig config = new StreamsConfig(props);
+        when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());
+        final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final TaskManager taskManager = mockTaskManager();
+        final TopicPartition pausedByBytes = new TopicPartition("topic", 0);
+        when(taskManager.getInputBufferSizeInBytes()).thenReturn(2_000L, 2_000L, 100L, 100L, 100L);
+        when(taskManager.nonEmptyPartitions()).thenReturn(Set.of(pausedByBytes));
+        // lenient: only read if the tracking set wrongly still holds the partition, which then resumes it
+        lenient().when(taskManager.activeInitializedInputPartitions()).thenReturn(Set.of(pausedByBytes));
+        when(mainConsumer.assignment()).thenReturn(Set.of(pausedByBytes));
+
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThreadWithBufferCap(mainConsumer, taskManager, config, topologyMetadata, 1_000L);
+        thread.updateThreadMetadata("admin");
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+        thread.setState(State.RUNNING);
+        runOnce(false);
+        Mockito.verify(mainConsumer).pause(Set.of(pausedByBytes));
+
+        // all tasks lost (streams protocol) before the buffer drains
+        thread.clearBufferOverflowTracking();
+
+        runOnce(false);
+        Mockito.verify(mainConsumer, Mockito.never()).resume(Set.of(pausedByBytes));
+    }
+
+    @Test
     public void shouldProcessWhenPartitionAssigned() {
         final Properties props = configProps(false, false);
 
@@ -688,7 +1180,7 @@ public class StreamThreadTest {
         final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
         when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
-        final TaskManager taskManager = Mockito.mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
 
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
@@ -710,7 +1202,7 @@ public class StreamThreadTest {
         final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
         when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
-        final TaskManager taskManager = Mockito.mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
 
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
@@ -742,14 +1234,13 @@ public class StreamThreadTest {
 
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+            StreamsMetadataState.UNKNOWN_HOST
         );
         @SuppressWarnings("unchecked")
-        final BiConsumer<Throwable, Boolean> mockExceptionHandler = mock(BiConsumer.class);
+        final java.util.function.Consumer<Throwable> mockExceptionHandler = mock(java.util.function.Consumer.class);
         thread = StreamThread.create(
             topologyMetadata,
             config,
@@ -761,6 +1252,8 @@ public class StreamThreadTest {
             mockTime,
             streamsMetadataState,
             0,
+            -1L,
+            Long.MAX_VALUE,
             stateDirectory,
             new MockStateRestoreListener(),
             new MockStandbyUpdateListener(),
@@ -806,11 +1299,10 @@ public class StreamThreadTest {
 
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+            StreamsMetadataState.UNKNOWN_HOST
         );
         thread = StreamThread.create(
             topologyMetadata,
@@ -823,6 +1315,8 @@ public class StreamThreadTest {
             mockTime,
             streamsMetadataState,
             0,
+            -1L,
+            Long.MAX_VALUE,
             stateDirectory,
             new MockStateRestoreListener(),
             new MockStandbyUpdateListener(),
@@ -849,7 +1343,7 @@ public class StreamThreadTest {
         // Validate that the scheduled rebalance wasn't reset then set to MAX_VALUE so we
         // don't trigger one before we can shut down, since the rebalance must be ended
         // for the thread to fully shut down
-        assertThat(mockClientSupplier.nextRebalanceMs().get(), not(0L));
+        assertNotEquals(0L, mockClientSupplier.nextRebalanceMs().get());
 
         thread.taskManager().handleRebalanceComplete();
 
@@ -924,7 +1418,7 @@ public class StreamThreadTest {
         final MockConsumer<byte[], byte[]> mockConsumer = (MockConsumer<byte[], byte[]>) thread.mainConsumer();
         mockConsumer.assign(Collections.singleton(t1p1));
         mockConsumer.updateBeginningOffsets(Collections.singletonMap(t1p1, 0L));
-        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions);
+        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions, rebalanceConsumer);
         runOnce(false);
 
         // processed one record, punctuated after the first record, and hence num.iterations is still 1
@@ -932,43 +1426,43 @@ public class StreamThreadTest {
         addRecord(mockConsumer, ++offset, 0L);
         runOnce(false);
 
-        assertThat(thread.currentNumIterations(), equalTo(1));
+        assertEquals(1, thread.currentNumIterations());
 
         // processed one more record without punctuation, and bump num.iterations to 2
         addRecord(mockConsumer, ++offset, 1L);
         runOnce(false);
 
-        assertThat(thread.currentNumIterations(), equalTo(2));
+        assertEquals(2, thread.currentNumIterations());
 
         // processed zero records, early exit and iterations stays as 2
         runOnce(false);
-        assertThat(thread.currentNumIterations(), equalTo(2));
+        assertEquals(2, thread.currentNumIterations());
 
-        // system time based punctutation without processing any record, iteration stays as 2
+        // system time based punctuation without processing any record, iteration stays as 2
         mockTime.sleep(11L);
 
         runOnce(false);
-        assertThat(thread.currentNumIterations(), equalTo(2));
+        assertEquals(2, thread.currentNumIterations());
 
-        // system time based punctutation after processing a record, half iteration to 1
+        // system time based punctuation after processing a record, half iteration to 1
         mockTime.sleep(11L);
         addRecord(mockConsumer, ++offset, 5L);
 
         runOnce(false);
-        assertThat(thread.currentNumIterations(), equalTo(1));
+        assertEquals(1, thread.currentNumIterations());
 
         // processed two records, bumping up iterations to 3 (1 + 2)
         addRecord(mockConsumer, ++offset, 5L);
         addRecord(mockConsumer, ++offset, 6L);
         runOnce(false);
 
-        assertThat(thread.currentNumIterations(), equalTo(3));
+        assertEquals(3, thread.currentNumIterations());
 
-        // stream time based punctutation halves to 1
+        // stream time based punctuation halves to 1
         addRecord(mockConsumer, ++offset, 11L);
         runOnce(false);
 
-        assertThat(thread.currentNumIterations(), equalTo(1));
+        assertEquals(1, thread.currentNumIterations());
 
         // processed three records, bumping up iterations to 3 (1 + 2)
         addRecord(mockConsumer, ++offset, 12L);
@@ -976,14 +1470,14 @@ public class StreamThreadTest {
         addRecord(mockConsumer, ++offset, 14L);
         runOnce(false);
 
-        assertThat(thread.currentNumIterations(), equalTo(3));
+        assertEquals(3, thread.currentNumIterations());
 
         mockProcessors.forEach(MockApiProcessor::requestCommit);
         addRecord(mockConsumer, ++offset, 15L);
         runOnce(false);
 
         // user requested commit should half iteration to 1
-        assertThat(thread.currentNumIterations(), equalTo(1));
+        assertEquals(1, thread.currentNumIterations());
 
         // processed three records, bumping up iterations to 3 (1 + 2)
         addRecord(mockConsumer, ++offset, 15L);
@@ -991,20 +1485,20 @@ public class StreamThreadTest {
         addRecord(mockConsumer, ++offset, 17L);
         runOnce(false);
 
-        assertThat(thread.currentNumIterations(), equalTo(3));
+        assertEquals(3, thread.currentNumIterations());
 
         // time based commit without processing, should keep the iteration as 3
         mockTime.sleep(90L);
         runOnce(false);
 
-        assertThat(thread.currentNumIterations(), equalTo(3));
+        assertEquals(3, thread.currentNumIterations());
 
         // time based commit without processing, should half the iteration to 1
         mockTime.sleep(90L);
         addRecord(mockConsumer, ++offset, 18L);
         runOnce(false);
 
-        assertThat(thread.currentNumIterations(), equalTo(1));
+        assertEquals(1, thread.currentNumIterations());
     }
 
     @ParameterizedTest
@@ -1099,6 +1593,166 @@ public class StreamThreadTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
+    public void shouldCommitWhenUncommittedBytesExceedLimit(final boolean processingThreadsEnabled) {
+        final long commitInterval = Duration.ofMinutes(1).toMillis();
+        final long maxUncommittedBytesPerThread = 1024L;
+
+        final Properties props = configProps(false, processingThreadsEnabled);
+        props.setProperty(StreamsConfig.STATE_DIR_CONFIG, stateDir);
+        props.setProperty(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, Long.toString(commitInterval));
+
+        final StreamsConfig config = new StreamsConfig(props);
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+
+        final AtomicBoolean committed = new AtomicBoolean(false);
+        final AtomicLong uncommittedBytes = new AtomicLong(0L);
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        final TaskManager taskManager = new TaskManager(
+            null, null, null, null, null, null,
+            new Tasks(new LogContext()),
+            topologyMetadata,
+            null, null, null, null
+        ) {
+            @Override
+            int commit(final Collection<? extends Task> tasksToCommit) {
+                committed.set(true);
+                return 1;
+            }
+
+            @Override
+            long totalUncommittedBytes() {
+                return uncommittedBytes.get();
+            }
+        };
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThread(consumer, taskManager, config, topologyMetadata, maxUncommittedBytesPerThread);
+
+        // prime lastCommitMs so the interval-based trigger does not fire
+        thread.setNow(mockTime.milliseconds());
+        thread.maybeCommit();
+        committed.set(false);
+
+        // below the limit: no commit
+        uncommittedBytes.set(maxUncommittedBytesPerThread);
+        thread.setNow(mockTime.milliseconds());
+        thread.maybeCommit();
+        assertFalse(committed.get());
+
+        // exceeding the limit triggers an early commit regardless of commit interval
+        uncommittedBytes.set(maxUncommittedBytesPerThread + 1);
+        thread.setNow(mockTime.milliseconds());
+        thread.maybeCommit();
+        assertTrue(committed.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void shouldNotCommitOnUncommittedBytesWhenLimitIsDisabled(final boolean processingThreadsEnabled) {
+        final long commitInterval = Duration.ofMinutes(1).toMillis();
+
+        final Properties props = configProps(false, processingThreadsEnabled);
+        props.setProperty(StreamsConfig.STATE_DIR_CONFIG, stateDir);
+        props.setProperty(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, Long.toString(commitInterval));
+
+        final StreamsConfig config = new StreamsConfig(props);
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+
+        final AtomicBoolean committed = new AtomicBoolean(false);
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        final TaskManager taskManager = new TaskManager(
+            null, null, null, null, null, null,
+            new Tasks(new LogContext()),
+            topologyMetadata,
+            null, null, null, null
+        ) {
+            @Override
+            int commit(final Collection<? extends Task> tasksToCommit) {
+                committed.set(true);
+                return 1;
+            }
+
+            @Override
+            long totalUncommittedBytes() {
+                return Long.MAX_VALUE;
+            }
+        };
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThread(consumer, taskManager, config, topologyMetadata, -1L);
+
+        // prime lastCommitMs so the interval-based trigger does not fire
+        thread.setNow(mockTime.milliseconds());
+        thread.maybeCommit();
+        committed.set(false);
+
+        thread.setNow(mockTime.milliseconds());
+        thread.maybeCommit();
+        assertFalse(committed.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void shouldResizeMaxUncommittedBytes(final boolean processingThreadsEnabled) {
+        final long commitInterval = Duration.ofMinutes(1).toMillis();
+        final long initialLimit = 1024L;
+        final long resizedLimit = 4096L;
+
+        final Properties props = configProps(false, processingThreadsEnabled);
+        props.setProperty(StreamsConfig.STATE_DIR_CONFIG, stateDir);
+        props.setProperty(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, Long.toString(commitInterval));
+
+        final StreamsConfig config = new StreamsConfig(props);
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+
+        final AtomicBoolean committed = new AtomicBoolean(false);
+        final AtomicLong uncommittedBytes = new AtomicLong(0L);
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        final TaskManager taskManager = new TaskManager(
+            null, null, null, null, null, null,
+            new Tasks(new LogContext()),
+            topologyMetadata,
+            null, null, null, null
+        ) {
+            @Override
+            int commit(final Collection<? extends Task> tasksToCommit) {
+                committed.set(true);
+                return 1;
+            }
+
+            @Override
+            long totalUncommittedBytes() {
+                return uncommittedBytes.get();
+            }
+        };
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThread(consumer, taskManager, config, topologyMetadata, initialLimit);
+
+        // prime lastCommitMs so the interval-based trigger does not fire
+        thread.setNow(mockTime.milliseconds());
+        thread.maybeCommit();
+        committed.set(false);
+
+        // usage between initial and resized limit: commits under initial limit, but
+        // should no longer commit once the limit is raised above the usage
+        uncommittedBytes.set(initialLimit + 1);
+        thread.setNow(mockTime.milliseconds());
+        thread.maybeCommit();
+        assertTrue(committed.get());
+
+        thread.resizeMaxUncommittedBytes(resizedLimit);
+        committed.set(false);
+        thread.setNow(mockTime.milliseconds());
+        thread.maybeCommit();
+        assertFalse(committed.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
     public void shouldPurgeAfterPurgeInterval(final boolean processingThreadsEnabled) {
         final long commitInterval = 100L;
         final long purgeInterval = 200L;
@@ -1159,7 +1813,7 @@ public class StreamThreadTest {
             new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime);
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
 
         final TaskManager taskManager = new TaskManager(
             new MockTime(),
@@ -1190,7 +1844,7 @@ public class StreamThreadTest {
         final Map<TaskId, Set<TopicPartition>> activeTasks = new HashMap<>();
         activeTasks.put(task1, Collections.singleton(t1p1));
         thread.taskManager().handleAssignment(activeTasks, emptyMap());
-        thread.rebalanceListener().onPartitionsAssigned(Collections.singleton(t1p1));
+        thread.rebalanceListener().onPartitionsAssigned(Collections.singleton(t1p1), rebalanceConsumer);
 
         assertTrue(
             Double.isNaN(
@@ -1215,28 +1869,26 @@ public class StreamThreadTest {
 
         runOnce(processingThreadsEnabled);
 
-        assertThat(
+        assertEquals(
+            10.0,
             streamsMetrics.metrics().get(
                 new MetricName(
                     "commit-latency-max",
                     "stream-thread-metrics",
                     "",
-                    Collections.singletonMap("thread-id", CLIENT_ID)
+                    Map.of("thread-id", CLIENT_ID)
                 )
-            ).metricValue(),
-            equalTo(10.0)
-        );
-        assertThat(
+            ).metricValue());
+        assertEquals(
+            10.0,
             streamsMetrics.metrics().get(
                 new MetricName(
                     "commit-latency-avg",
                     "stream-thread-metrics",
                     "",
-                    Collections.singletonMap("thread-id", CLIENT_ID)
+                    Map.of("thread-id", CLIENT_ID)
                 )
-            ).metricValue(),
-            equalTo(10.0)
-        );
+            ).metricValue());
     }
 
     @ParameterizedTest
@@ -1249,7 +1901,7 @@ public class StreamThreadTest {
         thread = createStreamThread(CLIENT_ID, config);
 
         thread.setState(StreamThread.State.STARTING);
-        thread.rebalanceListener().onPartitionsRevoked(Collections.emptyList());
+        thread.rebalanceListener().onPartitionsRevoked(Collections.emptyList(), rebalanceConsumer);
 
         final Map<TaskId, Set<TopicPartition>> activeTasks = new HashMap<>();
         final List<TopicPartition> assignedPartitions = new ArrayList<>();
@@ -1268,7 +1920,7 @@ public class StreamThreadTest {
         beginOffsets.put(t1p1, 0L);
         beginOffsets.put(t1p2, 0L);
         mockConsumer.updateBeginningOffsets(beginOffsets);
-        thread.rebalanceListener().onPartitionsAssigned(new HashSet<>(assignedPartitions));
+        thread.rebalanceListener().onPartitionsAssigned(new HashSet<>(assignedPartitions), rebalanceConsumer);
 
         assertEquals(1, clientSupplier.producers.size());
         final Producer<byte[], byte[]> globalProducer = clientSupplier.producers.get(0);
@@ -1289,7 +1941,7 @@ public class StreamThreadTest {
 
         thread.setState(StreamThread.State.STARTING);
         thread.taskManager().init();
-        thread.rebalanceListener().onPartitionsRevoked(Collections.emptyList());
+        thread.rebalanceListener().onPartitionsRevoked(Collections.emptyList(), rebalanceConsumer);
 
         final Map<TaskId, Set<TopicPartition>> activeTasks = new HashMap<>();
         final List<TopicPartition> assignedPartitions = new ArrayList<>();
@@ -1308,11 +1960,11 @@ public class StreamThreadTest {
         beginOffsets.put(t1p1, 0L);
         beginOffsets.put(t1p2, 0L);
         mockConsumer.updateBeginningOffsets(beginOffsets);
-        thread.rebalanceListener().onPartitionsAssigned(new HashSet<>(assignedPartitions));
+        thread.rebalanceListener().onPartitionsAssigned(new HashSet<>(assignedPartitions), rebalanceConsumer);
 
         runOnce(processingThreadsEnabled);
 
-        assertThat(clientSupplier.producers.size(), is(1));
+        assertEquals(1, clientSupplier.producers.size());
         assertSame(clientSupplier.consumer, thread.mainConsumer());
         assertSame(clientSupplier.restoreConsumer, thread.restoreConsumer());
     }
@@ -1363,7 +2015,7 @@ public class StreamThreadTest {
         assertEquals(Set.of(task1, task2), thread.taskManager().allTasks().keySet());
         assertEquals(StreamThread.State.PENDING_SHUTDOWN, thread.state());
 
-        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions);
+        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions, rebalanceConsumer);
 
         TestUtils.waitForCondition(
             () -> thread.state() == StreamThread.State.DEAD,
@@ -1378,7 +2030,7 @@ public class StreamThreadTest {
         final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
         when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
 
         final StreamsConfig config = new StreamsConfig(configProps(false, processingThreadsEnabled));
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
@@ -1396,17 +2048,114 @@ public class StreamThreadTest {
         verify(taskManager).shutdown(true);
     }
 
+    @Test
+    public void shouldClearInterruptStatusDuringShutdownAndRestoreItAfterwards() {
+        final TaskManager taskManager = mockTaskManager();
+        final AtomicBoolean interruptedDuringShutdown = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            interruptedDuringShutdown.set(Thread.currentThread().isInterrupted());
+            return null;
+        }).when(taskManager).shutdown(false);
+        thread = streamThreadFailingOnInit(taskManager, true, e -> { });
+
+        try {
+            thread.run();
+
+            assertFalse(interruptedDuringShutdown.get());
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            assertTrue(Thread.interrupted());
+        }
+    }
+
+    @Test
+    public void shouldClearInterruptStatusBeforeInvokingUncaughtExceptionHandler() {
+        final AtomicBoolean interruptedInHandler = new AtomicBoolean(true);
+        thread = streamThreadFailingOnInit(
+            mockTaskManager(),
+            true,
+            e -> interruptedInHandler.set(Thread.currentThread().isInterrupted())
+        );
+
+        try {
+            thread.run();
+
+            assertFalse(interruptedInHandler.get());
+        } finally {
+            assertTrue(Thread.interrupted());
+        }
+    }
+
+    @Test
+    public void shouldClearInterruptStatusSetByUncaughtExceptionHandlerDuringShutdown() {
+        final TaskManager taskManager = mockTaskManager();
+        final AtomicBoolean interruptedDuringShutdown = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            interruptedDuringShutdown.set(Thread.currentThread().isInterrupted());
+            return null;
+        }).when(taskManager).shutdown(false);
+        thread = streamThreadFailingOnInit(taskManager, false, e -> Thread.currentThread().interrupt());
+
+        try {
+            thread.run();
+
+            assertFalse(interruptedDuringShutdown.get());
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            assertTrue(Thread.interrupted());
+        }
+    }
+
+    @Test
+    public void shouldRestoreInterruptStatusWhenShutdownThrows() {
+        thread = streamThreadFailingOnInit(mockTaskManager(), true, e -> { });
+        thread.setStateListener((t, newState, oldState) -> {
+            if (newState == StreamThread.State.DEAD) {
+                throw new IllegalStateException("state listener failed");
+            }
+        });
+
+        try {
+            assertThrows(IllegalStateException.class, thread::run);
+        } finally {
+            assertTrue(Thread.interrupted());
+        }
+    }
+
+    /**
+     * Builds a thread that fails in {@code TaskManager#init()}, the first call of its run loop, optionally with the
+     * {@link InterruptException} that an interrupted blocking call throws, which also sets the interrupt status.
+     */
+    private StreamThread streamThreadFailingOnInit(final TaskManager taskManager,
+                                                   final boolean interrupted,
+                                                   final java.util.function.Consumer<Throwable> handler) {
+        doAnswer(invocation -> {
+            throw interrupted ? new InterruptException("interrupted") : new RuntimeException("run loop failed");
+        }).when(taskManager).init();
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        lenient().when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        lenient().when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+
+        final StreamsConfig config = new StreamsConfig(configProps(false, false));
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        final StreamThread streamThread = buildStreamThread(consumer, taskManager, config, topologyMetadata)
+            .updateThreadMetadata(adminClientId(CLIENT_ID));
+        streamThread.setStreamsUncaughtExceptionHandler(handler);
+        return streamThread;
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     public void shouldNotReturnDataAfterTaskMigrated(final boolean processingThreadsEnabled) {
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
         final InternalTopologyBuilder internalTopologyBuilder = mock(InternalTopologyBuilder.class);
         when(internalTopologyBuilder.fullSourceTopicNames()).thenReturn(Collections.singletonList(topic1));
 
         final MockConsumer<byte[], byte[]> consumer = new MockConsumer<>(AutoOffsetResetStrategy.LATEST.name());
         final MockConsumer<byte[], byte[]> restoreConsumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name());
 
-        consumer.subscribe(Collections.singletonList(topic1), new MockRebalanceListener());
+        consumer.subscribe(Collections.singletonList(topic1));
         consumer.rebalance(Collections.singletonList(t1p1));
         consumer.updateEndOffsets(Collections.singletonMap(t1p1, 10L));
         consumer.seekToEnd(Collections.singletonList(t1p1));
@@ -1444,17 +2193,19 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
-            new LinkedList<>(),
             null,
             HANDLER,
             null,
+            Long.MAX_VALUE,
             Optional.empty(),
-            null
+            null,
+            null,
+            -1L
         ).updateThreadMetadata(adminClientId(CLIENT_ID));
 
         final StreamsException thrown = assertThrows(StreamsException.class, thread::run);
 
-        assertThat(thrown.getCause(), isA(IllegalStateException.class));
+        assertInstanceOf(IllegalStateException.class, thrown.getCause());
         // The Mock consumer shall throw as the assignment has been wiped out, but records are assigned.
         assertEquals("Cannot add records for a partition that is not assigned to the consumer", thrown.getCause().getMessage());
         assertFalse(consumer.shouldRebalance());
@@ -1468,7 +2219,7 @@ public class StreamThreadTest {
         final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
         when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
 
         final StreamsConfig config = new StreamsConfig(configProps(false, processingThreadsEnabled));
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
@@ -1486,7 +2237,7 @@ public class StreamThreadTest {
         final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
         when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
 
         final StreamsConfig config = new StreamsConfig(configProps(false, processingThreadsEnabled));
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
@@ -1500,6 +2251,208 @@ public class StreamThreadTest {
         verify(taskManager).shutdown(true);
     }
 
+    @Test
+    public void shouldRouteDefaultToRemainInGroupForClassicProtocol() {
+        // Classic protocol: DEFAULT should map to consumer REMAIN_IN_GROUP
+        final TaskManager taskManager = mockTaskManager();
+        final StreamsConfig config = new StreamsConfig(configProps(false, false));
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        // buildStreamThread uses Optional.empty() for streamsRebalanceData (Classic protocol)
+        thread = buildStreamThread(consumer, taskManager, config, topologyMetadata)
+            .updateThreadMetadata(adminClientId(CLIENT_ID));
+
+        thread.shutdown(org.apache.kafka.streams.CloseOptions.GroupMembershipOperation.DEFAULT);
+
+        final ArgumentCaptor<org.apache.kafka.clients.consumer.CloseOptions> captor =
+                ArgumentCaptor.forClass(org.apache.kafka.clients.consumer.CloseOptions.class);
+        // buildStreamThread passes consumer as mainConsumer, so close() is called on consumer
+        verify(consumer).close(captor.capture());
+        assertEquals(
+                GroupMembershipOperation.REMAIN_IN_GROUP,
+                captor.getValue().groupMembershipOperation()
+        );
+    }
+
+    @Test
+    public void shouldRouteDefaultToConsumerDefaultForStreamsProtocol() {
+        // Streams protocol: DEFAULT should map to consumer DEFAULT (dynamic member leaves)
+        final TaskManager taskManager = mockTaskManager();
+        final StreamsConfig config = new StreamsConfig(configProps(false, false));
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
+            UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY);
+        thread = new StreamThread(
+            mockTime, config, null,
+            mainConsumer, consumer,
+            changelogReader, null, taskManager, null,
+            new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
+            new TopologyMetadata(internalTopologyBuilder, config),
+            PROCESS_ID, CLIENT_ID, new LogContext(""),
+            null, new AtomicLong(Long.MAX_VALUE),
+            null, HANDLER, null, Long.MAX_VALUE,
+            Optional.of(streamsRebalanceData), null, null, -1L
+        ).updateThreadMetadata(adminClientId(CLIENT_ID));
+
+        thread.shutdown(org.apache.kafka.streams.CloseOptions.GroupMembershipOperation.DEFAULT);
+
+        final ArgumentCaptor<org.apache.kafka.clients.consumer.CloseOptions> captor =
+                ArgumentCaptor.forClass(org.apache.kafka.clients.consumer.CloseOptions.class);
+        verify(mainConsumer).close(captor.capture());
+        assertEquals(
+                GroupMembershipOperation.DEFAULT,
+                captor.getValue().groupMembershipOperation()
+        );
+    }
+
+    @Test
+    public void shouldRouteRemainInGroupToRemainInGroupForStreamsProtocol() {
+        // Streams protocol: explicit REMAIN_IN_GROUP must always map to consumer REMAIN_IN_GROUP
+        final TaskManager taskManager = mockTaskManager();
+        final StreamsConfig config = new StreamsConfig(configProps(false, false));
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
+            UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY);
+        thread = new StreamThread(
+            mockTime, config, null,
+            mainConsumer, consumer,
+            changelogReader, null, taskManager, null,
+            new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
+            new TopologyMetadata(internalTopologyBuilder, config),
+            PROCESS_ID, CLIENT_ID, new LogContext(""),
+            null, new AtomicLong(Long.MAX_VALUE),
+            null, HANDLER, null, Long.MAX_VALUE,
+            Optional.of(streamsRebalanceData), null, null, -1L
+        ).updateThreadMetadata(adminClientId(CLIENT_ID));
+
+        thread.shutdown(org.apache.kafka.streams.CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP);
+
+        final ArgumentCaptor<org.apache.kafka.clients.consumer.CloseOptions> captor =
+                ArgumentCaptor.forClass(org.apache.kafka.clients.consumer.CloseOptions.class);
+        verify(mainConsumer).close(captor.capture());
+        assertEquals(
+                GroupMembershipOperation.REMAIN_IN_GROUP,
+                captor.getValue().groupMembershipOperation()
+        );
+    }
+
+    /**
+     * Starts a real stream thread (classic protocol) whose run loop is parked inside poll, so a
+     * test can interleave shutdown calls deterministically before releasing it: the thread cannot
+     * consume its group membership operation while parked. On release, poll throws
+     * {@code failureOnRelease} if non-null and returns empty records otherwise. The thread is
+     * stored in {@code this.thread} for the tear-down.
+     *
+     * @return the latch releasing the parked poll
+     */
+    private CountDownLatch startThreadParkedInPoll(final RuntimeException failureOnRelease) throws InterruptedException {
+        final Time mockTime = new MockTime(1);
+        final StreamsConfig config = new StreamsConfig(configProps(false, false));
+        final StreamsMetricsImpl streamsMetrics = new StreamsMetricsImpl(metrics, APPLICATION_ID, mockTime);
+
+        final CountDownLatch pollEntered = new CountDownLatch(1);
+        final CountDownLatch releasePoll = new CountDownLatch(1);
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        when(consumer.poll(any())).thenAnswer(invocation -> {
+            pollEntered.countDown();
+            releasePoll.await(30, TimeUnit.SECONDS);
+            if (failureOnRelease != null) {
+                throw failureOnRelease;
+            }
+            return ConsumerRecords.empty();
+        });
+        final MockConsumerClientSupplier mockClientSupplier = new MockConsumerClientSupplier(consumer);
+        mockClientSupplier.setCluster(createCluster());
+
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        stateDirectory = new StateDirectory(config, mockTime, true);
+        final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
+            new TopologyMetadata(internalTopologyBuilder, config),
+            StreamsMetadataState.UNKNOWN_HOST
+        );
+        @SuppressWarnings("unchecked")
+        final java.util.function.Consumer<Throwable> mockExceptionHandler = mock(java.util.function.Consumer.class);
+        thread = StreamThread.create(
+            topologyMetadata,
+            config,
+            mockClientSupplier,
+            mockClientSupplier.getAdmin(config.getAdminConfigs(CLIENT_ID)),
+            PROCESS_ID,
+            CLIENT_ID,
+            streamsMetrics,
+            mockTime,
+            streamsMetadataState,
+            0,
+            -1L,
+            Long.MAX_VALUE,
+            stateDirectory,
+            new MockStateRestoreListener(),
+            new MockStandbyUpdateListener(),
+            threadIdx,
+            null,
+            mockExceptionHandler
+        );
+
+        thread.start();
+        assertTrue(pollEntered.await(10, TimeUnit.SECONDS), "StreamThread never reached poll");
+        return releasePoll;
+    }
+
+    private void awaitThreadDead() throws InterruptedException {
+        TestUtils.waitForCondition(
+            () -> thread.state() == StreamThread.State.DEAD,
+            10 * 1000,
+            "Thread never shut down.");
+    }
+
+    private void verifyConsumerClosedWith(final GroupMembershipOperation expectedOperation) {
+        final ArgumentCaptor<org.apache.kafka.clients.consumer.CloseOptions> captor =
+            ArgumentCaptor.forClass(org.apache.kafka.clients.consumer.CloseOptions.class);
+        verify(consumer).close(captor.capture());
+        assertEquals(expectedOperation, captor.getValue().groupMembershipOperation());
+    }
+
+    @Test
+    public void shouldNotOverrideShutdownOperationWhenThreadFailsAfterShutdownWasInitiated() throws InterruptedException {
+        // A thread that dies with an uncaught exception requests LEAVE_GROUP as the failure
+        // default, but that default must not override the operation of a caller that already
+        // initiated the thread's shutdown, such as a close with an explicit REMAIN_IN_GROUP.
+        final CountDownLatch releasePoll = startThreadParkedInPoll(new RuntimeException("stream thread failure"));
+
+        assertTrue(thread.shutdown(org.apache.kafka.streams.CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP));
+
+        releasePoll.countDown();
+        awaitThreadDead();
+
+        verifyConsumerClosedWith(GroupMembershipOperation.REMAIN_IN_GROUP);
+    }
+
+    @Test
+    public void shouldKeepGroupMembershipOperationOfTheCallerThatInitiatedShutdown() throws InterruptedException {
+        // The caller that initiates the shutdown decides the group membership operation: a later
+        // shutdown request (e.g., a client close racing a removal or replacement) loses and must
+        // not change the operation the thread shuts down with.
+        final CountDownLatch releasePoll = startThreadParkedInPoll(null);
+
+        assertTrue(thread.shutdown(org.apache.kafka.streams.CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP));
+        assertFalse(thread.shutdown(org.apache.kafka.streams.CloseOptions.GroupMembershipOperation.LEAVE_GROUP));
+
+        releasePoll.countDown();
+        awaitThreadDead();
+
+        verifyConsumerClosedWith(GroupMembershipOperation.REMAIN_IN_GROUP);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     public void shouldNotThrowWhenStandbyTasksAssignedAndNoStateStoresForTopology(final boolean processingThreadsEnabled) {
@@ -1510,7 +2463,7 @@ public class StreamThreadTest {
         thread = createStreamThread(CLIENT_ID, config);
 
         thread.setState(StreamThread.State.STARTING);
-        thread.rebalanceListener().onPartitionsRevoked(Collections.emptyList());
+        thread.rebalanceListener().onPartitionsRevoked(Collections.emptyList(), rebalanceConsumer);
 
         final Map<TaskId, Set<TopicPartition>> standbyTasks = new HashMap<>();
 
@@ -1519,7 +2472,7 @@ public class StreamThreadTest {
 
         thread.taskManager().handleAssignment(emptyMap(), standbyTasks);
 
-        thread.rebalanceListener().onPartitionsAssigned(Collections.emptyList());
+        thread.rebalanceListener().onPartitionsAssigned(Collections.emptyList(), rebalanceConsumer);
     }
 
     @ParameterizedTest
@@ -1537,7 +2490,7 @@ public class StreamThreadTest {
 
         thread.setState(StreamThread.State.STARTING);
         thread.taskManager().init();
-        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet());
+        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet(), rebalanceConsumer);
 
         final Map<TaskId, Set<TopicPartition>> activeTasks = new HashMap<>();
         final List<TopicPartition> assignedPartitions = new ArrayList<>();
@@ -1551,10 +2504,10 @@ public class StreamThreadTest {
         final MockConsumer<byte[], byte[]> mockConsumer = (MockConsumer<byte[], byte[]>) thread.mainConsumer();
         mockConsumer.assign(assignedPartitions);
         mockConsumer.updateBeginningOffsets(Collections.singletonMap(t1p1, 0L));
-        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions);
+        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions, rebalanceConsumer);
 
         runOnce(processingThreadsEnabled);
-        assertThat(thread.readOnlyActiveTasks().size(), equalTo(1));
+        assertEquals(1, thread.readOnlyActiveTasks().size());
         final MockProducer<byte[], byte[]> producer = clientSupplier.producers.get(0);
 
         // change consumer subscription from "pattern" to "manual" to be able to call .addRecords()
@@ -1568,7 +2521,7 @@ public class StreamThreadTest {
         } else {
             mockTime.sleep(config.getLong(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG) + 1L);
             runOnce(processingThreadsEnabled);
-            assertThat(producer.history().size(), equalTo(1));
+            assertEquals(1, producer.history().size());
         }
 
         mockTime.sleep(config.getLong(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG) + 1L);
@@ -1591,7 +2544,7 @@ public class StreamThreadTest {
         assertTrue(thread.readOnlyActiveTasks().stream().anyMatch(task -> task.id().equals(task1)),
             "StreamsThread removed the fenced zombie task already, should wait for rebalance to close all zombies together.");
 
-        assertThat(producer.commitCount(), equalTo(1L));
+        assertEquals(1L, producer.commitCount());
     }
 
     private void testThrowingDuringCommitTransactionException(final RuntimeException e, final boolean processingThreadsEnabled) throws InterruptedException {
@@ -1603,7 +2556,7 @@ public class StreamThreadTest {
 
         thread.setState(StreamThread.State.STARTING);
         thread.taskManager().init();
-        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet());
+        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet(), rebalanceConsumer);
 
         final Map<TaskId, Set<TopicPartition>> activeTasks = new HashMap<>();
         final List<TopicPartition> assignedPartitions = new ArrayList<>();
@@ -1617,11 +2570,11 @@ public class StreamThreadTest {
         final MockConsumer<byte[], byte[]> mockConsumer = (MockConsumer<byte[], byte[]>) thread.mainConsumer();
         mockConsumer.assign(assignedPartitions);
         mockConsumer.updateBeginningOffsets(Collections.singletonMap(t1p1, 0L));
-        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions);
+        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions, rebalanceConsumer);
 
         runOnce(processingThreadsEnabled);
 
-        assertThat(thread.readOnlyActiveTasks().size(), equalTo(1));
+        assertEquals(1, thread.readOnlyActiveTasks().size());
 
         // need to process a record to enable committing
         addRecord(mockConsumer, 0L);
@@ -1632,7 +2585,7 @@ public class StreamThreadTest {
         }
 
         producer.commitTransactionException = e;
-        assertThrows(TaskMigratedException.class, () -> thread.rebalanceListener().onPartitionsRevoked(assignedPartitions));
+        assertThrows(TaskMigratedException.class, () -> thread.rebalanceListener().onPartitionsRevoked(assignedPartitions, rebalanceConsumer));
         assertFalse(producer.transactionCommitted());
         assertFalse(producer.closed());
         assertEquals(1, thread.readOnlyActiveTasks().size());
@@ -1686,7 +2639,7 @@ public class StreamThreadTest {
 
         thread.setState(StreamThread.State.STARTING);
         thread.taskManager().init();
-        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet());
+        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet(), rebalanceConsumer);
 
         final Map<TaskId, Set<TopicPartition>> activeTasks = new HashMap<>();
         final List<TopicPartition> assignedPartitions = new ArrayList<>();
@@ -1710,12 +2663,12 @@ public class StreamThreadTest {
         final MockAdminClient admin = (MockAdminClient) thread.adminClient();
         admin.updateEndOffsets(singletonMap(storeChangelogTopicPartition, 0L));
 
-        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions);
+        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions, rebalanceConsumer);
 
 
         // the first iteration completes the restoration
         runOnce(processingThreadsEnabled);
-        assertThat(thread.readOnlyActiveTasks().size(), equalTo(1));
+        assertEquals(1, thread.readOnlyActiveTasks().size());
 
         // the second transits to running and unpause the input
         runOnce(processingThreadsEnabled);
@@ -1753,13 +2706,13 @@ public class StreamThreadTest {
         // process the record
         addRecord(mockConsumer, 0L);
         shouldThrow.set(false);
-        assertThat(processed.get(), is(false));
+        assertFalse(processed.get());
         if (processingThreadsEnabled) {
             assertTrue(runUntilTimeoutOrCondition(() -> runOnce(processingThreadsEnabled), processed::get));
         } else {
             runOnce(processingThreadsEnabled);
             runOnce(processingThreadsEnabled);
-            assertThat(processed.get(), is(true));
+            assertTrue(processed.get());
         }
     }
 
@@ -1776,7 +2729,7 @@ public class StreamThreadTest {
 
         thread.setState(StreamThread.State.STARTING);
         thread.taskManager().init();
-        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet());
+        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet(), rebalanceConsumer);
 
         final Map<TaskId, Set<TopicPartition>> activeTasks = new HashMap<>();
         final List<TopicPartition> assignedPartitions = new ArrayList<>();
@@ -1790,10 +2743,10 @@ public class StreamThreadTest {
         final MockConsumer<byte[], byte[]> mockConsumer = (MockConsumer<byte[], byte[]>) thread.mainConsumer();
         mockConsumer.assign(assignedPartitions);
         mockConsumer.updateBeginningOffsets(Collections.singletonMap(t1p1, 0L));
-        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions);
+        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions, rebalanceConsumer);
 
         runOnce(processingThreadsEnabled);
-        assertThat(thread.readOnlyActiveTasks().size(), equalTo(1));
+        assertEquals(1, thread.readOnlyActiveTasks().size());
         final MockProducer<byte[], byte[]> producer = clientSupplier.producers.get(0);
 
         producer.commitTransactionException = e;
@@ -1810,7 +2763,7 @@ public class StreamThreadTest {
         assertTrue(thread.readOnlyActiveTasks().stream().anyMatch(task -> task.id().equals(task1)),
             "StreamsThread removed the fenced zombie task already, should wait for rebalance to close all zombies together.");
 
-        assertThat(producer.commitCount(), equalTo(0L));
+        assertEquals(0L, producer.commitCount());
 
         assertTrue(clientSupplier.producers.get(0).transactionInFlight());
         assertFalse(clientSupplier.producers.get(0).transactionCommitted());
@@ -1841,7 +2794,7 @@ public class StreamThreadTest {
 
         thread.setState(StreamThread.State.STARTING);
         thread.taskManager().init();
-        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet());
+        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet(), rebalanceConsumer);
 
         final Map<TaskId, Set<TopicPartition>> activeTasks = new HashMap<>();
         final List<TopicPartition> assignedPartitions = new ArrayList<>();
@@ -1855,11 +2808,11 @@ public class StreamThreadTest {
         final MockConsumer<byte[], byte[]> mockConsumer = (MockConsumer<byte[], byte[]>) thread.mainConsumer();
         mockConsumer.assign(assignedPartitions);
         mockConsumer.updateBeginningOffsets(Collections.singletonMap(t1p1, 0L));
-        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions);
+        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions, rebalanceConsumer);
 
         runOnce(processingThreadsEnabled);
 
-        assertThat(thread.readOnlyActiveTasks().size(), equalTo(1));
+        assertEquals(1, thread.readOnlyActiveTasks().size());
 
         // need to process a record to enable committing
         addRecord(mockConsumer, 0L);
@@ -1871,11 +2824,41 @@ public class StreamThreadTest {
             runOnce(processingThreadsEnabled);
         }
 
-        thread.rebalanceListener().onPartitionsRevoked(assignedPartitions);
+        thread.rebalanceListener().onPartitionsRevoked(assignedPartitions, rebalanceConsumer);
         assertTrue(producer.transactionCommitted());
         assertTrue(producer.transactionCommitted());
         assertFalse(producer.closed());
         assertEquals(1, thread.readOnlyActiveTasks().size());
+    }
+
+    @Test
+    public void shouldReportEndOffsetOfPartitionInsteadOfLastPolledOffset() {
+        internalTopologyBuilder.addSource(null, "source1", null, null, null, topic1);
+        thread = createStreamThread(CLIENT_ID, false);
+
+        thread.setState(StreamThread.State.STARTING);
+        thread.taskManager().init();
+        thread.setState(StreamThread.State.PARTITIONS_REVOKED);
+
+        final Set<TopicPartition> assignedPartitions = Collections.singleton(t1p1);
+        thread.taskManager().handleAssignment(Collections.singletonMap(task1, assignedPartitions), emptyMap());
+
+        final MockConsumer<byte[], byte[]> mockConsumer = (MockConsumer<byte[], byte[]>) thread.mainConsumer();
+        mockConsumer.assign(assignedPartitions);
+        mockConsumer.updateBeginningOffsets(Collections.singletonMap(t1p1, 0L));
+        mockConsumer.updateEndOffsets(Collections.singletonMap(t1p1, 10L));
+        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions, rebalanceConsumer);
+        runOnce(false);
+
+        // the poll returns the record at offset 0 only, so the consumer position is 1 and its lag is 9
+        addRecord(mockConsumer, 0L);
+        runOnce(false);
+
+        final TaskMetadata taskMetadata = thread.threadMetadata().activeTasks().stream()
+            .filter(metadata -> metadata.taskId().equals(task1))
+            .findFirst()
+            .orElseThrow();
+        assertEquals(10L, taskMetadata.endOffsets().get(t1p1));
     }
 
     @ParameterizedTest
@@ -1895,11 +2878,10 @@ public class StreamThreadTest {
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
 
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+            StreamsMetadataState.UNKNOWN_HOST
         );
         thread = StreamThread.create(
             topologyMetadata,
@@ -1912,6 +2894,8 @@ public class StreamThreadTest {
             mockTime,
             streamsMetadataState,
             0,
+            -1L,
+            Long.MAX_VALUE,
             stateDirectory,
             new MockStateRestoreListener(),
             new MockStandbyUpdateListener(),
@@ -1922,7 +2906,7 @@ public class StreamThreadTest {
 
         thread.setState(StreamThread.State.STARTING);
         thread.taskManager().init();
-        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet());
+        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet(), rebalanceConsumer);
 
         final Map<TaskId, Set<TopicPartition>> activeTasks = new HashMap<>();
         final List<TopicPartition> assignedPartitions = new ArrayList<>();
@@ -1936,7 +2920,7 @@ public class StreamThreadTest {
         final MockConsumer<byte[], byte[]> mockConsumer = (MockConsumer<byte[], byte[]>) thread.mainConsumer();
         mockConsumer.assign(assignedPartitions);
         mockConsumer.updateBeginningOffsets(Collections.singletonMap(t1p1, 0L));
-        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions);
+        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions, rebalanceConsumer);
 
         runOnce(processingThreadsEnabled);
 
@@ -1948,7 +2932,7 @@ public class StreamThreadTest {
         assertTrue(Arrays.asList("RUNNING", "STARTING", "PARTITIONS_REVOKED", "PARTITIONS_ASSIGNED", "CREATED").contains(metadata.threadState()),
             "#threadState() was: " + metadata.threadState() + "; expected either RUNNING, STARTING, PARTITIONS_REVOKED, PARTITIONS_ASSIGNED, or CREATED");
         final String threadName = metadata.threadName();
-        assertThat(threadName, startsWith(CLIENT_ID + "-StreamThread-" + threadIdx));
+        assertTrue(threadName.startsWith(CLIENT_ID + "-StreamThread-" + threadIdx));
         assertEquals(threadName + "-consumer", metadata.consumerClientId());
         assertEquals(threadName + "-restore-consumer", metadata.restoreConsumerClientId());
         assertEquals(Collections.singleton(threadName + "-producer"), metadata.producerClientIds());
@@ -1983,7 +2967,7 @@ public class StreamThreadTest {
 
         thread.setState(StreamThread.State.STARTING);
         thread.taskManager().init();
-        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet());
+        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet(), rebalanceConsumer);
 
         final Map<TaskId, Set<TopicPartition>> standbyTasks = new HashMap<>();
 
@@ -1992,7 +2976,7 @@ public class StreamThreadTest {
 
         thread.taskManager().handleAssignment(emptyMap(), standbyTasks);
 
-        thread.rebalanceListener().onPartitionsAssigned(Collections.emptyList());
+        thread.rebalanceListener().onPartitionsAssigned(Collections.emptyList(), rebalanceConsumer);
 
         runOnce(processingThreadsEnabled);
 
@@ -2009,7 +2993,7 @@ public class StreamThreadTest {
         setupInternalTopologyWithoutState(config);
         internalTopologyBuilder.addStateStore(new MockKeyValueStoreBuilder("myStore", true), "processor1");
 
-        assertThat(createStandbyTask(config), not(empty()));
+        assertFalse(createStandbyTask(config).isEmpty());
     }
 
     @ParameterizedTest
@@ -2018,7 +3002,7 @@ public class StreamThreadTest {
         final StreamsConfig config = new StreamsConfig(configProps(false, processingThreadsEnabled));
         setupInternalTopologyWithoutState(config);
 
-        assertThat(createStandbyTask(config), empty());
+        assertTrue(createStandbyTask(config).isEmpty());
     }
 
     @ParameterizedTest
@@ -2031,7 +3015,7 @@ public class StreamThreadTest {
         storeBuilder.withLoggingDisabled();
         internalTopologyBuilder.addStateStore(storeBuilder, "processor1");
 
-        assertThat(createStandbyTask(config), empty());
+        assertTrue(createStandbyTask(config).isEmpty());
     }
 
     @Test
@@ -2058,7 +3042,7 @@ public class StreamThreadTest {
 
         thread.setState(StreamThread.State.STARTING);
         thread.taskManager().init();
-        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet());
+        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet(), rebalanceConsumer);
         final List<TopicPartition> assignedPartitions = new ArrayList<>();
 
         final Map<TaskId, Set<TopicPartition>> activeTasks = new HashMap<>();
@@ -2071,7 +3055,7 @@ public class StreamThreadTest {
 
         clientSupplier.consumer.assign(assignedPartitions);
         clientSupplier.consumer.updateBeginningOffsets(Collections.singletonMap(t1p1, 0L));
-        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions);
+        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions, rebalanceConsumer);
 
         runOnce(false);
 
@@ -2136,7 +3120,7 @@ public class StreamThreadTest {
 
         thread.setState(StreamThread.State.STARTING);
         thread.taskManager().init();
-        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet());
+        thread.rebalanceListener().onPartitionsRevoked(Collections.emptySet(), rebalanceConsumer);
         final List<TopicPartition> assignedPartitions = new ArrayList<>();
 
         final Map<TaskId, Set<TopicPartition>> activeTasks = new HashMap<>();
@@ -2149,7 +3133,7 @@ public class StreamThreadTest {
 
         clientSupplier.consumer.assign(assignedPartitions);
         clientSupplier.consumer.updateBeginningOffsets(Collections.singletonMap(t1p1, 0L));
-        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions);
+        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions, rebalanceConsumer);
 
         runOnce(false);
         assertEquals(0, peekedContextTime.size());
@@ -2253,7 +3237,7 @@ public class StreamThreadTest {
 
         mockConsumer.schedulePollTask(() -> {
             thread.setState(StreamThread.State.PARTITIONS_REVOKED);
-            thread.rebalanceListener().onPartitionsAssigned(topicPartitionSet);
+            thread.rebalanceListener().onPartitionsAssigned(topicPartitionSet, rebalanceConsumer);
         });
 
         thread.start();
@@ -2336,7 +3320,7 @@ public class StreamThreadTest {
         final MockConsumer<byte[], byte[]> mockConsumer = (MockConsumer<byte[], byte[]>) thread.mainConsumer();
         mockConsumer.assign(Collections.singleton(t1p1));
         mockConsumer.updateBeginningOffsets(Collections.singletonMap(t1p1, 0L));
-        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions);
+        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions, rebalanceConsumer);
         runOnce(processingThreadsEnabled);
 
         long offset = -1;
@@ -2382,7 +3366,7 @@ public class StreamThreadTest {
         final StreamsConfig config = new StreamsConfig(configProps(false, processingThreadsEnabled));
         final Set<TopicPartition> assignedPartitions = Collections.singleton(t1p1);
 
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
         final MockConsumer<byte[], byte[]> consumer = new MockConsumer<>(AutoOffsetResetStrategy.LATEST.name());
         consumer.assign(assignedPartitions);
         consumer.updateBeginningOffsets(Collections.singletonMap(t1p1, 0L));
@@ -2397,7 +3381,7 @@ public class StreamThreadTest {
 
         consumer.schedulePollTask(() -> {
             thread.setState(StreamThread.State.PARTITIONS_REVOKED);
-            thread.rebalanceListener().onPartitionsLost(assignedPartitions);
+            thread.rebalanceListener().onPartitionsLost(assignedPartitions, rebalanceConsumer);
         });
 
         thread.setState(StreamThread.State.STARTING);
@@ -2410,7 +3394,7 @@ public class StreamThreadTest {
         final StreamsConfig config = new StreamsConfig(configProps(false, processingThreadsEnabled));
         final Set<TopicPartition> assignedPartitions = Collections.singleton(t1p1);
 
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
         final MockConsumer<byte[], byte[]> consumer = new MockConsumer<>(AutoOffsetResetStrategy.LATEST.name());
         consumer.assign(assignedPartitions);
         consumer.updateBeginningOffsets(Collections.singletonMap(t1p1, 0L));
@@ -2425,7 +3409,7 @@ public class StreamThreadTest {
 
         consumer.schedulePollTask(() -> {
             thread.setState(StreamThread.State.PARTITIONS_REVOKED);
-            thread.rebalanceListener().onPartitionsRevoked(assignedPartitions);
+            thread.rebalanceListener().onPartitionsRevoked(assignedPartitions, rebalanceConsumer);
         });
 
         thread.setState(StreamThread.State.STARTING);
@@ -2437,7 +3421,7 @@ public class StreamThreadTest {
     @SuppressWarnings("unchecked")
     public void shouldCatchHandleCorruptionOnTaskCorruptedExceptionPath(final boolean processingThreadsEnabled) {
         final StreamsConfig config = new StreamsConfig(configProps(false, processingThreadsEnabled));
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
         final Consumer<byte[], byte[]> consumer = mock(Consumer.class);
         final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
         when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
@@ -2469,12 +3453,14 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
-            new LinkedList<>(),
             null,
             HANDLER,
             null,
+            Long.MAX_VALUE,
             Optional.empty(),
-            null
+            null,
+            null,
+            -1L
         ) {
             @Override
             void runOnceWithProcessingThreads() {
@@ -2490,7 +3476,8 @@ public class StreamThreadTest {
 
         thread.run();
 
-        verify(consumer).subscribe((Collection<String>) any(), any());
+        verify(consumer).setRebalanceListener(any());
+        verify(consumer).subscribe((Collection<String>) any());
     }
 
     @ParameterizedTest
@@ -2498,7 +3485,7 @@ public class StreamThreadTest {
     @SuppressWarnings("unchecked")
     public void shouldCatchTimeoutExceptionFromHandleCorruptionAndInvokeExceptionHandler(final boolean processingThreadsEnabled) {
         final StreamsConfig config = new StreamsConfig(configProps(false, processingThreadsEnabled));
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
         final Consumer<byte[], byte[]> consumer = mock(Consumer.class);
         final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
         when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
@@ -2530,12 +3517,14 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
-            new LinkedList<>(),
             null,
             HANDLER,
             null,
+            Long.MAX_VALUE,
             Optional.empty(),
-            null
+            null,
+            null,
+            -1L
         ) {
             @Override
             void runOnceWithProcessingThreads() {
@@ -2551,12 +3540,13 @@ public class StreamThreadTest {
 
         final AtomicBoolean exceptionHandlerInvoked = new AtomicBoolean(false);
 
-        thread.setStreamsUncaughtExceptionHandler((e, b) -> exceptionHandlerInvoked.set(true));
+        thread.setStreamsUncaughtExceptionHandler(e -> exceptionHandlerInvoked.set(true));
         thread.run();
 
-        assertThat(exceptionHandlerInvoked.get(), is(true));
+        assertTrue(exceptionHandlerInvoked.get());
 
-        verify(consumer).subscribe((Collection<String>) any(), any());
+        verify(consumer).setRebalanceListener(any());
+        verify(consumer).subscribe((Collection<String>) any());
     }
 
     @ParameterizedTest
@@ -2564,7 +3554,7 @@ public class StreamThreadTest {
     @SuppressWarnings("unchecked")
     public void shouldCatchTaskMigratedExceptionOnOnTaskCorruptedExceptionPath(final boolean processingThreadsEnabled) {
         final StreamsConfig config = new StreamsConfig(configProps(false, processingThreadsEnabled));
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
         final Consumer<byte[], byte[]> consumer = mock(Consumer.class);
         final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
         when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
@@ -2599,12 +3589,14 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
-            new LinkedList<>(),
             null,
             HANDLER,
             null,
+            Long.MAX_VALUE,
             Optional.empty(),
-            null
+            null,
+            null,
+            -1L
         ) {
             @Override
             void runOnceWithProcessingThreads() {
@@ -2621,7 +3613,8 @@ public class StreamThreadTest {
         thread.setState(StreamThread.State.STARTING);
         thread.runLoop();
 
-        verify(consumer, times(2)).subscribe((Collection<String>) any(), any());
+        verify(consumer, times(2)).setRebalanceListener(any());
+        verify(consumer, times(2)).subscribe((Collection<String>) any());
         verify(consumer).unsubscribe();
     }
 
@@ -2630,7 +3623,7 @@ public class StreamThreadTest {
     @SuppressWarnings("unchecked")
     public void shouldEnforceRebalanceWhenTaskCorruptedExceptionIsThrownForAnActiveTask(final boolean processingThreadsEnabled) {
         final StreamsConfig config = new StreamsConfig(configProps(true, processingThreadsEnabled));
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
         final Consumer<byte[], byte[]> consumer = mock(Consumer.class);
         final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
         when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
@@ -2665,12 +3658,14 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
-            new LinkedList<>(),
             null,
             HANDLER,
             null,
+            Long.MAX_VALUE,
             Optional.empty(),
-            null
+            null,
+            null,
+            -1L
         ) {
             @Override
             void runOnceWithProcessingThreads() {
@@ -2687,7 +3682,85 @@ public class StreamThreadTest {
         thread.setState(StreamThread.State.STARTING);
         thread.runLoop();
 
-        verify(consumer).subscribe((Collection<String>) any(), any());
+        verify(consumer).setRebalanceListener(any());
+        verify(consumer).subscribe((Collection<String>) any());
+        verify(consumer).enforceRebalance("Active tasks corrupted");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @SuppressWarnings("unchecked")
+    public void shouldNotEnforceRebalanceOnTaskCorruptedExceptionUnderStreamsProtocol(final boolean processingThreadsEnabled) {
+        final StreamsConfig config = new StreamsConfig(configProps(true, processingThreadsEnabled));
+        final TaskManager taskManager = mockTaskManager();
+        // The Streams group protocol requires the main consumer to be an AsyncKafkaConsumer (see subscribeConsumer).
+        final Consumer<byte[], byte[]> consumer = mock(AsyncKafkaConsumer.class);
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+
+        final TaskId taskId1 = new TaskId(0, 0);
+        final Set<TaskId> corruptedTasks = singleton(taskId1);
+        when(taskManager.handleCorruption(corruptedTasks)).thenReturn(true);
+
+        final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
+            UUID.randomUUID(),
+            Optional.empty(),
+            Optional.empty(),
+            Map.of(),
+            Map.of(),
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
+        );
+
+        final StreamsMetricsImpl streamsMetrics =
+            new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime);
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = new StreamThread(
+            mockTime,
+            config,
+            null,
+            consumer,
+            consumer,
+            changelogReader,
+            null,
+            taskManager,
+            null,
+            streamsMetrics,
+            topologyMetadata,
+            PROCESS_ID,
+            CLIENT_ID,
+            new LogContext(""),
+            new AtomicInteger(),
+            new AtomicLong(Long.MAX_VALUE),
+            null,
+            HANDLER,
+            null,
+            Long.MAX_VALUE,
+            Optional.of(streamsRebalanceData),
+            null,
+            null,
+            -1L
+        ) {
+            @Override
+            void runOnceWithProcessingThreads() {
+                setState(State.PENDING_SHUTDOWN);
+                throw new TaskCorruptedException(corruptedTasks);
+            }
+            @Override
+            void runOnceWithoutProcessingThreads() {
+                setState(State.PENDING_SHUTDOWN);
+                throw new TaskCorruptedException(corruptedTasks);
+            }
+        }.updateThreadMetadata(adminClientId(CLIENT_ID));
+
+        thread.setState(StreamThread.State.STARTING);
+        thread.runLoop();
+
+        // Under the Streams group protocol the corrupted task is recovered locally and any HA failover
+        // is driven by the broker, so the client must not enforce a rebalance (it is unsupported).
+        verify(taskManager).handleCorruption(corruptedTasks);
+        verify(consumer, never()).enforceRebalance(anyString());
     }
 
     @ParameterizedTest
@@ -2695,7 +3768,7 @@ public class StreamThreadTest {
     @SuppressWarnings("unchecked")
     public void shouldNotEnforceRebalanceWhenTaskCorruptedExceptionIsThrownForAnInactiveTask(final boolean processingThreadsEnabled) {
         final StreamsConfig config = new StreamsConfig(configProps(true, processingThreadsEnabled));
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
         final Consumer<byte[], byte[]> consumer = mock(Consumer.class);
         final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
         when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
@@ -2728,12 +3801,14 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
-            new LinkedList<>(),
             null,
             HANDLER,
             null,
+            Long.MAX_VALUE,
             Optional.empty(),
-            null
+            null,
+            null,
+            -1L
         ) {
             @Override
             void runOnceWithProcessingThreads() {
@@ -2750,14 +3825,15 @@ public class StreamThreadTest {
         thread.setState(StreamThread.State.STARTING);
         thread.runLoop();
 
-        verify(consumer).subscribe((Collection<String>) any(), any());
+        verify(consumer).setRebalanceListener(any());
+        verify(consumer).subscribe((Collection<String>) any());
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     public void shouldNotCommitNonRunningNonRestoringTasks(final boolean processingThreadsEnabled) {
         final StreamsConfig config = new StreamsConfig(configProps(false, processingThreadsEnabled));
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
         final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
         when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
@@ -2821,7 +3897,7 @@ public class StreamThreadTest {
         final MockConsumer<byte[], byte[]> mockConsumer = (MockConsumer<byte[], byte[]>) thread.mainConsumer();
         mockConsumer.assign(Collections.singleton(t1p1));
         mockConsumer.updateBeginningOffsets(Collections.singletonMap(t1p1, 0L));
-        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions);
+        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions, rebalanceConsumer);
         runOnce(processingThreadsEnabled);
 
         try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(RecordQueue.class)) {
@@ -2903,7 +3979,7 @@ public class StreamThreadTest {
         final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
         when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
 
         final MetricName testMetricName = new MetricName("test_metric", "", "", new HashMap<>());
         final Metric testMetric = new KafkaMetric(
@@ -2920,7 +3996,7 @@ public class StreamThreadTest {
         topologyMetadata.buildAndRewriteTopology();
         thread = buildStreamThread(consumer, taskManager, config, topologyMetadata);
 
-        assertThat(dummyProducerMetrics, is(thread.producerMetrics()));
+        assertEquals(dummyProducerMetrics, thread.producerMetrics());
     }
 
     @ParameterizedTest
@@ -2937,7 +4013,7 @@ public class StreamThreadTest {
         final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
         when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
 
         final StreamsMetricsImpl streamsMetrics =
             new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime);
@@ -2960,12 +4036,14 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
-            new LinkedList<>(),
             null,
             HANDLER,
             null,
+            Long.MAX_VALUE,
             Optional.empty(),
-            null
+            null,
+            null,
+            -1L
         );
         final MetricName testMetricName = new MetricName("test_metric", "", "", new HashMap<>());
         final Metric testMetric = new KafkaMetric(
@@ -2997,7 +4075,7 @@ public class StreamThreadTest {
         final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
         when(consumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
-        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
         final StreamsMetricsImpl streamsMetrics =
             new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime);
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
@@ -3019,12 +4097,14 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
-            new LinkedList<>(),
             null,
-            (e, b) -> { },
+            e -> { },
             null,
+            Long.MAX_VALUE,
             Optional.empty(),
-            null
+            null,
+            null,
+            -1L
         ) {
             @Override
             void runOnceWithProcessingThreads() {
@@ -3046,7 +4126,7 @@ public class StreamThreadTest {
         thread.run();
 
         final Metric failedThreads = StreamsTestUtils.getMetricByName(metrics.metrics(), "failed-stream-threads", "stream-metrics");
-        assertThat(failedThreads.metricValue(), is(shouldFail ? 1.0 : 0.0));
+        assertEquals(shouldFail ? 1.0 : 0.0, failedThreads.metricValue());
     }
 
     @ParameterizedTest
@@ -3064,6 +4144,28 @@ public class StreamThreadTest {
         if (!processingThreadsEnabled) {
             Mockito.verify(taskManager).process(Mockito.anyInt(), Mockito.any());
         }
+    }
+
+    @Test
+    public void shouldProcessWhileWaitingForAllTasksToResolve() {
+        thread = setUpThread(configProps(false, false));
+        final TaskManager taskManager = thread.taskManager();
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+        thread.updateThreadMetadata("metadata");
+        thread.setAllTasksResolved(false);
+        when(taskManager.checkStateUpdater(anyLong(), Mockito.any())).thenReturn(true);
+
+        runOnce(false);
+
+        assertEquals(State.PARTITIONS_ASSIGNED, thread.state());
+        verify(taskManager).checkStateUpdater(anyLong(), Mockito.any());
+        verify(taskManager).process(Mockito.anyInt(), Mockito.any());
+
+        thread.setAllTasksResolved(true);
+        runOnce(false);
+
+        assertEquals(State.RUNNING, thread.state());
     }
 
     @Test
@@ -3095,6 +4197,9 @@ public class StreamThreadTest {
         final InOrder inOrder = Mockito.inOrder(mainConsumer, thread.taskManager());
         inOrder.verify(mainConsumer).poll(Mockito.any());
         inOrder.verify(thread.taskManager()).updateLags();
+        // The offset-sum snapshot is only read by the streams-protocol heartbeat thread, so under the classic protocol
+        // it is not published at all.
+        verify(thread.taskManager(), never()).maybeUpdateTaskOffsetSumSnapshot();
     }
 
 
@@ -3109,7 +4214,7 @@ public class StreamThreadTest {
         runOnce(processingThreadsEnabled);
 
         final InOrder inOrder = Mockito.inOrder(thread.taskManager(), mainConsumer);
-        inOrder.verify(thread.taskManager()).resumePollingForPartitionsWithAvailableSpace();
+        inOrder.verify(thread.taskManager()).resumePollingForPartitionsWithAvailableSpace(Mockito.any());
         inOrder.verify(mainConsumer).poll(Mockito.any());
     }
 
@@ -3170,15 +4275,15 @@ public class StreamThreadTest {
 
         final KafkaFuture<Uuid> mainConsumerFuture = clientInstanceIdFutures.get("clientId-StreamThread-1-consumer");
         final Uuid mainConsumerUuid = mainConsumerFuture.get();
-        assertThat(mainConsumerUuid, equalTo(consumerInstanceId));
+        assertEquals(consumerInstanceId, mainConsumerUuid);
 
         final KafkaFuture<Uuid> restoreConsumerFuture = clientInstanceIdFutures.get("clientId-StreamThread-1-restore-consumer");
         final Uuid restoreConsumerUuid = restoreConsumerFuture.get();
-        assertThat(restoreConsumerUuid, equalTo(restoreInstanceId));
+        assertEquals(restoreInstanceId, restoreConsumerUuid);
 
         final KafkaFuture<Uuid> producerFuture = clientInstanceIdFutures.get("clientId-StreamThread-1-producer");
         final Uuid producerUuid = producerFuture.get();
-        assertThat(producerUuid, equalTo(producerInstanceId));
+        assertEquals(producerInstanceId, producerUuid);
     }
 
     @ParameterizedTest
@@ -3194,8 +4299,8 @@ public class StreamThreadTest {
 
         final KafkaFuture<Uuid> future = consumerFutures.get("clientId-StreamThread-1-consumer");
         final ExecutionException error = assertThrows(ExecutionException.class, future::get);
-        assertThat(error.getCause(), instanceOf(UnsupportedOperationException.class));
-        assertThat(error.getCause().getMessage(), equalTo("clientInstanceId not set"));
+        assertInstanceOf(UnsupportedOperationException.class, error.getCause());
+        assertEquals("clientInstanceId not set", error.getCause().getMessage());
     }
 
     @ParameterizedTest
@@ -3211,8 +4316,8 @@ public class StreamThreadTest {
 
         final KafkaFuture<Uuid> future = consumerFutures.get("clientId-StreamThread-1-restore-consumer");
         final ExecutionException error = assertThrows(ExecutionException.class, future::get);
-        assertThat(error.getCause(), instanceOf(UnsupportedOperationException.class));
-        assertThat(error.getCause().getMessage(), equalTo("clientInstanceId not set"));
+        assertInstanceOf(UnsupportedOperationException.class, error.getCause());
+        assertEquals("clientInstanceId not set", error.getCause().getMessage());
     }
 
     @ParameterizedTest
@@ -3228,8 +4333,8 @@ public class StreamThreadTest {
 
         final KafkaFuture<Uuid> future = producerFutures.get("clientId-StreamThread-1-producer");
         final ExecutionException error = assertThrows(ExecutionException.class, future::get);
-        assertThat(error.getCause(), instanceOf(UnsupportedOperationException.class));
-        assertThat(error.getCause().getMessage(), equalTo("clientInstanceId not set"));
+        assertInstanceOf(UnsupportedOperationException.class, error.getCause());
+        assertEquals("clientInstanceId not set", error.getCause().getMessage());
     }
 
     @ParameterizedTest
@@ -3246,7 +4351,7 @@ public class StreamThreadTest {
 
         final KafkaFuture<Uuid> future = consumerFutures.get("clientId-StreamThread-1-consumer");
         final Uuid clientInstanceId = future.get();
-        assertThat(clientInstanceId, equalTo(null));
+        assertNull(clientInstanceId);
     }
 
     @ParameterizedTest
@@ -3264,7 +4369,7 @@ public class StreamThreadTest {
 
         final KafkaFuture<Uuid> future = consumerFutures.get("clientId-StreamThread-1-restore-consumer");
         final Uuid clientInstanceId = future.get();
-        assertThat(clientInstanceId, equalTo(null));
+        assertNull(clientInstanceId);
     }
 
     @ParameterizedTest
@@ -3284,7 +4389,7 @@ public class StreamThreadTest {
 
         final KafkaFuture<Uuid> future = producerFutures.get("clientId-StreamThread-1-producer");
         final Uuid clientInstanceId = future.get();
-        assertThat(clientInstanceId, equalTo(null));
+        assertNull(clientInstanceId);
     }
 
     @ParameterizedTest
@@ -3304,11 +4409,8 @@ public class StreamThreadTest {
 
         final KafkaFuture<Uuid> future = consumerFutures.get("clientId-StreamThread-1-consumer");
         final ExecutionException error = assertThrows(ExecutionException.class, future::get);
-        assertThat(error.getCause(), instanceOf(TimeoutException.class));
-        assertThat(
-            error.getCause().getMessage(),
-            equalTo("Could not retrieve main consumer client instance id.")
-        );
+        assertInstanceOf(TimeoutException.class, error.getCause());
+        assertEquals("Could not retrieve main consumer client instance id.", error.getCause().getMessage());
     }
 
 
@@ -3330,11 +4432,8 @@ public class StreamThreadTest {
         final KafkaFuture<Uuid> future = consumerFutures.get("clientId-StreamThread-1-restore-consumer");
 
         final ExecutionException error = assertThrows(ExecutionException.class, future::get);
-        assertThat(error.getCause(), instanceOf(TimeoutException.class));
-        assertThat(
-            error.getCause().getMessage(),
-            equalTo("Could not retrieve restore consumer client instance id.")
-        );
+        assertInstanceOf(TimeoutException.class, error.getCause());
+        assertEquals("Could not retrieve restore consumer client instance id.", error.getCause().getMessage());
     }
 
     @ParameterizedTest
@@ -3357,61 +4456,8 @@ public class StreamThreadTest {
 
         final KafkaFuture<Uuid> future = producerFutures.get("clientId-StreamThread-1-producer");
         final ExecutionException error = assertThrows(ExecutionException.class, future::get);
-        assertThat(error.getCause(), instanceOf(TimeoutException.class));
-        assertThat(
-            error.getCause().getMessage(),
-            equalTo("Could not retrieve thread producer client instance id.")
-        );
-    }
-
-    @Test
-    public void testNamedTopologyWithStreamsProtocol() {
-        final Properties props = configProps(false, false);
-        props.setProperty(StreamsConfig.GROUP_PROTOCOL_CONFIG, GroupProtocol.STREAMS.toString());
-        final StreamsConfig config = new StreamsConfig(props);
-        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(
-            new TopologyConfig(
-                "my-topology",
-                config,
-                new Properties())
-        );
-
-        final StreamsMetricsImpl streamsMetrics = new StreamsMetricsImpl(
-            metrics,
-            APPLICATION_ID,
-            mockTime
-        );
-
-        final TopologyMetadata topologyMetadata = new TopologyMetadata(topologyBuilder, config);
-        topologyMetadata.buildAndRewriteTopology();
-
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
-        final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
-            new TopologyMetadata(internalTopologyBuilder, config),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
-        );
-        final IllegalStateException exception = assertThrows(IllegalStateException.class, () ->
-            StreamThread.create(
-                topologyMetadata,
-                config,
-                clientSupplier,
-                clientSupplier.getAdmin(config.getAdminConfigs(CLIENT_ID)),
-                PROCESS_ID,
-                CLIENT_ID,
-                streamsMetrics,
-                mockTime,
-                streamsMetadataState,
-                0,
-                stateDirectory,
-                new MockStateRestoreListener(),
-                new MockStandbyUpdateListener(),
-                threadIdx,
-                null,
-                HANDLER
-            )
-        );
-        assertEquals("Named topologies and the STREAMS protocol cannot be used at the same time.", exception.getMessage());
+        assertInstanceOf(TimeoutException.class, error.getCause());
+        assertEquals("Could not retrieve thread producer client instance id.", error.getCause().getMessage());
     }
 
     @Test
@@ -3443,11 +4489,10 @@ public class StreamThreadTest {
         final TopologyMetadata topologyMetadata = new TopologyMetadata(topologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
 
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+            StreamsMetadataState.UNKNOWN_HOST
         );
         final IllegalStateException exception = assertThrows(IllegalStateException.class, () ->
             StreamThread.create(
@@ -3461,6 +4506,8 @@ public class StreamThreadTest {
                 mockTime,
                 streamsMetadataState,
                 0,
+                -1L,
+                Long.MAX_VALUE,
                 stateDirectory,
                 new MockStateRestoreListener(),
                 new MockStandbyUpdateListener(),
@@ -3484,7 +4531,7 @@ public class StreamThreadTest {
         final StreamsConfig config = new StreamsConfig(props);
         final InternalTopologyBuilder topologyBuilder = mock(InternalTopologyBuilder.class);
         when(topologyBuilder.subtopologyToTopicsInfo()).thenReturn(Map.of(
-            new TopologyMetadata.Subtopology(1, "subTopology1"),
+            new TopologyMetadata.Subtopology(1),
             new InternalTopologyBuilder.TopicsInfo(
                 Set.of("repartitionSource1"),
                 Set.of("source1"),
@@ -3499,6 +4546,10 @@ public class StreamThreadTest {
             )
         ));
         when(topologyBuilder.copartitionGroups()).thenReturn(Set.of(Set.of("source1")));
+        final InternalTopologyBuilder.TopologyDescription mockDescription = mock(InternalTopologyBuilder.TopologyDescription.class);
+        when(mockDescription.subtopologies()).thenReturn(Collections.emptySet());
+        when(mockDescription.globalStores()).thenReturn(Collections.emptySet());
+        when(topologyBuilder.describe()).thenReturn(mockDescription);
 
         final StreamsMetricsImpl streamsMetrics = new StreamsMetricsImpl(
             metrics,
@@ -3509,11 +4560,10 @@ public class StreamThreadTest {
         final TopologyMetadata topologyMetadata = new TopologyMetadata(topologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
 
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+            StreamsMetadataState.UNKNOWN_HOST
         );
         thread = StreamThread.create(
             topologyMetadata,
@@ -3526,6 +4576,8 @@ public class StreamThreadTest {
             mockTime,
             streamsMetadataState,
             0,
+            -1L,
+            Long.MAX_VALUE,
             stateDirectory,
             new MockStateRestoreListener(),
             new MockStandbyUpdateListener(),
@@ -3576,16 +4628,17 @@ public class StreamThreadTest {
         final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
             UUID.randomUUID(),
             Optional.empty(),
+            Optional.empty(),
             Map.of(),
-            Map.of()
+            Map.of(),
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
         final Runnable shutdownErrorHook = mock(Runnable.class);
 
         final Properties props = configProps(false, false);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
                 new TopologyMetadata(internalTopologyBuilder, new StreamsConfig(props)),
-                StreamsMetadataState.UNKNOWN_HOST,
-                new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+                StreamsMetadataState.UNKNOWN_HOST
         );
         final StreamsConfig config = new StreamsConfig(props);
         thread = new StreamThread(
@@ -3596,7 +4649,7 @@ public class StreamThreadTest {
             consumer,
             changelogReader,
             null,
-            mock(TaskManager.class),
+            mockTaskManager(),
             null,
             new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
             new TopologyMetadata(internalTopologyBuilder, config),
@@ -3605,12 +4658,14 @@ public class StreamThreadTest {
             new LogContext(""),
             null,
             new AtomicLong(Long.MAX_VALUE),
-            new LinkedList<>(),
             shutdownErrorHook,
             HANDLER,
             null,
+            Long.MAX_VALUE,
             Optional.of(streamsRebalanceData),
-            streamsMetadataState
+            streamsMetadataState,
+            null,
+            -1L
         ).updateThreadMetadata(adminClientId(CLIENT_ID));
 
         thread.setState(State.STARTING);
@@ -3627,24 +4682,176 @@ public class StreamThreadTest {
     }
 
     @Test
+    public void shouldNotEnforceRebalanceOnShutdownRequestUnderStreamsProtocol() {
+        final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
+            UUID.randomUUID(),
+            Optional.empty(),
+            Optional.empty(),
+            Map.of(),
+            Map.of(),
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
+        );
+
+        final Properties props = configProps(false, false);
+        final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
+            new TopologyMetadata(internalTopologyBuilder, new StreamsConfig(props)),
+            StreamsMetadataState.UNKNOWN_HOST
+        );
+        final StreamsConfig config = new StreamsConfig(props);
+        thread = new StreamThread(
+            new MockTime(1),
+            config,
+            null,
+            mainConsumer,
+            consumer,
+            changelogReader,
+            null,
+            mockTaskManager(),
+            null,
+            new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
+            new TopologyMetadata(internalTopologyBuilder, config),
+            PROCESS_ID,
+            CLIENT_ID,
+            new LogContext(""),
+            new AtomicInteger(),
+            new AtomicLong(Long.MAX_VALUE),
+            mock(Runnable.class),
+            HANDLER,
+            null,
+            Long.MAX_VALUE,
+            Optional.of(streamsRebalanceData),
+            streamsMetadataState,
+            null,
+            -1L
+        ).updateThreadMetadata(adminClientId(CLIENT_ID));
+
+        thread.sendShutdownRequest();
+        thread.maybeSendShutdown();
+
+        // Under the Streams group protocol the shutdown request is propagated through the group
+        // heartbeat, not via a client-enforced rebalance (which the consumer does not support).
+        assertTrue(streamsRebalanceData.shutdownRequested());
+        verify(mainConsumer, never()).enforceRebalance(anyString());
+    }
+
+    @Test
+    public void shouldEnforceRebalanceOnShutdownRequestUnderClassicProtocol() {
+        final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        final Properties props = configProps(false, false);
+        final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
+            new TopologyMetadata(internalTopologyBuilder, new StreamsConfig(props)),
+            StreamsMetadataState.UNKNOWN_HOST
+        );
+        final StreamsConfig config = new StreamsConfig(props);
+        thread = new StreamThread(
+            new MockTime(1),
+            config,
+            null,
+            mainConsumer,
+            consumer,
+            changelogReader,
+            null,
+            mockTaskManager(),
+            null,
+            new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
+            new TopologyMetadata(internalTopologyBuilder, config),
+            PROCESS_ID,
+            CLIENT_ID,
+            new LogContext(""),
+            new AtomicInteger(),
+            new AtomicLong(Long.MAX_VALUE),
+            mock(Runnable.class),
+            HANDLER,
+            null,
+            Long.MAX_VALUE,
+            Optional.empty(),
+            streamsMetadataState,
+            null,
+            -1L
+        ).updateThreadMetadata(adminClientId(CLIENT_ID));
+
+        thread.sendShutdownRequest();
+        thread.maybeSendShutdown();
+
+        verify(mainConsumer).enforceRebalance("Shutdown requested");
+    }
+
+    @Test
+    public void shouldThrottleEnforceRebalanceOnRepeatedShutdownRequestsUnderClassicProtocol() {
+        final MockTime shutdownTime = new MockTime(0, 100_000L, 0L);
+        final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        final Properties props = configProps(false, false);
+        final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
+            new TopologyMetadata(internalTopologyBuilder, new StreamsConfig(props)),
+            StreamsMetadataState.UNKNOWN_HOST
+        );
+        final StreamsConfig config = new StreamsConfig(props);
+        thread = new StreamThread(
+            shutdownTime,
+            config,
+            null,
+            mainConsumer,
+            consumer,
+            changelogReader,
+            null,
+            mockTaskManager(),
+            null,
+            new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
+            new TopologyMetadata(internalTopologyBuilder, config),
+            PROCESS_ID,
+            CLIENT_ID,
+            new LogContext(""),
+            new AtomicInteger(),
+            new AtomicLong(Long.MAX_VALUE),
+            mock(Runnable.class),
+            HANDLER,
+            null,
+            Long.MAX_VALUE,
+            Optional.empty(),
+            streamsMetadataState,
+            null,
+            -1L
+        ).updateThreadMetadata(adminClientId(CLIENT_ID));
+
+        thread.sendShutdownRequest();
+
+        for (int i = 0; i < 1_000; i++) {
+            thread.maybeSendShutdown();
+        }
+        verify(mainConsumer, times(1)).enforceRebalance("Shutdown requested");
+
+        shutdownTime.sleep(10_000L);
+        thread.maybeSendShutdown();
+        verify(mainConsumer, times(2)).enforceRebalance("Shutdown requested");
+    }
+
+    @Test
     public void testStreamsProtocolRunOnceWithoutProcessingThreadsMissingSourceTopic() {
         final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
         when(mainConsumer.poll(Mockito.any(Duration.class))).thenReturn(new ConsumerRecords<>(Map.of(), Map.of()));
         when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
-                UUID.randomUUID(),
-                Optional.empty(),
-                Map.of(),
-                Map.of()
+            UUID.randomUUID(),
+            Optional.empty(),
+            Optional.empty(),
+            Map.of(),
+            Map.of(),
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
         final Runnable shutdownErrorHook = mock(Runnable.class);
 
         final Properties props = configProps(false, false);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
                 new TopologyMetadata(internalTopologyBuilder, new StreamsConfig(props)),
-                StreamsMetadataState.UNKNOWN_HOST,
-                new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+                StreamsMetadataState.UNKNOWN_HOST
         );
         final StreamsConfig config = new StreamsConfig(props);
         final MockTime mockTime = new MockTime(1);
@@ -3656,7 +4863,7 @@ public class StreamThreadTest {
                 consumer,
                 changelogReader,
                 null,
-                mock(TaskManager.class),
+                mockTaskManager(),
                 null,
                 new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
                 new TopologyMetadata(internalTopologyBuilder, config),
@@ -3665,12 +4872,14 @@ public class StreamThreadTest {
                 new LogContext(""),
                 null,
                 new AtomicLong(Long.MAX_VALUE),
-                new LinkedList<>(),
                 shutdownErrorHook,
                 HANDLER,
                 null,
+                Long.MAX_VALUE,
                 Optional.of(streamsRebalanceData),
-                streamsMetadataState
+                streamsMetadataState,
+                null,
+            -1L
         ).updateThreadMetadata(adminClientId(CLIENT_ID));
 
         thread.setState(State.STARTING);
@@ -3702,18 +4911,19 @@ public class StreamThreadTest {
         when(mainConsumer.poll(Mockito.any(Duration.class))).thenReturn(new ConsumerRecords<>(Map.of(), Map.of()));
         when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
-                UUID.randomUUID(),
-                Optional.empty(),
-                Map.of(),
-                Map.of()
+            UUID.randomUUID(),
+            Optional.empty(),
+            Optional.empty(),
+            Map.of(),
+            Map.of(),
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
         final Runnable shutdownErrorHook = mock(Runnable.class);
 
         final Properties props = configProps(false, false);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
                 new TopologyMetadata(internalTopologyBuilder, new StreamsConfig(props)),
-                StreamsMetadataState.UNKNOWN_HOST,
-                new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+                StreamsMetadataState.UNKNOWN_HOST
         );
         final StreamsConfig config = new StreamsConfig(props);
         final MockTime mockTime = new MockTime(1);
@@ -3725,7 +4935,7 @@ public class StreamThreadTest {
                 consumer,
                 changelogReader,
                 null,
-                mock(TaskManager.class),
+                mockTaskManager(),
                 null,
                 new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
                 new TopologyMetadata(internalTopologyBuilder, config),
@@ -3734,12 +4944,14 @@ public class StreamThreadTest {
                 new LogContext(""),
                 null,
                 new AtomicLong(Long.MAX_VALUE),
-                new LinkedList<>(),
                 shutdownErrorHook,
                 HANDLER,
                 null,
+                Long.MAX_VALUE,
                 Optional.of(streamsRebalanceData),
-                streamsMetadataState
+                streamsMetadataState,
+                null,
+            -1L
         ).updateThreadMetadata(adminClientId(CLIENT_ID));
 
         thread.setState(State.STARTING);
@@ -3765,8 +4977,10 @@ public class StreamThreadTest {
         final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
             UUID.randomUUID(),
             Optional.empty(),
+            Optional.empty(),
             Map.of(),
-            Map.of()
+            Map.of(),
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
 
         final Properties props = configProps(false, false);
@@ -3774,8 +4988,7 @@ public class StreamThreadTest {
         final StreamsConfig config = new StreamsConfig(props);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
                 new TopologyMetadata(internalTopologyBuilder, config),
-                StreamsMetadataState.UNKNOWN_HOST,
-                new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+                StreamsMetadataState.UNKNOWN_HOST
         );
         thread = new StreamThread(
             new MockTime(1),
@@ -3785,7 +4998,7 @@ public class StreamThreadTest {
             consumer,
             changelogReader,
             null,
-            mock(TaskManager.class),
+            mockTaskManager(),
             null,
             new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
             new TopologyMetadata(internalTopologyBuilder, config),
@@ -3794,12 +5007,14 @@ public class StreamThreadTest {
             new LogContext(""),
             null,
             new AtomicLong(Long.MAX_VALUE),
-            new LinkedList<>(),
             shutdownErrorHook,
             HANDLER,
             null,
+            Long.MAX_VALUE,
             Optional.of(streamsRebalanceData),
-            streamsMetadataState
+            streamsMetadataState,
+            null,
+            -1L
         ).updateThreadMetadata(adminClientId(CLIENT_ID));
 
         thread.setState(State.STARTING);
@@ -3822,10 +5037,12 @@ public class StreamThreadTest {
         when(mainConsumer.poll(Mockito.any(Duration.class))).thenReturn(new ConsumerRecords<>(Map.of(), Map.of()));
         when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
-                UUID.randomUUID(),
-                Optional.empty(),
-                Map.of(),
-                Map.of()
+            UUID.randomUUID(),
+            Optional.empty(),
+            Optional.empty(),
+            Map.of(),
+            Map.of(),
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
 
         final Properties props = configProps(false, false);
@@ -3833,8 +5050,7 @@ public class StreamThreadTest {
         final StreamsConfig config = new StreamsConfig(props);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
                 new TopologyMetadata(internalTopologyBuilder, config),
-                StreamsMetadataState.UNKNOWN_HOST,
-                new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+                StreamsMetadataState.UNKNOWN_HOST
         );
         final MockTime mockTime = new MockTime(1);
         thread = new StreamThread(
@@ -3845,7 +5061,7 @@ public class StreamThreadTest {
                 consumer,
                 changelogReader,
                 null,
-                mock(TaskManager.class),
+                mockTaskManager(),
                 null,
                 new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
                 new TopologyMetadata(internalTopologyBuilder, config),
@@ -3854,12 +5070,14 @@ public class StreamThreadTest {
                 new LogContext(""),
                 null,
                 new AtomicLong(Long.MAX_VALUE),
-                new LinkedList<>(),
                 shutdownErrorHook,
                 HANDLER,
                 null,
+                Long.MAX_VALUE,
                 Optional.of(streamsRebalanceData),
-                streamsMetadataState
+                streamsMetadataState,
+                null,
+            -1L
         ).updateThreadMetadata(adminClientId(CLIENT_ID));
 
         thread.setState(State.STARTING);
@@ -3891,10 +5109,12 @@ public class StreamThreadTest {
         when(mainConsumer.poll(Mockito.any(Duration.class))).thenReturn(new ConsumerRecords<>(Map.of(), Map.of()));
         when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
-                UUID.randomUUID(),
-                Optional.empty(),
-                Map.of(),
-                Map.of()
+            UUID.randomUUID(),
+            Optional.empty(),
+            Optional.empty(),
+            Map.of(),
+            Map.of(),
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
 
         final Properties props = configProps(false, false);
@@ -3902,8 +5122,7 @@ public class StreamThreadTest {
         final StreamsConfig config = new StreamsConfig(props);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
                 new TopologyMetadata(internalTopologyBuilder, config),
-                StreamsMetadataState.UNKNOWN_HOST,
-                new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+                StreamsMetadataState.UNKNOWN_HOST
         );
         final MockTime mockTime = new MockTime(1);
         thread = new StreamThread(
@@ -3914,7 +5133,7 @@ public class StreamThreadTest {
                 consumer,
                 changelogReader,
                 null,
-                mock(TaskManager.class),
+                mockTaskManager(),
                 null,
                 new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
                 new TopologyMetadata(internalTopologyBuilder, config),
@@ -3923,12 +5142,14 @@ public class StreamThreadTest {
                 new LogContext(""),
                 null,
                 new AtomicLong(Long.MAX_VALUE),
-                new LinkedList<>(),
                 shutdownErrorHook,
                 HANDLER,
                 null,
+                Long.MAX_VALUE,
                 Optional.of(streamsRebalanceData),
-                streamsMetadataState
+                streamsMetadataState,
+                null,
+            -1L
         ).updateThreadMetadata(adminClientId(CLIENT_ID));
 
         thread.setState(State.STARTING);
@@ -3992,13 +5213,83 @@ public class StreamThreadTest {
         );
     }
 
+    @Test
+    public void shouldRemoveMetricsDelegatingReporterOnShutdown() throws InterruptedException {
+        thread = createStreamThread(CLIENT_ID, false);
+
+        final List<MetricsReporter> reportersAfterCreate = thread.streamsMetrics().metricsRegistry().reporters();
+        assertEquals(
+            1L,
+            reportersAfterCreate.stream()
+                .filter(r -> r instanceof StreamsThreadMetricsDelegatingReporter)
+                .count());
+
+        thread.shutdown(CloseOptions.GroupMembershipOperation.LEAVE_GROUP);
+        TestUtils.waitForCondition(
+                () -> thread.state() == StreamThread.State.DEAD,
+                10 * 1000,
+                "Thread never shut down."
+        );
+
+        final List<MetricsReporter> reportersAfterShutdown = thread.streamsMetrics().metricsRegistry().reporters();
+        assertEquals(
+            0L,
+            reportersAfterShutdown.stream()
+                .filter(r -> r instanceof StreamsThreadMetricsDelegatingReporter)
+                .count());
+    }
+
+    @Test
+    public void shouldPopulateWireTopologyDescriptionWhenPushEnabled() {
+        internalTopologyBuilder.addSource(null, "source1", null, null, null, "input-topic");
+        internalTopologyBuilder.addSink("sink1", "output-topic", null, null, null, "source1");
+
+        final StreamsConfig config = new StreamsConfig(configProps(false, false));
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+
+        final StreamsRebalanceData rebalanceData = StreamThread.initStreamsRebalanceData(
+            UUID.randomUUID(),
+            config,
+            Optional.empty(),
+            Optional.empty(),
+            topologyMetadata,
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
+        );
+
+        assertNotNull(rebalanceData.wireTopologyDescription());
+        assertFalse(rebalanceData.wireTopologyDescription().subtopologies().isEmpty());
+    }
+
+    @Test
+    public void shouldNotPopulateWireTopologyDescriptionWhenPushDisabled() {
+        internalTopologyBuilder.addSource(null, "source1", null, null, null, "input-topic");
+        internalTopologyBuilder.addSink("sink1", "output-topic", null, null, null, "source1");
+
+        final Properties props = configProps(false, false);
+        props.setProperty(StreamsConfig.TOPOLOGY_DESCRIPTION_PUSH_ENABLED_CONFIG, "false");
+        final StreamsConfig config = new StreamsConfig(props);
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+
+        final StreamsRebalanceData rebalanceData = StreamThread.initStreamsRebalanceData(
+            UUID.randomUUID(),
+            config,
+            Optional.empty(),
+            Optional.empty(),
+            topologyMetadata,
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
+        );
+
+        assertNull(rebalanceData.wireTopologyDescription());
+    }
+
+
     private StreamThread setUpThread(final Properties streamsConfigProps) {
         final StreamsConfig config = new StreamsConfig(streamsConfigProps);
         final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
         when(mainConsumer.poll(Mockito.any(Duration.class))).thenReturn(new ConsumerRecords<>(Map.of(), Map.of()));
         when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
-        final TaskManager taskManager = Mockito.mock(TaskManager.class);
+        final TaskManager taskManager = mockTaskManager();
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
         return new StreamThread(
@@ -4019,17 +5310,27 @@ public class StreamThreadTest {
             new LogContext(),
             null,
             null,
-            new LinkedList<>(),
             null,
             null,
             null,
+            Long.MAX_VALUE,
             Optional.empty(),
-            null
+            null,
+            null,
+            -1L
         );
     }
 
-    private TaskManager mockTaskManager(final Task runningTask) {
+    // ThreadMetadataImpl wraps producerClientIds() in Set.of(...), so every TaskManager mock
+    // has to return a non-null value for it.
+    private TaskManager mockTaskManager() {
         final TaskManager taskManager = mock(TaskManager.class);
+        lenient().when(taskManager.producerClientIds()).thenReturn(CLIENT_ID + "-producer");
+        return taskManager;
+    }
+
+    private TaskManager mockTaskManager(final Task runningTask) {
+        final TaskManager taskManager = mockTaskManager();
         final TaskId taskId = new TaskId(0, 0);
 
         when(runningTask.state()).thenReturn(Task.State.RUNNING);
@@ -4050,7 +5351,7 @@ public class StreamThreadTest {
     }
 
     private void setupInternalTopologyWithoutState(final StreamsConfig config) {
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
         internalTopologyBuilder.addSource(null, "source1", null, null, null, topic1);
         internalTopologyBuilder.addProcessor(
             "processor1",
@@ -4069,6 +5370,7 @@ public class StreamThreadTest {
             config,
             streamsMetrics,
             stateDirectory,
+            mockTime,
             CLIENT_ID,
             logContext);
         return standbyTaskCreator.createTasks(singletonMap(new TaskId(1, 2), emptySet()));
@@ -4100,6 +5402,136 @@ public class StreamThreadTest {
                                            final TaskManager taskManager,
                                            final StreamsConfig config,
                                            final TopologyMetadata topologyMetadata) {
+        return buildStreamThread(consumer, taskManager, config, topologyMetadata, -1L);
+    }
+
+    // trunk overload: 5th arg is the per-thread uncommitted-bytes limit (statestore.uncommitted.max.bytes)
+    private StreamThread buildStreamThread(final Consumer<byte[], byte[]> consumer,
+                                           final TaskManager taskManager,
+                                           final StreamsConfig config,
+                                           final TopologyMetadata topologyMetadata,
+                                           final long maxUncommittedBytesPerThread) {
+        return buildStreamThreadWithBufferCap(consumer, taskManager, config, topologyMetadata, Long.MAX_VALUE, maxUncommittedBytesPerThread);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void shouldResumeOnlyDrainedPartitionBlockingItsTaskWhileStillAboveBufferBound(final boolean processingThreadsEnabled) {
+        final Properties props = configProps(false, processingThreadsEnabled);
+        final StreamsConfig config = new StreamsConfig(props);
+        final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final TaskManager taskManager = mockTaskManager();
+        // one multi-input task: `drained` empties first and the task waits on it, `holding` keeps its bytes
+        final TopicPartition drained = new TopicPartition("left", 0);
+        final TopicPartition holding = new TopicPartition("right", 0);
+        final AtomicReference<Set<TopicPartition>> nonEmpty = new AtomicReference<>(Set.of(drained, holding));
+        final AtomicReference<Set<TopicPartition>> blocking = new AtomicReference<>(Set.of());
+        // the poll after the resume fetches `drained` again, so the task is no longer blocked
+        final ConsumerRecords<byte[], byte[]> drainedRecords = new ConsumerRecords<>(
+            Map.of(drained, List.of(new ConsumerRecord<>("left", 0, 0L, new byte[0], new byte[0]))), Map.of());
+        when(mainConsumer.poll(Mockito.any()))
+            .thenReturn(ConsumerRecords.empty())
+            .thenAnswer(invocation -> {
+                nonEmpty.set(Set.of(drained, holding));
+                blocking.set(Set.of());
+                return drainedRecords;
+            })
+            .thenReturn(ConsumerRecords.empty());
+        when(taskManager.getInputBufferSizeInBytes()).thenReturn(2_000L);
+        when(taskManager.nonEmptyPartitions()).thenAnswer(invocation -> nonEmpty.get());
+        when(taskManager.emptyPartitionsBlockingProcessing()).thenAnswer(invocation -> blocking.get());
+        when(taskManager.activeInitializedInputPartitions()).thenReturn(Set.of(drained, holding));
+        when(mainConsumer.assignment()).thenReturn(Set.of(drained, holding));
+
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThreadWithBufferCap(mainConsumer, taskManager, config, topologyMetadata, 1_000L);
+        thread.updateThreadMetadata("admin");
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+        thread.setState(State.RUNNING);
+        runOnce(processingThreadsEnabled);
+        Mockito.verify(mainConsumer).pause(Set.of(drained, holding));
+        Mockito.verify(mainConsumer, never()).resume(Mockito.any());
+
+        nonEmpty.set(Set.of(holding));
+        blocking.set(Set.of(drained));
+        runOnce(processingThreadsEnabled);
+        Mockito.verify(mainConsumer, times(1)).resume(Mockito.any());
+        Mockito.verify(mainConsumer).resume(Set.of(drained));
+        // `drained` got records and is non-empty again while still above the bound, so it is paused again
+        Mockito.verify(mainConsumer, times(2)).pause(Set.of(drained, holding));
+
+        // both partitions hold records again, so neither is resumed while the thread stays above the bound
+        runOnce(processingThreadsEnabled);
+        Mockito.verify(mainConsumer, times(1)).resume(Mockito.any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void shouldNotResumeDrainedPartitionWhileStillAboveBufferBoundIfItsTaskIsNotBlocked(final boolean processingThreadsEnabled) {
+        final Properties props = configProps(false, processingThreadsEnabled);
+        final StreamsConfig config = new StreamsConfig(props);
+        when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());
+        final ConsumerGroupMetadata consumerGroupMetadata = Mockito.mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+        final TaskManager taskManager = mockTaskManager();
+        // single-input task drains while other tasks keep the thread above the bound: no resume until below it
+        final TopicPartition singleInput = new TopicPartition("topic", 0);
+        final AtomicReference<Set<TopicPartition>> nonEmpty = new AtomicReference<>(Set.of(singleInput));
+        when(taskManager.getInputBufferSizeInBytes()).thenReturn(2_000L);
+        when(taskManager.nonEmptyPartitions()).thenAnswer(invocation -> nonEmpty.get());
+        // emptyPartitionsBlockingProcessing() is left unstubbed: the mock returns an empty set
+        when(mainConsumer.assignment()).thenReturn(Set.of(singleInput));
+
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThreadWithBufferCap(mainConsumer, taskManager, config, topologyMetadata, 1_000L);
+        thread.updateThreadMetadata("admin");
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+        thread.setState(State.RUNNING);
+        runOnce(processingThreadsEnabled);
+        Mockito.verify(mainConsumer).pause(Set.of(singleInput));
+
+        nonEmpty.set(Set.of());
+        runOnce(processingThreadsEnabled);
+        runOnce(processingThreadsEnabled);
+        Mockito.verify(mainConsumer, never()).resume(Mockito.any());
+    }
+
+    // runOnce 1 stays above the cap; runOnce 2 either drops below it or stays above it with `blocking` drained and
+    // blocking their task, so both resume branches apply the same assignment and active-task filters.
+    private static void stubBufferForResume(final TaskManager taskManager,
+                                            final boolean stillAboveBound,
+                                            final Set<TopicPartition> blocking) {
+        if (stillAboveBound) {
+            when(taskManager.getInputBufferSizeInBytes()).thenReturn(2_000L);
+            // nothing blocks while runOnce 1 pauses the non-empty partitions
+            when(taskManager.emptyPartitionsBlockingProcessing()).thenReturn(Set.of(), blocking);
+        } else {
+            when(taskManager.getInputBufferSizeInBytes()).thenReturn(2_000L, 2_000L, 100L, 100L, 100L);
+        }
+    }
+
+    // our overload: 5th arg is the per-thread input buffer cap (input.buffer.max.bytes)
+    private StreamThread buildStreamThreadWithBufferCap(final Consumer<byte[], byte[]> consumer,
+                                                        final TaskManager taskManager,
+                                                        final StreamsConfig config,
+                                                        final TopologyMetadata topologyMetadata,
+                                                        final long maxBufferSizeInBytes) {
+        return buildStreamThreadWithBufferCap(consumer, taskManager, config, topologyMetadata, maxBufferSizeInBytes, -1L);
+    }
+
+    private StreamThread buildStreamThreadWithBufferCap(final Consumer<byte[], byte[]> consumer,
+                                                        final TaskManager taskManager,
+                                                        final StreamsConfig config,
+                                                        final TopologyMetadata topologyMetadata,
+                                                        final long maxBufferSizeInBytes,
+                                                        final long maxUncommittedBytesPerThread) {
         final StreamsMetricsImpl streamsMetrics =
             new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime);
 
@@ -4120,13 +5552,132 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
-            new LinkedList<>(),
             null,
             HANDLER,
             null,
+            maxBufferSizeInBytes,
             Optional.empty(),
-            null
+            null,
+            null,
+            maxUncommittedBytesPerThread
         );
+    }
+
+    @ParameterizedTest(name = "commitTimeout={0}")
+    @ValueSource(booleans = {true, false})
+    public void shouldPreserveRecordsForRetainedTaskAfterPartialRevocation(final boolean commitTimeout) throws Exception {
+        internalTopologyBuilder.addSource(null, "source", null, null, null, topic1);
+        internalTopologyBuilder.addSink("sink", "output", null, null, null, "source");
+        final Properties props = configProps(true, false);
+        props.setProperty(StreamsConfig.GROUP_PROTOCOL_CONFIG, GroupProtocol.STREAMS.toString());
+        props.setProperty(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, "10000");
+        // The streams protocol constructs its consumer directly instead of using KafkaClientSupplier.
+        try (MockedConstruction<?> construction = Mockito.mockConstruction(AsyncKafkaConsumer.class,
+            Mockito.withSettings().defaultAnswer(AdditionalAnswers.delegatesTo(clientSupplier.consumer)))) {
+            thread = createStreamThread(CLIENT_ID, new StreamsConfig(props));
+            assertEquals(1, construction.constructed().size());
+        }
+        final MockConsumer<byte[], byte[]> consumer = clientSupplier.consumer;
+        final MockProducer<byte[], byte[]> producer = clientSupplier.producers.get(0);
+        final DefaultStreamsRebalanceListener listener = new DefaultStreamsRebalanceListener(
+            new LogContext().logger(DefaultStreamsRebalanceListener.class), mockTime,
+            thread.streamsRebalanceData().orElseThrow(), thread, thread.taskManager(),
+            thread.streamsMetrics(), thread.getName());
+        final StreamsRebalanceData.TaskId revokedId = new StreamsRebalanceData.TaskId("0", 1);
+        final StreamsRebalanceData.TaskId retainedId = new StreamsRebalanceData.TaskId("0", 2);
+
+        thread.setState(State.STARTING);
+        thread.taskManager().init();
+        consumer.assign(Set.of(t1p1, t1p2));
+        consumer.updateBeginningOffsets(Map.of(t1p1, 0L, t1p2, 0L));
+        consumer.seek(t1p1, 99L);
+        consumer.seek(t1p2, 99L);
+        listener.onTasksAssigned(new StreamsRebalanceData.Assignment(
+            Set.of(revokedId, retainedId), emptySet(), emptySet(),
+            Set.of(t1p1, t1p2), emptySet(), emptySet(),
+            0L, true, true));
+        assertTrue(runUntilTimeoutOrCondition(() -> runOnce(false), () -> thread.state() == State.RUNNING));
+
+        // Establish a successful transaction with committed next offset 100 for both tasks.
+        for (final TopicPartition partition : Set.of(t1p1, t1p2)) {
+            consumer.addRecord(new ConsumerRecord<>(topic1, partition.partition(), 99L,
+                new byte[] {(byte) partition.partition()}, new byte[] {99}));
+        }
+        assertTrue(runUntilTimeoutOrCondition(() -> runOnce(false), () -> producer.uncommittedRecords().size() == 2));
+        assertEquals(2, thread.taskManager().commitAll());
+        // MockProducer and MockConsumer have no shared broker: publish only successful transaction offsets.
+        consumer.commitSync(producer.consumerGroupOffsetsHistory().get(0).get(consumer.groupMetadata().groupId()));
+        assertEquals(100L, consumer.committed(Set.of(t1p2)).get(t1p2).offset());
+        final Task retainedBefore = thread.taskManager().activeTaskMap().get(task2);
+
+        for (long offset = 100L; offset < 110L; offset++) {
+            for (final TopicPartition partition : Set.of(t1p1, t1p2)) {
+                consumer.addRecord(new ConsumerRecord<>(topic1, partition.partition(), offset,
+                    new byte[] {(byte) partition.partition()}, new byte[] {(byte) offset}));
+            }
+        }
+        assertTrue(runUntilTimeoutOrCondition(() -> runOnce(false), () -> producer.uncommittedRecords().size() == 20));
+        assertEquals(110L, consumer.position(t1p2));
+        assertTrue(retainedBefore.commitNeeded());
+        if (commitTimeout) {
+            producer.sendOffsetsToTransactionException = new TimeoutException("injected sendOffsetsToTransaction timeout");
+        }
+        listener.onTasksRevoked(Set.of(revokedId));
+        assertEquals(State.PARTITIONS_REVOKED, thread.state());
+        producer.sendOffsetsToTransactionException = null;
+        assertTrue(producer.uncommittedRecords().isEmpty());
+        if (commitTimeout) {
+            assertTrue(producer.transactionAborted());
+            assertEquals(1L, producer.commitCount());
+            assertEquals(Task.State.CREATED, retainedBefore.state());
+            assertEquals(100L, consumer.committed(Set.of(t1p2)).get(t1p2).offset());
+        } else {
+            consumer.commitSync(producer.consumerGroupOffsetsHistory().get(1).get(consumer.groupMetadata().groupId()));
+        }
+
+        // A separate poll in PARTITIONS_REVOKED must not initialize the revived task early.
+        runOnce(false);
+        assertEquals(State.PARTITIONS_REVOKED, thread.state());
+        assertEquals(110L, consumer.position(t1p2));
+        // MockConsumer.assign clears its local committed map; a real broker retains these offsets.
+        final Map<TopicPartition, OffsetAndMetadata> brokerOffsets = consumer.committed(Set.of(t1p2));
+        consumer.assign(Set.of(t1p2));
+        consumer.commitSync(brokerOffsets);
+        assertEquals(commitTimeout ? 100L : 110L, consumer.committed(Set.of(t1p2)).get(t1p2).offset());
+        assertEquals(110L, consumer.position(t1p2));
+        listener.onTasksAssigned(new StreamsRebalanceData.Assignment(
+            Set.of(retainedId), emptySet(), emptySet(),
+            Set.of(t1p2), emptySet(), emptySet(),
+            1L, true, true));
+        assertTrue(runUntilTimeoutOrCondition(() -> runOnce(false), () -> thread.state() == State.RUNNING));
+        final Task retainedAfter = thread.taskManager().activeTaskMap().get(task2);
+        assertEquals(Task.State.RUNNING, retainedAfter.state());
+        // Aborted input must be replayed; a successful commit must retain the current position.
+        assertEquals(commitTimeout ? 100L : 110L, consumer.position(t1p2));
+        assertFalse(consumer.paused().contains(t1p2));
+
+        verifyRetainedTaskOutputAfterRevocation(consumer, producer, commitTimeout);
+    }
+
+    private void verifyRetainedTaskOutputAfterRevocation(final MockConsumer<byte[], byte[]> consumer,
+                                                        final MockProducer<byte[], byte[]> producer,
+                                                        final boolean commitTimeout) throws Exception {
+        // Offer the full broker range again. MockConsumer filters records below its current position.
+        for (long offset = 100L; offset <= 110L; offset++) {
+            consumer.addRecord(new ConsumerRecord<>(topic1, 2, offset, new byte[] {2}, new byte[] {(byte) offset}));
+        }
+        final int expectedNewRecords = commitTimeout ? 11 : 1;
+        assertTrue(runUntilTimeoutOrCondition(() -> runOnce(false),
+            () -> producer.uncommittedRecords().size() == expectedNewRecords));
+        assertEquals(1, thread.taskManager().commitAll());
+        final int lastCommit = producer.consumerGroupOffsetsHistory().size() - 1;
+        consumer.commitSync(producer.consumerGroupOffsetsHistory().get(lastCommit).get(consumer.groupMetadata().groupId()));
+        assertEquals(111L, consumer.committed(Set.of(t1p2)).get(t1p2).offset());
+        final List<Integer> retainedOutput = producer.history().stream()
+            .filter(record -> record.key()[0] == 2)
+            .map(record -> (int) record.value()[0])
+            .collect(Collectors.toList());
+        assertEquals(List.of(99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110), retainedOutput);
     }
 
     private void runOnce(final boolean processingThreadsEnabled) {

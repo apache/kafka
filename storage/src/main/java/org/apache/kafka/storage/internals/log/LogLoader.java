@@ -19,9 +19,9 @@ package org.apache.kafka.storage.internals.log;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.InvalidOffsetException;
 import org.apache.kafka.common.errors.KafkaStorageException;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.server.util.Scheduler;
 import org.apache.kafka.storage.internals.epoch.LeaderEpochFileCache;
 
@@ -470,7 +470,7 @@ public class LogLoader {
                 int truncatedBytes;
                 try {
                     truncatedBytes = recoverSegment(segment);
-                } catch (InvalidOffsetException | IOException ioe) {
+                } catch (InvalidOffsetException ioe) {
                     long startOffset = segment.baseOffset();
                     logger.warn("Found invalid offset during recovery. Deleting the corrupt segment and creating an empty one with starting offset {}", startOffset);
                     truncatedBytes = segment.truncateTo(startOffset);

@@ -14,7 +14,10 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 package org.apache.kafka.common.metrics;
+
+import org.apache.kafka.common.annotation.InterfaceAudience;
 
 import java.util.Collections;
 import java.util.HashMap;
@@ -23,6 +26,7 @@ import java.util.Map;
 /**
  * An implementation of MetricsContext, it encapsulates required metrics context properties for Kafka services and clients
  */
+@InterfaceAudience.Public
 public class KafkaMetricsContext implements MetricsContext {
     /**
      * Client or Service's contextLabels map.
@@ -40,7 +44,7 @@ public class KafkaMetricsContext implements MetricsContext {
     /**
      * Create a MetricsContext with namespace, service or client properties
      * @param namespace value for _namespace key
-     * @param contextLabels  contextLabels additional entries to add to the context.
+     * @param contextLabels additional entries to add to the context.
      *                  values will be converted to string using Object.toString()
      */
     public KafkaMetricsContext(String namespace, Map<String, ?> contextLabels) {

@@ -18,9 +18,9 @@ package org.apache.kafka.streams.processor.internals;
 
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.errors.DeserializationExceptionHandler;
 import org.apache.kafka.streams.errors.ProcessingExceptionHandler;
 import org.apache.kafka.streams.errors.StreamsException;
@@ -29,8 +29,10 @@ import org.apache.kafka.streams.processor.api.Record;
 import org.slf4j.Logger;
 
 import java.io.IOException;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.apache.kafka.streams.processor.internals.metrics.TaskMetrics.droppedRecordsSensor;
@@ -79,9 +81,14 @@ public class GlobalStateUpdateTask implements GlobalStateMaintainer {
      */
     @Override
     public Map<TopicPartition, Long> initialize() {
-        final Set<String> storeNames = stateMgr.initialize();
+        final Optional<Set<String>> storeNames = stateMgr.initialize();
+        if (storeNames.isEmpty()) {
+            // bootstrap was interrupted by shutdown; skip topology/processor init to avoid
+            // opening user resources via Processor#init() during a shutdown.
+            return Collections.emptyMap();
+        }
         final Map<String, String> storeNameToTopic = topology.storeToChangelogTopic();
-        for (final String storeName : storeNames) {
+        for (final String storeName : storeNames.get()) {
             final String sourceTopic = storeNameToTopic.get(storeName);
             final SourceNode<?, ?> source = topology.source(sourceTopic);
             deserializers.put(
@@ -137,9 +144,8 @@ public class GlobalStateUpdateTask implements GlobalStateMaintainer {
         // this could theoretically throw a ProcessorStateException caused by a ProducerFencedException,
         // but in practice this shouldn't happen for global state update tasks, since the stores are not
         // logged and there are no downstream operators after global stores.
-        stateMgr.flush();
         stateMgr.updateChangelogOffsets(offsets);
-        stateMgr.checkpoint();
+        stateMgr.commit();
     }
 
     public void close(final boolean wipeStateStore) throws IOException {
@@ -167,6 +173,16 @@ public class GlobalStateUpdateTask implements GlobalStateMaintainer {
                 processorContext.setCurrentNode(null);
             }
         }
+    }
+
+    @Override
+    public long approximateNumUncommittedBytes() {
+        return stateMgr.approximateNumUncommittedBytes();
+    }
+
+    @Override
+    public long maxStoreUncommittedBytes() {
+        return stateMgr.maxStoreUncommittedBytes();
     }
 
     @Override

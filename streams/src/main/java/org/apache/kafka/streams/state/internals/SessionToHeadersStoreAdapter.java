@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.streams.state.internals;
 
+import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.streams.kstream.Windowed;
@@ -29,6 +30,7 @@ import org.apache.kafka.streams.query.QueryResult;
 import org.apache.kafka.streams.query.WindowRangeQuery;
 import org.apache.kafka.streams.query.internals.InternalQueryResultUtil;
 import org.apache.kafka.streams.state.KeyValueIterator;
+import org.apache.kafka.streams.state.ReadOnlySessionStore;
 import org.apache.kafka.streams.state.SessionStore;
 
 import java.util.Map;
@@ -50,11 +52,18 @@ import static org.apache.kafka.streams.state.HeadersBytesStore.convertToHeaderFo
  * On reads (get, fetch, findSessions), empty headers are prepended to the raw aggregation
  * value read from the inner store so the caller receives aggregation-with-headers bytes.
  *
- * @see SessionToHeadersIteratorAdapter
+ * @see MappingKeyValueIteratorAdapter#timestampedToHeaders(KeyValueIterator)
  */
 @SuppressWarnings("unchecked")
-public class SessionToHeadersStoreAdapter implements SessionStore<Bytes, byte[]> {
+public class SessionToHeadersStoreAdapter implements SessionStore<Bytes, byte[]>, WithRetentionPeriod {
     final SessionStore<Bytes, byte[]> store;
+
+    // the delegate is held in a field rather than as a WrappedStateStore, so an unwrap walk
+    // terminates here; without this the windowed restore optimisation resolves -1 and is skipped
+    @Override
+    public long retentionPeriod() {
+        return WithRetentionPeriod.resolveRetentionPeriod(store);
+    }
 
     SessionToHeadersStoreAdapter(final SessionStore<Bytes, byte[]> store) {
         if (!store.persistent()) {
@@ -67,14 +76,14 @@ public class SessionToHeadersStoreAdapter implements SessionStore<Bytes, byte[]>
     public KeyValueIterator<Windowed<Bytes>, byte[]> findSessions(final Bytes key,
                                                                   final long earliestSessionEndTime,
                                                                   final long latestSessionStartTime) {
-        return new SessionToHeadersIteratorAdapter(
+        return MappingKeyValueIteratorAdapter.timestampedToHeaders(
             store.findSessions(key, earliestSessionEndTime, latestSessionStartTime));
     }
 
     @Override
     public KeyValueIterator<Windowed<Bytes>, byte[]> findSessions(final long earliestSessionEndTime,
                                                                   final long latestSessionEndTime) {
-        return new SessionToHeadersIteratorAdapter(
+        return MappingKeyValueIteratorAdapter.timestampedToHeaders(
             store.findSessions(earliestSessionEndTime, latestSessionEndTime));
     }
 
@@ -82,7 +91,7 @@ public class SessionToHeadersStoreAdapter implements SessionStore<Bytes, byte[]>
     public KeyValueIterator<Windowed<Bytes>, byte[]> backwardFindSessions(final Bytes key,
                                                                           final long earliestSessionEndTime,
                                                                           final long latestSessionStartTime) {
-        return new SessionToHeadersIteratorAdapter(
+        return MappingKeyValueIteratorAdapter.timestampedToHeaders(
             store.backwardFindSessions(key, earliestSessionEndTime, latestSessionStartTime));
     }
 
@@ -91,7 +100,7 @@ public class SessionToHeadersStoreAdapter implements SessionStore<Bytes, byte[]>
                                                                   final Bytes keyTo,
                                                                   final long earliestSessionEndTime,
                                                                   final long latestSessionStartTime) {
-        return new SessionToHeadersIteratorAdapter(
+        return MappingKeyValueIteratorAdapter.timestampedToHeaders(
             store.findSessions(keyFrom, keyTo, earliestSessionEndTime, latestSessionStartTime));
     }
 
@@ -100,7 +109,7 @@ public class SessionToHeadersStoreAdapter implements SessionStore<Bytes, byte[]>
                                                                           final Bytes keyTo,
                                                                           final long earliestSessionEndTime,
                                                                           final long latestSessionStartTime) {
-        return new SessionToHeadersIteratorAdapter(
+        return MappingKeyValueIteratorAdapter.timestampedToHeaders(
             store.backwardFindSessions(keyFrom, keyTo, earliestSessionEndTime, latestSessionStartTime));
     }
 
@@ -113,22 +122,22 @@ public class SessionToHeadersStoreAdapter implements SessionStore<Bytes, byte[]>
 
     @Override
     public KeyValueIterator<Windowed<Bytes>, byte[]> fetch(final Bytes key) {
-        return new SessionToHeadersIteratorAdapter(store.fetch(key));
+        return MappingKeyValueIteratorAdapter.timestampedToHeaders(store.fetch(key));
     }
 
     @Override
     public KeyValueIterator<Windowed<Bytes>, byte[]> backwardFetch(final Bytes key) {
-        return new SessionToHeadersIteratorAdapter(store.backwardFetch(key));
+        return MappingKeyValueIteratorAdapter.timestampedToHeaders(store.backwardFetch(key));
     }
 
     @Override
     public KeyValueIterator<Windowed<Bytes>, byte[]> fetch(final Bytes keyFrom, final Bytes keyTo) {
-        return new SessionToHeadersIteratorAdapter(store.fetch(keyFrom, keyTo));
+        return MappingKeyValueIteratorAdapter.timestampedToHeaders(store.fetch(keyFrom, keyTo));
     }
 
     @Override
     public KeyValueIterator<Windowed<Bytes>, byte[]> backwardFetch(final Bytes keyFrom, final Bytes keyTo) {
-        return new SessionToHeadersIteratorAdapter(store.backwardFetch(keyFrom, keyTo));
+        return MappingKeyValueIteratorAdapter.timestampedToHeaders(store.backwardFetch(keyFrom, keyTo));
     }
 
     @Override
@@ -138,7 +147,7 @@ public class SessionToHeadersStoreAdapter implements SessionStore<Bytes, byte[]>
 
     @Override
     public void put(final Windowed<Bytes> sessionKey, final byte[] aggregateWithHeader) {
-        store.put(sessionKey, AggregationWithHeadersDeserializer.rawAggregation(aggregateWithHeader));
+        store.put(sessionKey, Utils.rawAggregation(aggregateWithHeader));
     }
 
     @Override
@@ -154,6 +163,22 @@ public class SessionToHeadersStoreAdapter implements SessionStore<Bytes, byte[]>
     @Override
     public void commit(final Map<TopicPartition, Long> changelogOffsets) {
         store.commit(changelogOffsets);
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public boolean managesOffsets() {
+        return store.managesOffsets();
+    }
+
+    @Override
+    public Long committedOffset(final TopicPartition partition) {
+        return store.committedOffset(partition);
+    }
+
+    @Override
+    public long approximateNumUncommittedBytes() {
+        return store.approximateNumUncommittedBytes();
     }
 
     @Override
@@ -181,7 +206,7 @@ public class SessionToHeadersStoreAdapter implements SessionStore<Bytes, byte[]>
             final WindowRangeQuery<Bytes, byte[]> windowRangeQuery = (WindowRangeQuery<Bytes, byte[]>) query;
             final QueryResult<KeyValueIterator<Windowed<Bytes>, byte[]>> rawResult = store.query(windowRangeQuery, positionBound, config);
             if (rawResult.isSuccess()) {
-                final KeyValueIterator<Windowed<Bytes>, byte[]> wrappedIterator = new SessionToHeadersIteratorAdapter(rawResult.getResult());
+                final KeyValueIterator<Windowed<Bytes>, byte[]> wrappedIterator = MappingKeyValueIteratorAdapter.timestampedToHeaders(rawResult.getResult());
                 result = (QueryResult<R>) InternalQueryResultUtil.copyAndSubstituteDeserializedResult(rawResult, wrappedIterator);
             } else {
                 result = (QueryResult<R>) rawResult;
@@ -199,5 +224,80 @@ public class SessionToHeadersStoreAdapter implements SessionStore<Bytes, byte[]>
     @Override
     public Position getPosition() {
         return store.getPosition();
+    }
+
+    @Override
+    public ReadOnlySessionStore<Bytes, byte[]> readOnly(final IsolationLevel isolationLevel) {
+        return new SessionToHeadersReadOnlyView(store.readOnly(isolationLevel));
+    }
+
+    private static final class SessionToHeadersReadOnlyView implements ReadOnlySessionStore<Bytes, byte[]> {
+
+        private final ReadOnlySessionStore<Bytes, byte[]> underlying;
+
+        SessionToHeadersReadOnlyView(final ReadOnlySessionStore<Bytes, byte[]> underlying) {
+            this.underlying = underlying;
+        }
+
+        @Override
+        public KeyValueIterator<Windowed<Bytes>, byte[]> findSessions(final Bytes key,
+                                                                      final long earliestSessionEndTime,
+                                                                      final long latestSessionStartTime) {
+            return MappingKeyValueIteratorAdapter.timestampedToHeaders(
+                underlying.findSessions(key, earliestSessionEndTime, latestSessionStartTime));
+        }
+
+        @Override
+        public KeyValueIterator<Windowed<Bytes>, byte[]> backwardFindSessions(final Bytes key,
+                                                                              final long earliestSessionEndTime,
+                                                                              final long latestSessionStartTime) {
+            return MappingKeyValueIteratorAdapter.timestampedToHeaders(
+                underlying.backwardFindSessions(key, earliestSessionEndTime, latestSessionStartTime));
+        }
+
+        @Override
+        public KeyValueIterator<Windowed<Bytes>, byte[]> findSessions(final Bytes keyFrom,
+                                                                      final Bytes keyTo,
+                                                                      final long earliestSessionEndTime,
+                                                                      final long latestSessionStartTime) {
+            return MappingKeyValueIteratorAdapter.timestampedToHeaders(
+                underlying.findSessions(keyFrom, keyTo, earliestSessionEndTime, latestSessionStartTime));
+        }
+
+        @Override
+        public KeyValueIterator<Windowed<Bytes>, byte[]> backwardFindSessions(final Bytes keyFrom,
+                                                                              final Bytes keyTo,
+                                                                              final long earliestSessionEndTime,
+                                                                              final long latestSessionStartTime) {
+            return MappingKeyValueIteratorAdapter.timestampedToHeaders(
+                underlying.backwardFindSessions(keyFrom, keyTo, earliestSessionEndTime, latestSessionStartTime));
+        }
+
+        @Override
+        public byte[] fetchSession(final Bytes key,
+                                   final long sessionStartTime,
+                                   final long sessionEndTime) {
+            return convertToHeaderFormat(underlying.fetchSession(key, sessionStartTime, sessionEndTime));
+        }
+
+        @Override
+        public KeyValueIterator<Windowed<Bytes>, byte[]> fetch(final Bytes key) {
+            return MappingKeyValueIteratorAdapter.timestampedToHeaders(underlying.fetch(key));
+        }
+
+        @Override
+        public KeyValueIterator<Windowed<Bytes>, byte[]> backwardFetch(final Bytes key) {
+            return MappingKeyValueIteratorAdapter.timestampedToHeaders(underlying.backwardFetch(key));
+        }
+
+        @Override
+        public KeyValueIterator<Windowed<Bytes>, byte[]> fetch(final Bytes keyFrom, final Bytes keyTo) {
+            return MappingKeyValueIteratorAdapter.timestampedToHeaders(underlying.fetch(keyFrom, keyTo));
+        }
+
+        @Override
+        public KeyValueIterator<Windowed<Bytes>, byte[]> backwardFetch(final Bytes keyFrom, final Bytes keyTo) {
+            return MappingKeyValueIteratorAdapter.timestampedToHeaders(underlying.backwardFetch(keyFrom, keyTo));
+        }
     }
 }

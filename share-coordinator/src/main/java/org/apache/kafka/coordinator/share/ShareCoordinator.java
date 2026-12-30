@@ -32,8 +32,8 @@ import org.apache.kafka.image.MetadataDelta;
 import org.apache.kafka.image.MetadataImage;
 import org.apache.kafka.server.share.SharePartitionKey;
 
+import java.util.Map;
 import java.util.OptionalInt;
-import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.IntSupplier;
 
@@ -47,11 +47,11 @@ public interface ShareCoordinator {
     int partitionFor(SharePartitionKey key);
 
     /**
-     * Return the configuration properties of the share-group state topic.
+     * Return the configuration of the share-group state topic.
      *
-     * @return Properties of the share-group state topic.
+     * @return The configuration of the share-group state topic.
      */
-    Properties shareGroupStateTopicConfigs();
+    Map<String, String> shareGroupStateTopicConfigs();
 
     /**
      * Start the share coordinator
@@ -86,7 +86,7 @@ public interface ShareCoordinator {
      * Handle read share state summary call
      * @param context - represents the incoming read summary request context
      * @param request - actual RPC request object
-     * @return completable future comprising ReadShareGroupStateSummaryRequestData
+     * @return completable future comprising ReadShareGroupStateSummaryResponseData
      */
     CompletableFuture<ReadShareGroupStateSummaryResponseData> readStateSummary(RequestContext context, ReadShareGroupStateSummaryRequestData request);
 

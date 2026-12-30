@@ -16,16 +16,10 @@
  */
 package org.apache.kafka.streams.state.internals;
 
-import org.apache.kafka.common.metrics.Metrics;
-import org.apache.kafka.common.serialization.Serdes;
-import org.apache.kafka.common.utils.LogContext;
-import org.apache.kafka.streams.processor.internals.MockStreamsMetrics;
-import org.apache.kafka.test.InternalMockProcessorContext;
-import org.apache.kafka.test.MockRecordCollector;
-import org.apache.kafka.test.TestUtils;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.streams.errors.ProcessorStateException;
+import org.apache.kafka.streams.processor.StateStoreContext;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.File;
@@ -33,44 +27,41 @@ import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.SimpleTimeZone;
 
-import static org.hamcrest.CoreMatchers.is;
-import static org.hamcrest.CoreMatchers.nullValue;
-import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
-public class KeyValueSegmentsTest {
+public class KeyValueSegmentsTest extends AbstractSegmentsTest<KeyValueSegments> {
 
     private static final int NUM_SEGMENTS = 5;
     private static final long SEGMENT_INTERVAL = 100L;
     private static final long RETENTION_PERIOD = 4 * SEGMENT_INTERVAL;
     private static final String METRICS_SCOPE = "test-state-id";
-    private InternalMockProcessorContext context;
-    private KeyValueSegments segments;
-    private File stateDirectory;
     private final String storeName = "test";
 
-    @BeforeEach
-    public void createContext() {
-        stateDirectory = TestUtils.tempDirectory();
-        context = new InternalMockProcessorContext<>(
-            stateDirectory,
-            Serdes.String(),
-            Serdes.Long(),
-            new MockRecordCollector(),
-            new ThreadCache(new LogContext("testCache "), 0, new MockStreamsMetrics(new Metrics()))
-        );
-        segments = new KeyValueSegments(storeName, METRICS_SCOPE, RETENTION_PERIOD, SEGMENT_INTERVAL);
-        segments.openExisting(context, -1L);
+
+    @Override
+    KeyValueSegments getSegments() {
+        return new KeyValueSegments(storeName, METRICS_SCOPE, RETENTION_PERIOD, SEGMENT_INTERVAL);
     }
 
-    @AfterEach
-    public void close() {
-        segments.close();
+    @Test
+    public void shouldReportUnknownCommittedOffsetWithoutSegments() {
+        final TopicPartition changelogPartition = new TopicPartition("changelog", 0);
+        assertEquals(OffsetCheckpoint.OFFSET_UNKNOWN, segments.committedOffset(changelogPartition));
+
+        segments.getOrCreateSegmentIfLive(0, context, -1L);
+        assertNull(segments.committedOffset(changelogPartition));
     }
 
     @Test
@@ -294,7 +285,7 @@ public class KeyValueSegmentsTest {
 
         segments = new KeyValueSegments(storeName,  METRICS_SCOPE, NUM_SEGMENTS * segmentInterval, segmentInterval);
 
-        final String storeDirectoryPath = stateDirectory.getAbsolutePath() + File.separator + storeName;
+        final String storeDirectoryPath = context.stateDir().getAbsolutePath() + File.separator + storeName;
         final File storeDirectory = new File(storeDirectoryPath);
         //noinspection ResultOfMethodCallIgnored
         storeDirectory.mkdirs();
@@ -319,7 +310,7 @@ public class KeyValueSegmentsTest {
 
     @Test
     public void shouldUpdateSegmentFileNameFromOldColonFormatToNewFormat() throws Exception {
-        final String storeDirectoryPath = stateDirectory.getAbsolutePath() + File.separator + storeName;
+        final String storeDirectoryPath = context.stateDir().getAbsolutePath() + File.separator + storeName;
         final File storeDirectory = new File(storeDirectoryPath);
         //noinspection ResultOfMethodCallIgnored
         storeDirectory.mkdirs();
@@ -342,7 +333,45 @@ public class KeyValueSegmentsTest {
     public void shouldClearSegmentsOnClose() {
         segments.getOrCreateSegmentIfLive(0, context, -1L);
         segments.close();
-        assertThat(segments.segmentForTimestamp(0), is(nullValue()));
+        assertNull(segments.segmentForTimestamp(0));
+    }
+
+    @Test
+    public void shouldCloseAllOpenedSegmentsAndRethrowOpenExceptionIfLaterSegmentFailsToOpen() {
+        final File storeDir = new File(context.stateDir(), "failing");
+        for (long segmentId = 0; segmentId < 3; segmentId++) {
+            assertTrue(new File(storeDir, "failing." + segmentId * SEGMENT_INTERVAL).mkdirs());
+        }
+        final Map<Long, KeyValueSegment> segmentsById = Map.of(
+            0L, mock(KeyValueSegment.class),
+            1L, mock(KeyValueSegment.class),
+            2L, mock(KeyValueSegment.class));
+        final RuntimeException openException = new ProcessorStateException("open failed");
+        final RuntimeException closeException = new ProcessorStateException("close failed");
+        doThrow(closeException).when(segmentsById.get(0L)).close();
+
+        final AbstractSegments<KeyValueSegment> failingSegments =
+            new AbstractSegments<>("failing", RETENTION_PERIOD, SEGMENT_INTERVAL) {
+                @Override
+                protected KeyValueSegment createSegment(final long segmentId, final String segmentName) {
+                    return segmentsById.get(segmentId);
+                }
+
+                @Override
+                protected void openSegmentDB(final KeyValueSegment segment, final StateStoreContext context) {
+                    if (segment == segmentsById.get(2L)) {
+                        throw openException;
+                    }
+                }
+            };
+
+        final RuntimeException thrown = assertThrows(RuntimeException.class, () -> failingSegments.openExisting(context, 0L));
+
+        assertSame(openException, thrown);
+        assertArrayEquals(new Throwable[] {closeException}, thrown.getSuppressed());
+        verify(segmentsById.get(0L)).close();
+        verify(segmentsById.get(1L)).close();
+        assertTrue(failingSegments.segments.isEmpty());
     }
 
     private void verifyCorrectSegments(final long first, final int numSegments) {

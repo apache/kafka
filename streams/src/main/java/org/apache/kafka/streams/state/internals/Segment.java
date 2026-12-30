@@ -29,6 +29,17 @@ public interface Segment extends KeyValueStore<Bytes, byte[]>, BatchWritingStore
 
     void deleteRange(Bytes keyFrom, Bytes keyTo);
 
+    void writePosition();
+
+    /**
+     * Flushes the data and the committed offsets of this segment to disk if it holds writes that are only in memory.
+     *
+     * @return whether a flush ran
+     */
+    default boolean flushIfDirty() {
+        return false;
+    }
+
     @Override
     default int compareTo(final Segment segment) {
         return Long.compare(id(), segment.id());

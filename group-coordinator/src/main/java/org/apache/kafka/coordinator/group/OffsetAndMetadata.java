@@ -149,7 +149,7 @@ public class OffsetAndMetadata {
     }
 
     /**
-     * @return An OffsetAndMetadata created from a OffsetCommitValue record.
+     * @return An OffsetAndMetadata created from an OffsetCommitValue record.
      */
     public static OffsetAndMetadata fromRecord(
         long recordOffset,
@@ -187,9 +187,10 @@ public class OffsetAndMetadata {
     }
 
     /**
-     * @return An OffsetAndMetadata created from an OffsetCommitRequestPartition request.
+     * @return An OffsetAndMetadata created from a TxnOffsetCommitRequestPartition request.
      */
     public static OffsetAndMetadata fromRequest(
+        Uuid topicId,
         TxnOffsetCommitRequestData.TxnOffsetCommitRequestPartition partition,
         long currentTimeMs
     ) {
@@ -200,7 +201,7 @@ public class OffsetAndMetadata {
                 OffsetAndMetadata.NO_METADATA : partition.committedMetadata(),
             currentTimeMs,
             OptionalLong.empty(),
-            Uuid.ZERO_UUID
+            topicId
         );
     }
 }

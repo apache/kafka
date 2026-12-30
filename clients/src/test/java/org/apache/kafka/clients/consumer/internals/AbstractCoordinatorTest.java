@@ -42,6 +42,7 @@ import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AbstractRequest;
+import org.apache.kafka.common.requests.FindCoordinatorRequest;
 import org.apache.kafka.common.requests.FindCoordinatorResponse;
 import org.apache.kafka.common.requests.HeartbeatRequest;
 import org.apache.kafka.common.requests.HeartbeatResponse;
@@ -52,11 +53,11 @@ import org.apache.kafka.common.requests.LeaveGroupResponse;
 import org.apache.kafka.common.requests.RequestTestUtils;
 import org.apache.kafka.common.requests.SyncGroupRequest;
 import org.apache.kafka.common.requests.SyncGroupResponse;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Timer;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.AfterEach;
@@ -72,6 +73,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -101,6 +103,7 @@ public class AbstractCoordinatorTest {
     private static final int HEARTBEAT_INTERVAL_MS = 3000;
     private static final int RETRY_BACKOFF_MS = 100;
     private static final int RETRY_BACKOFF_MAX_MS = 1000;
+    private static final int POLL_INTERVAL_MS = 10;
     private static final int REQUEST_TIMEOUT_MS = 40000;
     private static final String GROUP_ID = "dummy-group";
     private static final String METRIC_GROUP_PREFIX = "consumer";
@@ -139,7 +142,7 @@ public class AbstractCoordinatorTest {
         LogContext logContext = new LogContext();
         this.mockTime = new MockTime();
         ConsumerMetadata metadata = new ConsumerMetadata(retryBackoffMs, retryBackoffMaxMs, 60 * 60 * 1000L,
-                false, false, new SubscriptionState(logContext, AutoOffsetResetStrategy.EARLIEST),
+                false, false, new ConsumerSubscriptionState(logContext, AutoOffsetResetStrategy.EARLIEST),
                 logContext, new ClusterResourceListeners());
 
         this.mockClient = new MockClient(mockTime, metadata);
@@ -154,7 +157,7 @@ public class AbstractCoordinatorTest {
 
         mockClient.updateMetadata(RequestTestUtils.metadataUpdateWith(1, emptyMap()));
         this.node = metadata.fetch().nodes().get(0);
-        this.coordinatorNode = new Node(Integer.MAX_VALUE - node.id(), node.host(), node.port());
+        this.coordinatorNode = new GroupCoordinatorNode(node.id(), node.host(), node.port());
 
         GroupRebalanceConfig rebalanceConfig = new GroupRebalanceConfig(SESSION_TIMEOUT_MS,
                                                                         rebalanceTimeoutMs,
@@ -309,6 +312,272 @@ public class AbstractCoordinatorTest {
     }
 
     @Test
+    public void testWakeupWhileCoordinatorLookupIsHeldBack() {
+        setupCoordinator();
+        holdBackCoordinatorLookup();
+
+        // The wakeup is raised without waiting for the backoff to pass
+        final long startMs = mockTime.milliseconds();
+        consumerClient.wakeup();
+        assertThrows(WakeupException.class, () -> coordinator.ensureCoordinatorReady(mockTime.timer(Long.MAX_VALUE)));
+        assertEquals(startMs, mockTime.milliseconds());
+    }
+
+    @Test
+    public void testFailedCoordinatorLookupDoesNotHoldBackLookupInNextCall() {
+        setupCoordinator();
+        mockClient.prepareResponse(groupCoordinatorResponse(node, Errors.COORDINATOR_NOT_AVAILABLE));
+        assertFalse(coordinator.ensureCoordinatorReady(mockTime.timer(0)));
+
+        final List<Long> lookupTimes = prepareFindCoordinatorResponses(1, Errors.NONE);
+        assertTrue(coordinator.ensureCoordinatorReady(mockTime.timer(0)));
+        assertEquals(List.of(mockTime.milliseconds()), lookupTimes);
+    }
+
+    @Test
+    public void testCoordinatorLookupBackoffGrowsWhileCoordinatorConnectionFailsAndResetsOnResponse() {
+        setupCoordinator();
+        final List<Long> lookupTimes = prepareFindCoordinatorResponses(30, Errors.NONE);
+        // Every lookup finds the coordinator, but it cannot be connected to
+        mockClient.backoff(coordinatorNode, 60_000);
+
+        ensureCoordinatorReadyWithoutWaiting(10_000);
+
+        assertLookupBackoffGrowsToMax(lookupTimes);
+
+        // Once the coordinator can be connected to again, it is found after the backoff of the last failed connection
+        mockClient.reset();
+        mockClient.prepareResponse(groupCoordinatorResponse(node, Errors.NONE));
+        mockTime.sleep(RETRY_BACKOFF_MAX_MS);
+        assertTrue(coordinator.ensureCoordinatorReady(mockTime.timer(0)));
+
+        // Its response resets the backoff, even when it is an error that requires a new lookup
+        mockClient.prepareResponse(heartbeatResponse(Errors.NOT_COORDINATOR));
+        final RequestFuture<Void> heartbeat = coordinator.sendHeartbeatRequest();
+        assertTrue(consumerClient.poll(heartbeat, mockTime.timer(0)));
+        assertTrue(coordinator.coordinatorUnknown());
+
+        final List<Long> lookupTimesAfterResponse = prepareFindCoordinatorResponses(1, Errors.NONE);
+        assertTrue(coordinator.ensureCoordinatorReady(mockTime.timer(0)));
+        assertEquals(List.of(mockTime.milliseconds()), lookupTimesAfterResponse);
+    }
+
+    @Test
+    public void testHeartbeatThreadHoldsBackCoordinatorLookupAfterRepeatedFailedConnections() throws Exception {
+        setupCoordinator();
+        joinGroup();
+        final List<Long> lookupTimes = prepareFindCoordinatorResponses(5, Errors.NONE);
+
+        // The heartbeat thread finds that the coordinator cannot be connected to anymore and looks it up at once
+        mockClient.backoff(coordinatorNode, 60_000);
+        TestUtils.waitForCondition(() -> lookupTimes.size() == 1, "The heartbeat thread did not look up the coordinator");
+
+        // The coordinator it finds still cannot be connected to, which holds back the next lookup. Mock time stands
+        // still, so the backoff does not pass and the heartbeat thread must not look up the coordinator again.
+        awaitCoordinatorUnknownAfterLookup();
+        Thread.sleep(5 * RETRY_BACKOFF_MS);
+        assertEquals(1, lookupTimes.size());
+
+        // Once the backoff has passed, the heartbeat thread looks up the coordinator once more
+        mockTime.sleep(RETRY_BACKOFF_MAX_MS);
+        TestUtils.waitForCondition(() -> lookupTimes.size() == 2, "The heartbeat thread did not look up the coordinator");
+        awaitCoordinatorUnknownAfterLookup();
+        Thread.sleep(5 * RETRY_BACKOFF_MS);
+        assertEquals(2, lookupTimes.size());
+
+        mockClient.reset();
+    }
+
+    @Test
+    public void testFirstCoordinatorDisconnectAfterResponseDoesNotHoldBackLookup() {
+        setupCoordinator();
+        holdBackCoordinatorLookup();
+        mockTime.sleep(RETRY_BACKOFF_MAX_MS);
+        mockClient.prepareResponse(groupCoordinatorResponse(node, Errors.NONE));
+        assertTrue(coordinator.ensureCoordinatorReady(mockTime.timer(0)));
+        mockClient.prepareResponse(heartbeatResponse(Errors.NONE));
+        assertTrue(consumerClient.poll(coordinator.sendHeartbeatRequest(), mockTime.timer(0)));
+        assertFalse(coordinator.coordinatorUnknown());
+
+        // The coordinator connection drops for the first time since the coordinator responded
+        mockClient.prepareResponse(heartbeatResponse(Errors.NONE), true);
+        assertTrue(consumerClient.poll(coordinator.sendHeartbeatRequest(), mockTime.timer(0)));
+        assertTrue(coordinator.coordinatorUnknown());
+
+        // The coordinator is looked up again at once
+        List<Long> lookupTimes = prepareFindCoordinatorResponses(1, Errors.NONE);
+        assertTrue(coordinator.ensureCoordinatorReady(mockTime.timer(0)));
+        assertEquals(List.of(mockTime.milliseconds()), lookupTimes);
+
+        // The connection to the coordinator found drops again before it responds, which holds back the next lookup
+        mockClient.prepareResponse(heartbeatResponse(Errors.NONE), true);
+        assertTrue(consumerClient.poll(coordinator.sendHeartbeatRequest(), mockTime.timer(0)));
+        lookupTimes = prepareFindCoordinatorResponses(1, Errors.NONE);
+        assertFalse(coordinator.ensureCoordinatorReady(mockTime.timer(0)));
+        assertEquals(List.of(), lookupTimes);
+
+        mockTime.sleep(RETRY_BACKOFF_MAX_MS);
+        assertTrue(coordinator.ensureCoordinatorReady(mockTime.timer(0)));
+        assertEquals(List.of(mockTime.milliseconds()), lookupTimes);
+    }
+
+    @Test
+    public void testEnsureCoordinatorReadyWaitsOutLookupBackoff() {
+        setupCoordinator();
+        holdBackCoordinatorLookup();
+        final long start = mockTime.milliseconds();
+        final long backoffRemainingMs = coordinator.coordinatorLookupBackoffRemainingMs(start);
+        assertTrue(backoffRemainingMs > 0);
+        final List<Long> lookupTimes = prepareFindCoordinatorResponses(1, Errors.NONE);
+        mockClient.advanceTimeDuringPoll(true);
+
+        // With a timer longer than the backoff, the same call waits out the backoff and then looks up the coordinator
+        assertTrue(coordinator.ensureCoordinatorReady(mockTime.timer(2L * RETRY_BACKOFF_MAX_MS)));
+        assertEquals(List.of(start + backoffRemainingMs), lookupTimes);
+    }
+
+    @Test
+    public void testEnsureCoordinatorReadyTimesOutWithinLookupBackoff() {
+        setupCoordinator();
+        holdBackCoordinatorLookup();
+        final long start = mockTime.milliseconds();
+        final long backoffRemainingMs = coordinator.coordinatorLookupBackoffRemainingMs(start);
+        assertTrue(backoffRemainingMs > 1);
+        mockClient.advanceTimeDuringPoll(true);
+
+        // With a timer shorter than the backoff, the call spends the whole timer waiting and sends no lookup
+        assertFalse(coordinator.ensureCoordinatorReady(mockTime.timer(backoffRemainingMs / 2)));
+        assertEquals(start + backoffRemainingMs / 2, mockTime.milliseconds());
+        assertFalse(mockClient.hasInFlightRequests());
+    }
+
+    @Test
+    public void testFurtherFailedConnectionNeverShortensLookupBackoff() {
+        setupCoordinator();
+        long previousBackoffRemainingMs = 0;
+        // Mock time stands still, so the backoff only grows until it reaches the maximum, where jitter would otherwise
+        // let a further failure draw an earlier deadline
+        for (int i = 0; i < 20; i++) {
+            mockClient.prepareResponse(groupCoordinatorResponse(node, Errors.NONE));
+            assertTrue(consumerClient.poll(coordinator.lookupCoordinator(), mockTime.timer(0)));
+            coordinator.markCoordinatorUnknown(true, "connection dropped");
+            // clears the completed lookup without sending a new one
+            assertFalse(coordinator.ensureCoordinatorReady(mockTime.timer(0)));
+
+            final long backoffRemainingMs = coordinator.coordinatorLookupBackoffRemainingMs(mockTime.milliseconds());
+            assertTrue(backoffRemainingMs >= previousBackoffRemainingMs, "The backoff shrank from " +
+                previousBackoffRemainingMs + " ms to " + backoffRemainingMs + " ms after failed connection " + (i + 1));
+            previousBackoffRemainingMs = backoffRemainingMs;
+        }
+        assertTrue(previousBackoffRemainingMs > 0);
+    }
+
+    @Test
+    public void testLookupCoordinatorIsNotHeldBack() {
+        setupCoordinator();
+        holdBackCoordinatorLookup();
+
+        // Callers of lookupCoordinator other than ensureCoordinatorReady and the heartbeat thread still send a lookup
+        final List<Long> lookupTimes = prepareFindCoordinatorResponses(1, Errors.NONE);
+        final RequestFuture<Void> future = coordinator.lookupCoordinator();
+        assertTrue(consumerClient.poll(future, mockTime.timer(0)));
+        assertTrue(future.succeeded());
+        assertEquals(List.of(mockTime.milliseconds()), lookupTimes);
+    }
+
+    @Test
+    public void testLookupSentByAnotherCallerIsClearedWhileCoordinatorLookupIsHeldBack() {
+        setupCoordinator();
+        holdBackCoordinatorLookup();
+
+        // A lookup that another caller sends finds a coordinator whose connection drops, which keeps the next lookup
+        // held back
+        mockClient.prepareResponse(groupCoordinatorResponse(node, Errors.NONE));
+        final RequestFuture<Void> lookup = coordinator.lookupCoordinator();
+        assertTrue(consumerClient.poll(lookup, mockTime.timer(0)));
+        coordinator.markCoordinatorUnknown(true, "connection dropped");
+
+        // Waiting for the coordinator clears the completed lookup, so that the next caller sends a new one
+        assertFalse(coordinator.ensureCoordinatorReady(mockTime.timer(0)));
+        assertNotSame(lookup, coordinator.lookupCoordinator());
+    }
+
+    /**
+     * Waits until the response to the last coordinator lookup has been handled, and checks that the coordinator it
+     * found cannot be connected to. The check marks the coordinator unknown if the heartbeat thread has not done so yet.
+     */
+    private void awaitCoordinatorUnknownAfterLookup() throws InterruptedException {
+        TestUtils.waitForCondition(() -> !mockClient.hasInFlightRequests(), "The lookup response was not handled");
+        // the coordinator lock is held by the heartbeat thread while it handles responses
+        assertTrue(coordinator.coordinatorUnknown());
+    }
+
+    /**
+     * Finds the coordinator and drops its connection twice without a response from it, which holds back the next lookup
+     */
+    private void holdBackCoordinatorLookup() {
+        for (int i = 0; i < 2; i++) {
+            mockClient.prepareResponse(groupCoordinatorResponse(node, Errors.NONE));
+            assertTrue(coordinator.ensureCoordinatorReady(mockTime.timer(0)));
+            coordinator.markCoordinatorUnknown(true, "connection dropped");
+        }
+        assertFalse(coordinator.ensureCoordinatorReady(mockTime.timer(0)));
+    }
+
+    /**
+     * Prepares {@code count} FindCoordinator responses with {@code error}, and returns a list to which the mock time
+     * is added whenever one of them is used
+     */
+    private List<Long> prepareFindCoordinatorResponses(final int count, final Errors error) {
+        final List<Long> lookupTimes = new CopyOnWriteArrayList<>();
+        for (int i = 0; i < count; i++) {
+            mockClient.prepareResponse(body -> {
+                lookupTimes.add(mockTime.milliseconds());
+                return body instanceof FindCoordinatorRequest;
+            }, groupCoordinatorResponse(node, error));
+        }
+        return lookupTimes;
+    }
+
+    /**
+     * Calls {@link AbstractCoordinator#ensureCoordinatorReady(Timer)} with a timer that expires at once every
+     * {@link #POLL_INTERVAL_MS} of mock time for {@code durationMs}, like a consumer that polls with a short timeout
+     */
+    private void ensureCoordinatorReadyWithoutWaiting(final long durationMs) {
+        final long endMs = mockTime.milliseconds() + durationMs;
+        while (mockTime.milliseconds() < endMs) {
+            coordinator.ensureCoordinatorReady(mockTime.timer(0));
+            mockTime.sleep(POLL_INTERVAL_MS);
+        }
+    }
+
+    /**
+     * Asserts that the first lookup after the first failed coordinator connection is sent at the next call, and that
+     * the gap before each further lookup is the exponential backoff with jitter for the number of failed connections
+     * before it, up to {@link #RETRY_BACKOFF_MAX_MS}, and rounded up to {@link #POLL_INTERVAL_MS}
+     */
+    private static void assertLookupBackoffGrowsToMax(final List<Long> lookupTimes) {
+        // 100 + 200 + 400 + 800 ms with the default jitter leave more than six seconds of the ten at the maximum
+        assertTrue(lookupTimes.size() >= 9, "Expected more lookups than " + lookupTimes);
+        assertTrue(lookupTimes.size() < 20, "Expected fewer lookups than " + lookupTimes);
+        final long firstGapMs = lookupTimes.get(1) - lookupTimes.get(0);
+        assertTrue(firstGapMs <= POLL_INTERVAL_MS, "Lookup 1 was sent " + firstGapMs + " ms after the first one, " +
+            "expected at the next call: " + lookupTimes);
+        // the exponent stops growing where the backoff reaches the maximum, and the jitter applies to that maximum too
+        final double maxExponent = Math.log((double) RETRY_BACKOFF_MAX_MS / RETRY_BACKOFF_MS) /
+            Math.log(CommonClientConfigs.RETRY_BACKOFF_EXP_BASE);
+        for (int i = 2; i < lookupTimes.size(); i++) {
+            final double backoffMs = RETRY_BACKOFF_MS * Math.pow(CommonClientConfigs.RETRY_BACKOFF_EXP_BASE, Math.min(i - 2, maxExponent));
+            final long minMs = Math.min((long) (backoffMs * (1 - CommonClientConfigs.RETRY_BACKOFF_JITTER)), RETRY_BACKOFF_MAX_MS);
+            final long maxMs = Math.min((long) (backoffMs * (1 + CommonClientConfigs.RETRY_BACKOFF_JITTER)), RETRY_BACKOFF_MAX_MS)
+                + POLL_INTERVAL_MS;
+            final long gapMs = lookupTimes.get(i) - lookupTimes.get(i - 1);
+            assertTrue(gapMs >= minMs && gapMs <= maxMs, "Lookup " + i + " was sent " + gapMs +
+                " ms after the previous one, expected between " + minMs + " and " + maxMs + " ms: " + lookupTimes);
+        }
+    }
+
+    @Test
     public void testWakeupFromEnsureCoordinatorReady() {
         setupCoordinator();
 
@@ -318,6 +587,21 @@ public class AbstractCoordinatorTest {
         coordinator.ensureCoordinatorReadyAsync();
 
         // But should wakeup in sync variation even if timer is 0.
+        assertThrows(WakeupException.class, () ->
+            coordinator.ensureCoordinatorReady(mockTime.timer(0))
+        );
+    }
+
+    @Test
+    public void testNoWakeupFromAsyncCoordinatorReadyOnRetriableError() {
+        setupCoordinator();
+        mockClient.prepareResponse(groupCoordinatorResponse(node, Errors.COORDINATOR_NOT_AVAILABLE));
+        consumerClient.wakeup();
+        // The async variation should not throw WakeupException
+        coordinator.ensureCoordinatorReadyAsync();
+
+        consumerClient.wakeup();
+        mockClient.prepareResponse(groupCoordinatorResponse(node, Errors.COORDINATOR_NOT_AVAILABLE));
         assertThrows(WakeupException.class, () ->
             coordinator.ensureCoordinatorReady(mockTime.timer(0))
         );
@@ -1289,6 +1573,67 @@ public class AbstractCoordinatorTest {
     }
 
     @Test
+    public void testAuthenticationErrorInHeartbeatThreadTriggersRejoin() throws Exception {
+        setupCoordinator();
+
+        mockClient.prepareResponse(groupCoordinatorResponse(node, Errors.NONE));
+        mockClient.prepareResponse(joinGroupFollowerResponse(1, memberId, leaderId, Errors.NONE));
+        mockClient.prepareResponse(syncGroupResponse(Errors.NONE));
+
+        final AuthenticationException authError = new AuthenticationException("test auth failure");
+        // A matcher exception leaves the response queued, so fail only the first heartbeat.
+        final AtomicBoolean authErrorThrown = new AtomicBoolean(false);
+
+        mockClient.prepareResponse(body -> {
+            if (!(body instanceof HeartbeatRequest))
+                return false;
+            if (authErrorThrown.compareAndSet(false, true))
+                throw authError;
+            return true;
+        }, heartbeatResponse(Errors.NONE));
+
+        coordinator.ensureActiveGroup();
+        assertFalse(coordinator.rejoinNeededOrPending(),
+            "Sanity: group should be stable before the auth error");
+
+        mockTime.sleep(HEARTBEAT_INTERVAL_MS);
+
+        TestUtils.waitForCondition(() -> {
+            try {
+                coordinator.pollHeartbeat(mockTime.milliseconds());
+                return false;
+            } catch (AuthenticationException e) {
+                assertSame(authError, e);
+                return true;
+            }
+        }, 3000, "HeartbeatThread did not propagate the authentication error in time");
+
+        assertTrue(coordinator.rejoinNeededOrPending(),
+            "Expected the heartbeat thread to request a rejoin after an AuthenticationException " +
+                "so the next poll() restarts the heartbeat machinery via ensureActiveGroup()");
+
+        mockClient.prepareResponse(joinGroupFollowerResponse(2, memberId, leaderId, Errors.NONE));
+        mockClient.prepareResponse(syncGroupResponse(Errors.NONE));
+
+        coordinator.ensureActiveGroup();
+
+        assertFalse(coordinator.rejoinNeededOrPending(), "Coordinator should have rejoined the group");
+        assertEquals(2, coordinator.generation().generationId);
+
+        mockClient.prepareResponse(body -> body instanceof HeartbeatRequest, heartbeatResponse(Errors.NONE));
+        mockTime.sleep(HEARTBEAT_INTERVAL_MS);
+
+        // Ensure the response was consumed instead of passing before a heartbeat was sent.
+        TestUtils.waitForCondition(() -> {
+            coordinator.pollHeartbeat(mockTime.milliseconds());
+            return !mockClient.hasPendingResponses() && !coordinator.heartbeat().hasInflight();
+        }, 3000, "Heartbeat was not sent and completed after recovering from the authentication error");
+
+        assertFalse(coordinator.rejoinNeededOrPending(),
+            "A successful post-recovery heartbeat should not trigger another rejoin");
+    }
+
+    @Test
     public void testPollHeartbeatAwakesHeartbeatThread() throws Exception {
         final int longRetryBackoffMs = 10000;
         final int longRetryBackoffMaxMs = 10000;
@@ -1351,12 +1696,7 @@ public class AbstractCoordinatorTest {
         }, joinGroupFollowerResponse(1, memberId, leaderId, Errors.NONE));
         mockClient.prepareResponse(syncGroupResponse(Errors.NONE));
         AtomicBoolean heartbeatReceived = prepareFirstHeartbeat();
-
-        try {
-            coordinator.ensureActiveGroup();
-            fail("Should have woken up from ensureActiveGroup()");
-        } catch (WakeupException ignored) {
-        }
+        assertThrows(WakeupException.class, () -> coordinator.ensureActiveGroup(), "Should have woken up from ensureActiveGroup()");
 
         assertEquals(1, coordinator.onJoinPrepareInvokes);
         assertEquals(0, coordinator.onJoinCompleteInvokes);
@@ -1389,12 +1729,7 @@ public class AbstractCoordinatorTest {
         }, joinGroupFollowerResponse(1, memberId, leaderId, Errors.NONE));
         mockClient.prepareResponse(syncGroupResponse(Errors.NONE));
         AtomicBoolean heartbeatReceived = prepareFirstHeartbeat();
-
-        try {
-            coordinator.ensureActiveGroup();
-            fail("Should have woken up from ensureActiveGroup()");
-        } catch (WakeupException ignored) {
-        }
+        assertThrows(WakeupException.class, () -> coordinator.ensureActiveGroup(), "Should have woken up from ensureActiveGroup()");
 
         assertEquals(1, coordinator.onJoinPrepareInvokes);
         assertEquals(0, coordinator.onJoinCompleteInvokes);
@@ -1424,12 +1759,7 @@ public class AbstractCoordinatorTest {
         }, joinGroupFollowerResponse(1, memberId, leaderId, Errors.NONE));
         mockClient.prepareResponse(syncGroupResponse(Errors.NONE));
         AtomicBoolean heartbeatReceived = prepareFirstHeartbeat();
-
-        try {
-            coordinator.ensureActiveGroup();
-            fail("Should have woken up from ensureActiveGroup()");
-        } catch (WakeupException ignored) {
-        }
+        assertThrows(WakeupException.class, () -> coordinator.ensureActiveGroup(), "Should have woken up from ensureActiveGroup()");
 
         assertEquals(1, coordinator.onJoinPrepareInvokes);
         assertEquals(0, coordinator.onJoinCompleteInvokes);
@@ -1523,12 +1853,7 @@ public class AbstractCoordinatorTest {
                 consumerClient.wakeup();
             return isSyncGroupRequest;
         }, syncGroupResponse(Errors.NONE));
-
-        try {
-            coordinator.ensureActiveGroup();
-            fail("Should have woken up from ensureActiveGroup()");
-        } catch (WakeupException ignored) {
-        }
+        assertThrows(WakeupException.class, () -> coordinator.ensureActiveGroup(), "Should have woken up from ensureActiveGroup()");
 
         assertEquals(1, coordinator.onJoinPrepareInvokes);
         assertEquals(0, coordinator.onJoinCompleteInvokes);
@@ -1578,12 +1903,7 @@ public class AbstractCoordinatorTest {
         mockClient.prepareResponse(joinGroupFollowerResponse(1, memberId, leaderId, Errors.NONE));
         mockClient.prepareResponse(syncGroupResponse(Errors.NONE));
         AtomicBoolean heartbeatReceived = prepareFirstHeartbeat();
-
-        try {
-            coordinator.ensureActiveGroup();
-            fail("Should have woken up from ensureActiveGroup()");
-        } catch (WakeupException ignored) {
-        }
+        assertThrows(WakeupException.class, () -> coordinator.ensureActiveGroup(), "Should have woken up from ensureActiveGroup()");
 
         assertEquals(1, coordinator.onJoinPrepareInvokes);
         assertEquals(0, coordinator.onJoinCompleteInvokes);
@@ -1752,7 +2072,7 @@ public class AbstractCoordinatorTest {
             return new JoinGroupRequestData.JoinGroupRequestProtocolCollection(
                     Collections.singleton(new JoinGroupRequestData.JoinGroupRequestProtocol()
                             .setName(PROTOCOL_NAME)
-                            .setMetadata(EMPTY_DATA.array())).iterator()
+                            .setMetadata(EMPTY_DATA.array()))
             );
         }
 

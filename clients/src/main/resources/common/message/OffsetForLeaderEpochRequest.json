@@ -29,8 +29,16 @@
   //    Followers will use this replicaId when using an older version of the protocol.
   //
   // Version 4 enables flexible versions.
-  "validVersions": "2-4",
+  //
+  // Version 5 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "2-5",
   "flexibleVersions": "4+",
+  "headerVersions": {
+    "0-3": "1",
+    "4": "2",
+    "5+": "3"
+  },
   "fields": [
     { "name": "ReplicaId", "type": "int32", "versions": "3+", "default": -2, "ignorable": true, "entityType": "brokerId",
       "about": "The broker ID of the follower, of -1 if this request is from a consumer." },

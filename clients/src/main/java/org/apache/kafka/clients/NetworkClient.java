@@ -17,11 +17,15 @@
 package org.apache.kafka.clients;
 
 import org.apache.kafka.common.Cluster;
+import org.apache.kafka.common.ClusterResource;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.AuthenticationException;
+import org.apache.kafka.common.errors.BootstrapResolutionException;
 import org.apache.kafka.common.errors.DisconnectException;
+import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.ApiVersionsResponseData.ApiVersion;
 import org.apache.kafka.common.metrics.Sensor;
@@ -45,9 +49,11 @@ import org.apache.kafka.common.requests.PushTelemetryResponse;
 import org.apache.kafka.common.requests.RequestHeader;
 import org.apache.kafka.common.security.authenticator.SaslClientAuthenticator;
 import org.apache.kafka.common.telemetry.internals.ClientTelemetrySender;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.Timer;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.LogContext;
+import org.apache.kafka.common.utils.internals.ThreadUtils;
 
 import org.slf4j.Logger;
 
@@ -63,8 +69,14 @@ import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Random;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
@@ -106,6 +118,14 @@ public class NetworkClient implements KafkaClient {
     /* the client id used to identify this client in requests to the server */
     private final String clientId;
 
+    /* the client instance id sent in the v3 request header */
+    private final Uuid clientInstanceId;
+
+    /* the network client information (KIP-1368) */
+    private final String clientFrameworkName;
+    private final String clientFrameworkVersion;
+    private final String clientFrameworkId;
+
     /* the current correlation id to use when sending requests to servers */
     private int correlation;
 
@@ -120,10 +140,13 @@ public class NetworkClient implements KafkaClient {
 
     private final MetadataRecoveryStrategy metadataRecoveryStrategy;
 
+    /* Whether to send the cluster ID and node ID on ApiVersions RPC for checking by the broker */
+    private final boolean metadataClusterCheckEnable;
+
     private final Time time;
 
     /**
-     * True if we should send an ApiVersionRequest when first connecting to a broker.
+     * True if we should send an {@link ApiVersionsRequest} when first connecting to a broker.
      */
     private final boolean discoverBrokerVersions;
 
@@ -136,6 +159,18 @@ public class NetworkClient implements KafkaClient {
     private final Sensor throttleTimeSensor;
 
     private final AtomicReference<State> state;
+
+    private final BootstrapConfiguration bootstrapConfiguration;
+
+    private Timer bootstrapTimer;
+
+    private CompletableFuture<List<InetSocketAddress>> pendingBootstrapResolution;
+
+    private volatile long bootstrapResolutionRetryMs = -1L;
+
+    private BootstrapResolutionException bootstrapException = null;
+
+    private final ExecutorService bootstrapExecutor;
 
     private final TelemetrySender telemetrySender;
 
@@ -154,7 +189,9 @@ public class NetworkClient implements KafkaClient {
                          boolean discoverBrokerVersions,
                          ApiVersions apiVersions,
                          LogContext logContext,
-                         MetadataRecoveryStrategy metadataRecoveryStrategy) {
+                         MetadataRecoveryStrategy metadataRecoveryStrategy,
+                         BootstrapConfiguration bootstrapConfiguration,
+                         boolean metadataClusterCheckEnable) {
         this(selector,
              metadata,
              clientId,
@@ -171,7 +208,9 @@ public class NetworkClient implements KafkaClient {
              apiVersions,
              logContext,
              Long.MAX_VALUE,
-             metadataRecoveryStrategy);
+             metadataRecoveryStrategy,
+             bootstrapConfiguration,
+             metadataClusterCheckEnable);
     }
 
     public NetworkClient(Selectable selector,
@@ -190,11 +229,14 @@ public class NetworkClient implements KafkaClient {
                          ApiVersions apiVersions,
                          LogContext logContext,
                          long rebootstrapTriggerMs,
-                         MetadataRecoveryStrategy metadataRecoveryStrategy) {
+                         MetadataRecoveryStrategy metadataRecoveryStrategy,
+                         BootstrapConfiguration bootstrapConfiguration,
+                         boolean metadataClusterCheckEnable) {
         this(null,
                 metadata,
                 selector,
                 clientId,
+                Uuid.randomUuid(),
                 maxInFlightRequestsPerConnection,
                 reconnectBackoffMs,
                 reconnectBackoffMax,
@@ -211,7 +253,9 @@ public class NetworkClient implements KafkaClient {
                 new DefaultHostResolver(),
                 null,
                 rebootstrapTriggerMs,
-                metadataRecoveryStrategy);
+                metadataRecoveryStrategy,
+                bootstrapConfiguration,
+                metadataClusterCheckEnable);
     }
 
     public NetworkClient(Selectable selector,
@@ -230,11 +274,13 @@ public class NetworkClient implements KafkaClient {
                          ApiVersions apiVersions,
                          Sensor throttleTimeSensor,
                          LogContext logContext,
-                         MetadataRecoveryStrategy metadataRecoveryStrategy) {
+                         MetadataRecoveryStrategy metadataRecoveryStrategy,
+                         boolean metadataClusterCheckEnable) {
         this(null,
              metadata,
              selector,
              clientId,
+             Uuid.randomUuid(),
              maxInFlightRequestsPerConnection,
              reconnectBackoffMs,
              reconnectBackoffMax,
@@ -251,7 +297,9 @@ public class NetworkClient implements KafkaClient {
              new DefaultHostResolver(),
              null,
              Long.MAX_VALUE,
-             metadataRecoveryStrategy);
+             metadataRecoveryStrategy,
+             BootstrapConfiguration.DISABLED,
+             metadataClusterCheckEnable);
     }
 
     public NetworkClient(Selectable selector,
@@ -269,11 +317,14 @@ public class NetworkClient implements KafkaClient {
                          boolean discoverBrokerVersions,
                          ApiVersions apiVersions,
                          LogContext logContext,
-                         MetadataRecoveryStrategy metadataRecoveryStrategy) {
+                         MetadataRecoveryStrategy metadataRecoveryStrategy,
+                         BootstrapConfiguration bootstrapConfiguration,
+                         boolean metadataClusterCheckEnable) {
         this(metadataUpdater,
              null,
              selector,
              clientId,
+             Uuid.randomUuid(),
              maxInFlightRequestsPerConnection,
              reconnectBackoffMs,
              reconnectBackoffMax,
@@ -290,13 +341,16 @@ public class NetworkClient implements KafkaClient {
              new DefaultHostResolver(),
              null,
              Long.MAX_VALUE,
-             metadataRecoveryStrategy);
+             metadataRecoveryStrategy,
+             bootstrapConfiguration,
+             metadataClusterCheckEnable);
     }
 
     public NetworkClient(MetadataUpdater metadataUpdater,
                          Metadata metadata,
                          Selectable selector,
                          String clientId,
+                         Uuid clientInstanceId,
                          int maxInFlightRequestsPerConnection,
                          long reconnectBackoffMs,
                          long reconnectBackoffMax,
@@ -313,7 +367,65 @@ public class NetworkClient implements KafkaClient {
                          HostResolver hostResolver,
                          ClientTelemetrySender clientTelemetrySender,
                          long rebootstrapTriggerMs,
-                         MetadataRecoveryStrategy metadataRecoveryStrategy) {
+                         MetadataRecoveryStrategy metadataRecoveryStrategy,
+                         BootstrapConfiguration bootstrapConfiguration,
+                         boolean metadataClusterCheckEnable) {
+        this(metadataUpdater,
+             metadata,
+             selector,
+             clientId,
+             clientInstanceId,
+             null,
+             null,
+             null,
+             maxInFlightRequestsPerConnection,
+             reconnectBackoffMs,
+             reconnectBackoffMax,
+             socketSendBuffer,
+             socketReceiveBuffer,
+             defaultRequestTimeoutMs,
+             connectionSetupTimeoutMs,
+             connectionSetupTimeoutMaxMs,
+             time,
+             discoverBrokerVersions,
+             apiVersions,
+             throttleTimeSensor,
+             logContext,
+             hostResolver,
+             clientTelemetrySender,
+             rebootstrapTriggerMs,
+             metadataRecoveryStrategy,
+             bootstrapConfiguration,
+             metadataClusterCheckEnable);
+    }
+
+    public NetworkClient(MetadataUpdater metadataUpdater,
+                         Metadata metadata,
+                         Selectable selector,
+                         String clientId,
+                         Uuid clientInstanceId,
+                         String clientFrameworkName,
+                         String clientFrameworkVersion,
+                         String clientFrameworkId,
+                         int maxInFlightRequestsPerConnection,
+                         long reconnectBackoffMs,
+                         long reconnectBackoffMax,
+                         int socketSendBuffer,
+                         int socketReceiveBuffer,
+                         int defaultRequestTimeoutMs,
+                         long connectionSetupTimeoutMs,
+                         long connectionSetupTimeoutMaxMs,
+                         Time time,
+                         boolean discoverBrokerVersions,
+                         ApiVersions apiVersions,
+                         Sensor throttleTimeSensor,
+                         LogContext logContext,
+                         HostResolver hostResolver,
+                         ClientTelemetrySender clientTelemetrySender,
+                         long rebootstrapTriggerMs,
+                         MetadataRecoveryStrategy metadataRecoveryStrategy,
+                         BootstrapConfiguration bootstrapConfiguration,
+                         boolean metadataClusterCheckEnable) {
         /* It would be better if we could pass `DefaultMetadataUpdater` from the public constructor, but it's not
          * possible because `DefaultMetadataUpdater` is an inner class and it can only be instantiated after the
          * super constructor is invoked.
@@ -327,6 +439,10 @@ public class NetworkClient implements KafkaClient {
         }
         this.selector = selector;
         this.clientId = clientId;
+        this.clientInstanceId = Objects.requireNonNull(clientInstanceId, "clientInstanceId must not be null");
+        this.clientFrameworkName = clientFrameworkName;
+        this.clientFrameworkVersion = clientFrameworkVersion;
+        this.clientFrameworkId = clientFrameworkId;
         this.inFlightRequests = new InFlightRequests(maxInFlightRequestsPerConnection);
         this.connectionStates = new ClusterConnectionStates(
                 reconnectBackoffMs, reconnectBackoffMax,
@@ -346,6 +462,29 @@ public class NetworkClient implements KafkaClient {
         this.telemetrySender = (clientTelemetrySender != null) ? new TelemetrySender(clientTelemetrySender) : null;
         this.rebootstrapTriggerMs = rebootstrapTriggerMs;
         this.metadataRecoveryStrategy = metadataRecoveryStrategy;
+        this.metadataClusterCheckEnable = metadataClusterCheckEnable;
+        this.bootstrapConfiguration = bootstrapConfiguration;
+        // Bootstrap timer is lazily initialized on the first poll so its budget represents
+        // "time we spend on bootstrap once polling begins" — an idle gap between construction
+        // and the first poll should not eat into that budget.
+        this.bootstrapTimer = null;
+        // Create executor for async DNS resolution if bootstrap is enabled
+        if (bootstrapConfiguration != BootstrapConfiguration.DISABLED) {
+            this.bootstrapExecutor = Executors.newSingleThreadExecutor(ThreadUtils.createThreadFactory("kafka-bootstrap-dns-resolver", true));
+            // Kick off the first DNS resolution eagerly so it overlaps with the caller finishing
+            // construction. We deliberately don't start the timer here (see field comment);
+            // poll() remains the driver — it starts the timer, observes the result, propagates
+            // errors, and drives retries.
+            this.pendingBootstrapResolution = CompletableFuture.supplyAsync(
+                () -> ClientUtils.parseAddresses(
+                    bootstrapConfiguration.bootstrapServers,
+                    bootstrapConfiguration.clientDnsLookup
+                ),
+                bootstrapExecutor
+            );
+        } else {
+            this.bootstrapExecutor = null;
+        }
     }
 
     /**
@@ -566,7 +705,7 @@ public class NetworkClient implements KafkaClient {
             NodeApiVersions versionInfo = apiVersions.get(nodeId);
             short version;
             // Note: if versionInfo is null, we have no server version information. This would be
-            // the case when sending the initial ApiVersionRequest which fetches the version
+            // the case when sending the initial {@link ApiVersionsRequest} which fetches the version
             // information itself.  It is also the case when discoverBrokerVersions is set to false.
             if (versionInfo == null) {
                 version = builder.latestAllowedVersion();
@@ -629,6 +768,7 @@ public class NetworkClient implements KafkaClient {
     @Override
     public List<ClientResponse> poll(long timeout, long now) {
         ensureActive();
+        ensureBootstrapped(now);
 
         if (!abortedSends.isEmpty()) {
             // If there are aborted sends because of unsupported version exceptions or disconnects,
@@ -651,10 +791,14 @@ public class NetworkClient implements KafkaClient {
         long updatedNow = this.time.milliseconds();
         List<ClientResponse> responses = new ArrayList<>();
         handleCompletedSends(responses, updatedNow);
-        handleCompletedReceives(responses, updatedNow);
+        boolean rebootstrapRequiredByServer = handleCompletedReceives(responses, updatedNow);
+        if (rebootstrapRequiredByServer) {
+            disconnectAllForRebootstrap(responses, updatedNow);
+            metadataUpdater.rebootstrap(updatedNow);
+        }
         handleDisconnections(responses, updatedNow);
         handleConnections();
-        handleInitiateApiVersionRequests(updatedNow);
+        handleInitiateApiVersionsRequests(updatedNow);
         handleTimedOutConnections(responses, updatedNow);
         handleTimedOutRequests(responses, updatedNow);
         handleRebootstrap(responses, updatedNow);
@@ -736,6 +880,8 @@ public class NetworkClient implements KafkaClient {
     public void close() {
         state.compareAndSet(State.ACTIVE, State.CLOSING);
         if (state.compareAndSet(State.CLOSING, State.CLOSED)) {
+            cancelBootstrapResolution();
+            ThreadUtils.shutdownExecutorServiceQuietly(bootstrapExecutor, 1, TimeUnit.SECONDS);
             this.selector.close();
             this.metadataUpdater.close();
             if (telemetrySender != null)
@@ -743,6 +889,14 @@ public class NetworkClient implements KafkaClient {
         } else {
             log.warn("Attempting to close NetworkClient that has already been closed.");
         }
+    }
+
+    private void cancelBootstrapResolution() {
+        if (pendingBootstrapResolution != null) {
+            pendingBootstrapResolution.cancel(true);
+            pendingBootstrapResolution = null;
+        }
+        bootstrapResolutionRetryMs = -1L;
     }
 
     /**
@@ -758,8 +912,9 @@ public class NetworkClient implements KafkaClient {
     @Override
     public LeastLoadedNode leastLoadedNode(long now) {
         List<Node> nodes = this.metadataUpdater.fetchNodes();
-        if (nodes.isEmpty())
-            throw new IllegalStateException("There are no nodes in the Kafka cluster");
+        if (nodes.isEmpty()) {
+            return handleEmptyNodeList();
+        }
         int inflight = Integer.MAX_VALUE;
 
         Node foundConnecting = null;
@@ -819,6 +974,22 @@ public class NetworkClient implements KafkaClient {
             log.trace("Least loaded node selection failed to find an available node");
             return new LeastLoadedNode(null, atLeastOneConnectionReady);
         }
+    }
+
+    /**
+     * Handle the case when there are no nodes available.
+     * <p>
+     * If bootstrap is disabled or already complete, throw IllegalStateException.
+     * If bootstrap is enabled but not yet complete, return an empty {@link LeastLoadedNode}
+     * so that the caller can continue polling while DNS resolution finishes.
+     */
+    private LeastLoadedNode handleEmptyNodeList() {
+        if (bootstrapConfiguration == BootstrapConfiguration.DISABLED || metadataUpdater.isBootstrapped()) {
+            throw new IllegalStateException("There are no nodes in the Kafka cluster");
+        }
+
+        log.debug("No nodes available yet, still in bootstrap phase");
+        return new LeastLoadedNode(null, false);
     }
 
     public static AbstractResponse parseResponse(ByteBuffer responseBuffer, RequestHeader requestHeader) {
@@ -980,7 +1151,7 @@ public class NetworkClient implements KafkaClient {
         if (throttleTimeMs > 0 && response.shouldClientThrottle(apiVersion)) {
             inFlightRequests.incrementThrottleTime(nodeId, throttleTimeMs);
             connectionStates.throttle(nodeId, now + throttleTimeMs);
-            log.trace("Connection to node {} is throttled for {} ms until timestamp {}", nodeId, throttleTimeMs,
+            log.warn("Connection to node {} is throttled for {} ms until timestamp {}", nodeId, throttleTimeMs,
                       now + throttleTimeMs);
         }
     }
@@ -990,8 +1161,10 @@ public class NetworkClient implements KafkaClient {
      *
      * @param responses The list of responses to update
      * @param now The current time
+     * @return true if a server requested a rebootstrap, which the caller must perform once all receives are handled
      */
-    private void handleCompletedReceives(List<ClientResponse> responses, long now) {
+    private boolean handleCompletedReceives(List<ClientResponse> responses, long now) {
+        boolean rebootstrapRequired = false;
         for (NetworkReceive receive : this.selector.completedReceives()) {
             String source = receive.source();
             InFlightRequest req = inFlightRequests.completeNext(source);
@@ -1009,32 +1182,43 @@ public class NetworkClient implements KafkaClient {
             maybeThrottle(response, req.header.apiVersion(), req.destination, now);
             if (req.isInternalRequest && response instanceof MetadataResponse)
                 metadataUpdater.handleSuccessfulResponse(req.header, now, (MetadataResponse) response);
-            else if (req.isInternalRequest && response instanceof ApiVersionsResponse)
-                handleApiVersionsResponse(responses, req, now, (ApiVersionsResponse) response);
-            else if (req.isInternalRequest && response instanceof GetTelemetrySubscriptionsResponse)
+            else if (req.isInternalRequest && response instanceof ApiVersionsResponse) {
+                if (handleApiVersionsResponse(responses, req, now, (ApiVersionsResponse) response)) {
+                    rebootstrapRequired = true;
+                }
+            } else if (req.isInternalRequest && response instanceof GetTelemetrySubscriptionsResponse)
                 telemetrySender.handleResponse((GetTelemetrySubscriptionsResponse) response);
             else if (req.isInternalRequest && response instanceof PushTelemetryResponse)
                 telemetrySender.handleResponse((PushTelemetryResponse) response);
             else
                 responses.add(req.completed(response, now));
         }
+        return rebootstrapRequired;
     }
 
-    private void handleApiVersionsResponse(List<ClientResponse> responses,
-                                           InFlightRequest req, long now, ApiVersionsResponse apiVersionsResponse) {
+    /**
+     * @return true if the server requested a rebootstrap
+     */
+    private boolean handleApiVersionsResponse(List<ClientResponse> responses,
+                                              InFlightRequest req, long now, ApiVersionsResponse apiVersionsResponse) {
         final String node = req.destination;
         if (apiVersionsResponse.data().errorCode() != Errors.NONE.code()) {
-            if (req.request.version() == 0 || apiVersionsResponse.data().errorCode() != Errors.UNSUPPORTED_VERSION.code()) {
+            if (metadataRecoveryStrategy == MetadataRecoveryStrategy.REBOOTSTRAP && apiVersionsResponse.data().errorCode() == Errors.REBOOTSTRAP_REQUIRED.code()) {
+                log.info("Rebootstrap requested by server due to cluster metadata mismatch for cluster {} and node {}.", this.metadataUpdater.clusterId(), node);
+                // Defer the disconnection until all completed receives of this poll are handled. Closing the
+                // connections now would clear their in-flight requests while their responses are still queued.
+                return true;
+            } else if (req.request.version() == ApiVersionsRequest.FALLBACK_VERSION || apiVersionsResponse.data().errorCode() != Errors.UNSUPPORTED_VERSION.code()) {
                 log.warn("Received error {} from node {} when making an ApiVersionsRequest with correlation id {}. Disconnecting.",
                         Errors.forCode(apiVersionsResponse.data().errorCode()), node, req.header.correlationId());
                 this.selector.close(node);
                 processDisconnection(responses, node, now, ChannelState.LOCAL_CLOSE);
             } else {
                 // Starting from Apache Kafka 2.4, ApiKeys field is populated with the supported versions of
-                // the ApiVersionsRequest when an UNSUPPORTED_VERSION error is returned.
-                // If not provided, the client falls back to version 0.
-                short maxApiVersion = 0;
-                if (apiVersionsResponse.data().apiKeys().size() > 0) {
+                // the {@link ApiVersionsRequest} when an UNSUPPORTED_VERSION error is returned.
+                // If not provided, the client falls back to ApiVersionsRequest.FALLBACK_VERSION.
+                short maxApiVersion = ApiVersionsRequest.FALLBACK_VERSION;
+                if (!apiVersionsResponse.data().apiKeys().isEmpty()) {
                     ApiVersion apiVersion = apiVersionsResponse.data().apiKeys().find(ApiKeys.API_VERSIONS.id);
                     if (apiVersion != null) {
                         maxApiVersion = apiVersion.maxVersion();
@@ -1042,7 +1226,7 @@ public class NetworkClient implements KafkaClient {
                 }
                 nodesNeedingApiVersionsFetch.put(node, new ApiVersionsRequest.Builder(maxApiVersion));
             }
-            return;
+            return false;
         }
         NodeApiVersions nodeVersionInfo = new NodeApiVersions(
             apiVersionsResponse.data().apiKeys(),
@@ -1054,6 +1238,7 @@ public class NetworkClient implements KafkaClient {
         log.debug("Node {} has finalized features epoch: {}, finalized features: {}, supported features: {}, API versions: {}.",
                 node, apiVersionsResponse.data().finalizedFeaturesEpoch(), apiVersionsResponse.data().finalizedFeatures(),
                 apiVersionsResponse.data().supportedFeatures(), nodeVersionInfo);
+        return false;
     }
 
     /**
@@ -1094,7 +1279,7 @@ public class NetworkClient implements KafkaClient {
         }
     }
 
-    private void handleInitiateApiVersionRequests(long now) {
+    private void handleInitiateApiVersionsRequests(long now) {
         Iterator<Map.Entry<String, ApiVersionsRequest.Builder>> iter = nodesNeedingApiVersionsFetch.entrySet().iterator();
         while (iter.hasNext()) {
             Map.Entry<String, ApiVersionsRequest.Builder> entry = iter.next();
@@ -1102,12 +1287,26 @@ public class NetworkClient implements KafkaClient {
             if (selector.isChannelReady(node) && inFlightRequests.canSendMore(node)) {
                 log.debug("Initiating API versions fetch from node {}.", node);
                 // We transition the connection to the CHECKING_API_VERSIONS state only when
-                // the ApiVersionsRequest is queued up to be sent out. Without this, the client
+                // the {@link ApiVersionsRequest} is queued up to be sent out. Without this, the client
                 // could remain in the CHECKING_API_VERSIONS state forever if the channel does
                 // not before ready.
                 this.connectionStates.checkingApiVersions(node);
-                ApiVersionsRequest.Builder apiVersionRequestBuilder = entry.getValue();
-                ClientRequest clientRequest = newClientRequest(node, apiVersionRequestBuilder, now, true);
+                ApiVersionsRequest.Builder apiVersionsRequestBuilder = entry.getValue();
+                apiVersionsRequestBuilder.setClientFrameworkName(clientFrameworkName);
+                apiVersionsRequestBuilder.setClientFrameworkVersion(clientFrameworkVersion);
+                apiVersionsRequestBuilder.setClientFrameworkId(clientFrameworkId);
+                // If we know the cluster ID and node ID we are connecting to, we can include
+                // those details in the ApiVersions request for checking in the broker,
+                // provided that the metadata recovery strategy is not NONE. (KIP-1242)
+                if (metadataRecoveryStrategy != MetadataRecoveryStrategy.NONE && metadataClusterCheckEnable) {
+                    String clusterId = this.metadataUpdater.clusterId();
+                    int nodeId = Integer.parseInt(node);
+                    if (clusterId != null && nodeId >= 0) {
+                        apiVersionsRequestBuilder.setClusterId(clusterId);
+                        apiVersionsRequestBuilder.setNodeId(nodeId);
+                    }
+                }
+                ClientRequest clientRequest = newClientRequest(node, apiVersionsRequestBuilder, now, true);
                 doSend(clientRequest, true, now);
                 iter.remove();
             }
@@ -1116,15 +1315,20 @@ public class NetworkClient implements KafkaClient {
 
     private void handleRebootstrap(List<ClientResponse> responses, long now) {
         if (metadataRecoveryStrategy == MetadataRecoveryStrategy.REBOOTSTRAP && metadataUpdater.needsRebootstrap(now, rebootstrapTriggerMs)) {
-            this.metadataUpdater.fetchNodes().forEach(node -> {
-                String nodeId = node.idString();
-                this.selector.close(nodeId);
-                if (connectionStates.isConnecting(nodeId) || connectionStates.isConnected(nodeId)) {
-                    log.info("Disconnecting from node {} due to client rebootstrap.", nodeId);
-                    processDisconnection(responses, nodeId, now, ChannelState.LOCAL_CLOSE);
-                }
-            });
+            disconnectAllForRebootstrap(responses, now);
             metadataUpdater.rebootstrap(now);
+        }
+    }
+
+    /**
+     * Close every connection, not only the ones to nodes in the cluster metadata. Connections such as the one
+     * to the group coordinator are not part of the metadata, but they would keep pointing at the old cluster.
+     */
+    private void disconnectAllForRebootstrap(List<ClientResponse> responses, long now) {
+        for (String nodeId : connectionStates.connectingOrConnectedIds()) {
+            this.selector.close(nodeId);
+            log.info("Disconnecting from node {} due to client rebootstrap.", nodeId);
+            processDisconnection(responses, nodeId, now, ChannelState.LOCAL_CLOSE);
         }
     }
 
@@ -1142,7 +1346,8 @@ public class NetworkClient implements KafkaClient {
             selector.connect(nodeConnectionId,
                     new InetSocketAddress(address, node.port()),
                     this.socketSendBuffer,
-                    this.socketReceiveBuffer);
+                    this.socketReceiveBuffer,
+                    clientInstanceId);
         } catch (IOException e) {
             log.warn("Error connecting to node {}", node, e);
             // Attempt failed, we'll try again after the backoff
@@ -1171,6 +1376,121 @@ public class NetworkClient implements KafkaClient {
         return apiKey == ApiKeys.GET_TELEMETRY_SUBSCRIPTIONS || apiKey == ApiKeys.PUSH_TELEMETRY;
     }
 
+    /**
+     * Attempts to resolve bootstrap server addresses via DNS and create an initial bootstrap cluster.
+     * This method is called from {@link #poll(long, long)} and uses a truly asynchronous approach
+     * to avoid blocking on DNS resolution.
+     *
+     * <p>DNS resolution is performed on a separate thread via {@link CompletableFuture}. This ensures
+     * the event loop remains responsive even if DNS lookups block or take a long time. The bootstrap
+     * timeout can interrupt a pending DNS resolution, unlike synchronous approaches.
+     *
+     * @param currentTimeMs The current time in milliseconds
+     * @throws BootstrapResolutionException if the bootstrap timeout expires before DNS resolution succeeds
+     */
+    void ensureBootstrapped(final long currentTimeMs) {
+        if (bootstrapConfiguration == BootstrapConfiguration.DISABLED || metadataUpdater.isBootstrapped())
+            return;
+
+        if (bootstrapException != null)
+            return;
+
+        if (Thread.interrupted()) {
+            cancelBootstrapResolution();
+            throw new InterruptException(new InterruptedException());
+        }
+
+        // Start the timer on the first poll so its budget represents "time we spend on
+        // bootstrap since polling began" — the caller may have created the client well before
+        // its first API call, and we don't want that idle gap to eat into the budget.
+        if (bootstrapTimer == null)
+            bootstrapTimer = time.timer(bootstrapConfiguration.bootstrapResolveTimeoutMs);
+
+        // Check if a pending resolution completed before checking the timeout, so that a
+        // result arriving at the same time as the deadline is not incorrectly rejected.
+        if (maybeProcessBootstrapResolutionResult(currentTimeMs))
+            return;
+
+        // Record a timeout failure before possibly triggering a new resolution.
+        // maybeStartBootstrapResolution skips if bootstrapException is set, so we
+        // don't kick off a fresh resolution after the failure has been recorded.
+        bootstrapTimer.update(currentTimeMs);
+        checkBootstrapTimeout();
+        maybeStartBootstrapResolution(currentTimeMs);
+    }
+
+    /**
+     * Record a permanent bootstrap failure on the metadata if the timeout has expired.
+     * The error is not thrown here; callers observe it through their metadata layer
+     * (e.g. {@link Metadata#maybeThrowFatalException()} for Producer/Consumer, or
+     * {@code AdminMetadataManager#bootstrapFatalException()} for AdminClient).
+     */
+    private void checkBootstrapTimeout() {
+        if (bootstrapTimer.isExpired() && bootstrapException == null) {
+            cancelBootstrapResolution();
+            bootstrapException = new BootstrapResolutionException("Failed to resolve bootstrap servers after " +
+                bootstrapConfiguration.bootstrapResolveTimeoutMs + "ms. " +
+                "Please check your bootstrap.servers configuration and DNS settings.");
+            metadataUpdater.bootstrapFailed(bootstrapException);
+        }
+    }
+
+    /**
+     * Trigger a new async DNS resolution if none is in progress and the retry backoff has elapsed.
+     */
+    private void maybeStartBootstrapResolution(final long currentTimeMs) {
+        if (bootstrapException != null)
+            return;
+
+        if (pendingBootstrapResolution != null)
+            return;
+
+        if (bootstrapResolutionRetryMs >= 0 && currentTimeMs < bootstrapResolutionRetryMs)
+            return;
+
+        bootstrapResolutionRetryMs = -1L;
+        if (bootstrapTimer == null)
+            bootstrapTimer = time.timer(bootstrapConfiguration.bootstrapResolveTimeoutMs);
+
+        pendingBootstrapResolution = CompletableFuture.supplyAsync(
+            () -> ClientUtils.parseAddresses(
+                bootstrapConfiguration.bootstrapServers,
+                bootstrapConfiguration.clientDnsLookup
+            ),
+            bootstrapExecutor
+        );
+    }
+
+    /**
+     * Check if a pending bootstrap DNS resolution has completed and process its result.
+     *
+     * @return true if the client is now bootstrapped and the caller should early return.
+     */
+    private boolean maybeProcessBootstrapResolutionResult(final long currentTimeMs) {
+        if (pendingBootstrapResolution == null || !pendingBootstrapResolution.isDone())
+            return false;
+
+        List<InetSocketAddress> servers = List.of();
+        try {
+            servers = pendingBootstrapResolution.getNow(List.of());
+        } catch (CompletionException e) {
+            log.debug("DNS resolution failed", e);
+        }
+
+        pendingBootstrapResolution = null;
+
+        if (!servers.isEmpty()) {
+            log.debug("Bootstrap DNS resolution succeeded, {} servers resolved", servers.size());
+            metadataUpdater.bootstrap(servers);
+            return true;
+        }
+
+        log.debug("Failed to resolve bootstrap servers, will retry after {}ms. Remaining time: {}ms",
+            bootstrapConfiguration.retryBackoffMs, bootstrapTimer.remainingMs());
+        bootstrapResolutionRetryMs = currentTimeMs + bootstrapConfiguration.retryBackoffMs;
+        return false;
+    }
+
     class DefaultMetadataUpdater implements MetadataUpdater {
 
         /* the current cluster metadata */
@@ -1191,6 +1511,15 @@ public class NetworkClient implements KafkaClient {
         DefaultMetadataUpdater(Metadata metadata) {
             this.metadata = metadata;
             this.inProgress = null;
+        }
+
+        @Override
+        public String clusterId() {
+            ClusterResource clusterResource = metadata.fetch().clusterResource();
+            if (clusterResource != null) {
+                return clusterResource.clusterId();
+            }
+            return null;
         }
 
         @Override
@@ -1226,8 +1555,12 @@ public class NetworkClient implements KafkaClient {
             LeastLoadedNode leastLoadedNode = leastLoadedNode(now);
 
             // Rebootstrap if needed and configured.
+            // Only rebootstrap if we've already completed initial bootstrap - otherwise we're still
+            // in the initial DNS resolution phase and should let ensureBootstrapped() handle it.
             if (metadataRecoveryStrategy == MetadataRecoveryStrategy.REBOOTSTRAP
+                    && isBootstrapped()
                     && !leastLoadedNode.hasNodeAvailableOrConnectionReady()) {
+                disconnectAllForRebootstrap(abortedSends, now);
                 rebootstrap(now);
 
                 leastLoadedNode = leastLoadedNode(now);
@@ -1322,6 +1655,22 @@ public class NetworkClient implements KafkaClient {
         }
 
         @Override
+        public void bootstrapFailed(KafkaException exception) {
+            metadata.bootstrapFatalError(exception);
+        }
+
+        @Override
+        public boolean isBootstrapped() {
+            // We are bootstrapped if we have any nodes available (either from DNS resolution or metadata response)
+            return !metadata.fetch().nodes().isEmpty();
+        }
+
+        @Override
+        public void bootstrap(List<InetSocketAddress> addresses) {
+            metadata.bootstrap(addresses);
+        }
+
+        @Override
         public void close() {
             this.metadata.close();
         }
@@ -1393,6 +1742,13 @@ public class NetworkClient implements KafkaClient {
             if (timeToNextUpdate > 0)
                 return timeToNextUpdate;
 
+            // The node connection params can change while having the same node id hence check if the cached
+            // sticky node has not changed, if changed then reset the sticky node.
+            if (stickyNode != null && isNodeChanged(stickyNode)) {
+                log.debug("Telemetry stickyNode {} either is no longer in metadata or changed, clearing it.", stickyNode);
+                stickyNode = null;
+            }
+
             // Per KIP-714, let's continue to re-use the same broker for as long as possible.
             if (stickyNode == null) {
                 stickyNode = leastLoadedNode(now).node();
@@ -1442,6 +1798,13 @@ public class NetworkClient implements KafkaClient {
             return Long.MAX_VALUE;
         }
 
+        private boolean isNodeChanged(Node node) {
+            Node newNode = metadataUpdater.fetchNodes().stream()
+                    .filter(n -> n.id() == node.id())
+                    .findFirst().orElse(null);
+            return newNode == null || !newNode.equals(node);
+        }
+
         public void handleResponse(GetTelemetrySubscriptionsResponse response) {
             clientTelemetrySender.handleResponse(response);
         }
@@ -1479,7 +1842,7 @@ public class NetworkClient implements KafkaClient {
     // visible for testing
     int nextCorrelationId() {
         if (SaslClientAuthenticator.isReserved(correlation)) {
-            // the numeric overflow is fine as negative values is acceptable
+            // the numeric overflow is fine as negative values are acceptable
             correlation = SaslClientAuthenticator.MAX_RESERVED_CORRELATION_ID + 1;
         }
         return correlation++;
@@ -1497,8 +1860,8 @@ public class NetworkClient implements KafkaClient {
                                           boolean expectResponse,
                                           int requestTimeoutMs,
                                           RequestCompletionHandler callback) {
-        return new ClientRequest(nodeId, requestBuilder, nextCorrelationId(), clientId, createdTimeMs, expectResponse,
-                requestTimeoutMs, callback);
+        return new ClientRequest(nodeId, requestBuilder, nextCorrelationId(), clientId, clientInstanceId, createdTimeMs,
+                expectResponse, requestTimeoutMs, callback);
     }
 
     public boolean discoverBrokerVersions() {

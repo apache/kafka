@@ -47,7 +47,7 @@ public class MockChangelogReader implements ChangelogReader {
     }
 
     @Override
-    public long restore(final Map<TaskId, Task> tasks) {
+    public long restore(final Map<TaskId, Task> tasks, final long now) {
         // do nothing
         return 0L;
     }
@@ -71,6 +71,11 @@ public class MockChangelogReader implements ChangelogReader {
     public Set<TopicPartition> completedChangelogs() {
         // assuming all restoring partitions are completed
         return restoringPartitions;
+    }
+
+    @Override
+    public Map<TopicPartition, Long> logicalChangelogEndOffsets() {
+        return Collections.emptyMap();
     }
 
     @Override

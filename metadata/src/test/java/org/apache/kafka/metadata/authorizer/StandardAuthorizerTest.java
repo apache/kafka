@@ -17,7 +17,6 @@
 
 package org.apache.kafka.metadata.authorizer;
 
-import org.apache.kafka.common.ClusterResource;
 import org.apache.kafka.common.Endpoint;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.acl.AccessControlEntryFilter;
@@ -27,6 +26,7 @@ import org.apache.kafka.common.acl.AclOperation;
 import org.apache.kafka.common.acl.AclPermissionType;
 import org.apache.kafka.common.errors.AuthorizerNotReadyException;
 import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.metrics.KafkaMetric;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.metrics.internals.PluginMetricsImpl;
 import org.apache.kafka.common.resource.PatternType;
@@ -35,13 +35,15 @@ import org.apache.kafka.common.resource.ResourcePatternFilter;
 import org.apache.kafka.common.resource.ResourceType;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
+import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.server.authorizer.Action;
 import org.apache.kafka.server.authorizer.AuthorizableRequestContext;
-import org.apache.kafka.server.authorizer.AuthorizerServerInfo;
+import org.apache.kafka.server.authorizer.AuthorizationResult;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -49,13 +51,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.InetAddress;
-import java.util.ArrayList;
-import java.util.Collection;
+import java.time.Duration;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
 
 import static org.apache.kafka.common.acl.AclOperation.ALL;
 import static org.apache.kafka.common.acl.AclOperation.ALTER;
@@ -70,8 +72,10 @@ import static org.apache.kafka.common.acl.AclPermissionType.ALLOW;
 import static org.apache.kafka.common.acl.AclPermissionType.DENY;
 import static org.apache.kafka.common.resource.PatternType.LITERAL;
 import static org.apache.kafka.common.resource.PatternType.PREFIXED;
+import static org.apache.kafka.common.resource.ResourceType.CLUSTER_MIRROR;
 import static org.apache.kafka.common.resource.ResourceType.GROUP;
 import static org.apache.kafka.common.resource.ResourceType.TOPIC;
+import static org.apache.kafka.common.resource.ResourceType.TRANSACTIONAL_ID;
 import static org.apache.kafka.common.security.auth.KafkaPrincipal.USER_TYPE;
 import static org.apache.kafka.metadata.authorizer.StandardAuthorizer.ALLOW_EVERYONE_IF_NO_ACL_IS_FOUND_CONFIG;
 import static org.apache.kafka.metadata.authorizer.StandardAuthorizer.SUPER_USERS_CONFIG;
@@ -86,6 +90,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 
@@ -100,38 +105,6 @@ public class StandardAuthorizerTest {
         SecurityProtocol.PLAINTEXT,
         "127.0.0.1",
         9020);
-
-    public record AuthorizerTestServerInfo(Collection<Endpoint> endpoints) implements AuthorizerServerInfo {
-        public AuthorizerTestServerInfo {
-            assertFalse(endpoints.isEmpty());
-        }
-
-        @Override
-        public ClusterResource clusterResource() {
-            return new ClusterResource(Uuid.fromString("r7mqHQrxTNmzbKvCvWZzLQ").toString());
-        }
-
-        @Override
-        public int brokerId() {
-            return 0;
-        }
-
-        @Override
-        public Endpoint interBrokerEndpoint() {
-            return endpoints.iterator().next();
-        }
-
-        @Override
-        public Collection<String> earlyStartListeners() {
-            List<String> result = new ArrayList<>();
-            for (Endpoint endpoint : endpoints) {
-                if (endpoint.listener().equals("CONTROLLER")) {
-                    result.add(endpoint.listener());
-                }
-            }
-            return result;
-        }
-    }
 
     private final Metrics metrics = new Metrics();
 
@@ -214,6 +187,71 @@ public class StandardAuthorizerTest {
     }
 
     @Test
+    public void testWildcardDenyAppliesToResourceNamesStartingWithAsterisk() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+        List<StandardAclWithId> acls = List.of(
+            withId(new StandardAcl(GROUP, "*test", LITERAL, "User:alice", WILDCARD, READ, ALLOW)),
+            withId(new StandardAcl(GROUP, "*pre", PREFIXED, "User:alice", WILDCARD, READ, ALLOW)),
+            withId(new StandardAcl(GROUP, WILDCARD, LITERAL, "User:alice", WILDCARD, ALL, DENY))
+        );
+        acls.forEach(acl -> authorizer.addAcl(acl.id(), acl.acl()));
+        assertEquals(List.of(DENIED, DENIED, DENIED),
+            authorizer.authorize(
+                new MockAuthorizableRequestContext.Builder()
+                    .setPrincipal(new KafkaPrincipal(USER_TYPE, "alice"))
+                    .build(),
+                List.of(newAction(READ, GROUP, "*test"),
+                    newAction(READ, GROUP, "*pre-x"),
+                    newAction(READ, GROUP, "test"))));
+    }
+
+    @Test
+    public void testWildcardDenyWithAllowEveryoneIfNoAclFound() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer(Map.of(
+            SUPER_USERS_CONFIG, "User:superman",
+            ALLOW_EVERYONE_IF_NO_ACL_IS_FOUND_CONFIG, "true"));
+        List<StandardAclWithId> acls = List.of(
+            withId(new StandardAcl(GROUP, WILDCARD, LITERAL, "User:alice", WILDCARD, ALL, DENY)),
+            withId(new StandardAcl(TRANSACTIONAL_ID, WILDCARD, LITERAL, "User:alice", WILDCARD, ALL, DENY))
+        );
+        acls.forEach(acl -> authorizer.addAcl(acl.id(), acl.acl()));
+        assertEquals(List.of(DENIED, DENIED, DENIED, DENIED),
+            authorizer.authorize(newRequestContext("alice"),
+                List.of(newAction(READ, GROUP, "*group"),
+                    newAction(READ, GROUP, "group"),
+                    newAction(WRITE, TRANSACTIONAL_ID, "*txn"),
+                    newAction(WRITE, TRANSACTIONAL_ID, "txn"))));
+    }
+
+    @Test
+    public void testWildcardAllowAppliesToResourceNamesStartingWithAsterisk() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+        StandardAclWithId acl = withId(new StandardAcl(GROUP, WILDCARD, LITERAL, "User:bob", WILDCARD, READ, ALLOW));
+        authorizer.addAcl(acl.id(), acl.acl());
+        assertEquals(List.of(ALLOWED, ALLOWED),
+            authorizer.authorize(newRequestContext("bob"),
+                List.of(newAction(READ, GROUP, "*group"),
+                    newAction(READ, GROUP, "group"))));
+    }
+
+    @Test
+    public void testResourceNamesSortingBeforeWildcard() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+        List<StandardAclWithId> acls = List.of(
+            withId(new StandardAcl(GROUP, "$group", LITERAL, "User:bob", WILDCARD, READ, ALLOW)),
+            withId(new StandardAcl(GROUP, "!", PREFIXED, "User:bob", WILDCARD, READ, ALLOW))
+        );
+        acls.forEach(acl -> authorizer.addAcl(acl.id(), acl.acl()));
+        AuthorizableRequestContext context = newRequestContext("bob");
+        assertEquals(List.of(DENIED, DENIED, ALLOWED, ALLOWED),
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> authorizer.authorize(context,
+                List.of(newAction(READ, GROUP, "$gx"),
+                    newAction(READ, GROUP, "$x"),
+                    newAction(READ, GROUP, "$group"),
+                    newAction(READ, GROUP, "!x")))));
+    }
+
+    @Test
     public void testConfigure() {
         Map<String, Object> configs = Map.of(
             SUPER_USERS_CONFIG, "User:alice;User:chris",
@@ -235,6 +273,10 @@ public class StandardAuthorizerTest {
     }
 
     private StandardAuthorizer createAndInitializeStandardAuthorizer(Map<String, Object> configs) {
+        return createAndInitializeStandardAuthorizer(configs, metrics);
+    }
+
+    private StandardAuthorizer createAndInitializeStandardAuthorizer(Map<String, Object> configs, Metrics metrics) {
         StandardAuthorizer authorizer = new StandardAuthorizer();
         authorizer.configure(configs);
         authorizer.withPluginMetrics(new PluginMetricsImpl(metrics, Map.of()));
@@ -446,6 +488,25 @@ public class StandardAuthorizerTest {
                 newAction(DESCRIBE, TOPIC, "foo"),
                 newAction(WRITE, TOPIC, "bar"),
                 newAction(READ, TOPIC, "baz"))));
+    }
+
+    @Test
+    public void testClusterMirrorAcl() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+        StandardAclWithId aclWithId = withId(new StandardAcl(CLUSTER_MIRROR, "a-to-b", LITERAL, "User:bob", "*", CREATE, ALLOW));
+        authorizer.addAcl(aclWithId.id(), aclWithId.acl());
+
+        assertEquals(List.of(ALLOWED, DENIED, DENIED), authorizer.authorize(
+            newRequestContext("bob"),
+            List.of(
+                newAction(CREATE, CLUSTER_MIRROR, "a-to-b"),
+                newAction(CREATE, CLUSTER_MIRROR, "b-to-c"),
+                // an ACL on a cluster mirror does not apply to a topic with the same name
+                newAction(CREATE, TOPIC, "a-to-b"))));
+
+        assertEquals(List.of(DENIED), authorizer.authorize(
+            newRequestContext("alice"),
+            List.of(newAction(CREATE, CLUSTER_MIRROR, "a-to-b"))));
     }
 
     private AuthorizableRequestContext newRequestContext(String principal) throws Exception {
@@ -728,5 +789,311 @@ public class StandardAuthorizerTest {
                 List.of(newAction(READ, TOPIC, "green"))));
         // StandardAuthorizer has 4 metrics
         assertEquals(5, metrics.metrics().size());
+    }
+
+    @Test
+    public void testAuthorizationRateMetrics() throws Exception {
+        MockTime time = new MockTime();
+        try (Metrics rateMetrics = new Metrics(time)) {
+            StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer(Map.of(), rateMetrics);
+            KafkaMetric allowedRate = rateMetrics.metric(rateMetrics.metricName("authorization-allowed-rate-per-minute", "plugins", "", Map.of()));
+            KafkaMetric deniedRate = rateMetrics.metric(rateMetrics.metricName("authorization-denied-rate-per-minute", "plugins", "", Map.of()));
+            KafkaMetric requestRate = rateMetrics.metric(rateMetrics.metricName("authorization-request-rate-per-minute", "plugins", "", Map.of()));
+            assertEquals(0.0, allowedRate.metricValue());
+            assertEquals(0.0, deniedRate.metricValue());
+            assertEquals(0.0, requestRate.metricValue());
+
+            List<StandardAclWithId> acls = List.of(
+                withId(new StandardAcl(TOPIC, "foo", LITERAL, "User:alice", "*", ALL, ALLOW)),
+                withId(new StandardAcl(TOPIC, "bar", LITERAL, "User:alice", "*", READ, DENY)));
+
+            acls.forEach(acl -> authorizer.addAcl(acl.id(), acl.acl()));
+
+            assertEquals(List.of(ALLOWED, DENIED, ALLOWED), authorizer.authorize(
+                newRequestContext("alice"),
+                List.of(
+                    newAction(READ, TOPIC, "foo"),
+                    newAction(READ, TOPIC, "bar"),
+                    newAction(WRITE, TOPIC, "foo"))));
+
+            // The initial rate window is 30 seconds, so each action contributes 2 per minute.
+            assertEquals(4.0, allowedRate.metricValue());
+            assertEquals(2.0, deniedRate.metricValue());
+            assertEquals(6.0, requestRate.metricValue());
+
+            // All samples expire after two 30-second windows without new authorizations.
+            time.sleep(TimeUnit.MINUTES.toMillis(1));
+            assertEquals(0.0, allowedRate.metricValue());
+            assertEquals(0.0, deniedRate.metricValue());
+            assertEquals(0.0, requestRate.metricValue());
+        }
+    }
+
+    @Test
+    public void testAclsTotalCountMetric() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+        KafkaMetric aclsTotalCount = metrics.metric(metrics.metricName("acls-total-count", "plugins", "", Map.of()));
+        assertEquals(0, aclsTotalCount.metricValue());
+
+        List<StandardAclWithId> acls = List.of(
+                withId(new StandardAcl(TOPIC, "foo", LITERAL, "User:alice", "*", READ, ALLOW)),
+                withId(new StandardAcl(TOPIC, "bar", LITERAL, "User:bob", "*", READ, ALLOW)),
+                withId(new StandardAcl(TOPIC, "baz", LITERAL, "User:alice", "*", WRITE, ALLOW)));
+        acls.forEach(acl -> authorizer.addAcl(acl.id(), acl.acl()));
+        assertEquals(3, aclsTotalCount.metricValue());
+
+        authorizer.removeAcl(acls.get(0).id());
+        assertEquals(2, aclsTotalCount.metricValue());
+    }
+
+    @Test
+    public void testAclWithCidrHost() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+
+        StandardAcl cidrAcl = new StandardAcl(
+            TOPIC, "test-topic", LITERAL, "User:bob",
+            "192.168.1.0/24", READ, ALLOW);
+        StandardAclWithId aclWithId = withId(cidrAcl);
+        authorizer.addAcl(aclWithId.id(), aclWithId.acl());
+
+        // Boundary IPs inside the /24 range
+        for (String ip : List.of("192.168.1.0", "192.168.1.1", "192.168.1.128", "192.168.1.255")) {
+            assertEquals(List.of(ALLOWED),
+                authorizer.authorize(
+                    new MockAuthorizableRequestContext.Builder()
+                        .setPrincipal(new KafkaPrincipal(USER_TYPE, "bob"))
+                        .setClientAddress(InetAddress.getByName(ip))
+                        .build(),
+                    List.of(newAction(READ, TOPIC, "test-topic"))),
+                "IP " + ip + " should be allowed within 192.168.1.0/24");
+        }
+
+        // IPs just outside the range
+        for (String ip : List.of("192.168.0.255", "192.168.2.0")) {
+            assertEquals(List.of(DENIED),
+                authorizer.authorize(
+                    new MockAuthorizableRequestContext.Builder()
+                        .setPrincipal(new KafkaPrincipal(USER_TYPE, "bob"))
+                        .setClientAddress(InetAddress.getByName(ip))
+                        .build(),
+                    List.of(newAction(READ, TOPIC, "test-topic"))),
+                "IP " + ip + " should be denied outside 192.168.1.0/24");
+        }
+    }
+
+    @Test
+    public void testAclWithIpv6CidrHost() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+
+        StandardAcl cidrAcl = new StandardAcl(
+            TOPIC, "test-topic", LITERAL, "User:bob",
+            "2001:db8::/120", READ, ALLOW);
+        StandardAclWithId aclWithId = withId(cidrAcl);
+        authorizer.addAcl(aclWithId.id(), aclWithId.acl());
+
+        // Boundary IPs inside the /120 range
+        for (String ip : List.of("2001:db8::0", "2001:db8::1", "2001:db8::80", "2001:db8::ff")) {
+            assertEquals(List.of(ALLOWED),
+                authorizer.authorize(
+                    new MockAuthorizableRequestContext.Builder()
+                        .setPrincipal(new KafkaPrincipal(USER_TYPE, "bob"))
+                        .setClientAddress(InetAddress.getByName(ip))
+                        .build(),
+                    List.of(newAction(READ, TOPIC, "test-topic"))),
+                "IP " + ip + " should be allowed within 2001:db8::/120");
+        }
+
+        // IPs just outside the range
+        for (String ip : List.of("2001:db8::100", "2001:db7::1")) {
+            assertEquals(List.of(DENIED),
+                authorizer.authorize(
+                    new MockAuthorizableRequestContext.Builder()
+                        .setPrincipal(new KafkaPrincipal(USER_TYPE, "bob"))
+                        .setClientAddress(InetAddress.getByName(ip))
+                        .build(),
+                    List.of(newAction(READ, TOPIC, "test-topic"))),
+                "IP " + ip + " should be denied outside 2001:db8::/120");
+        }
+    }
+
+    @Test
+    public void testOverlappingCidrDenyNarrowAllowWide() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+
+        StandardAclWithId allowAcl = withId(new StandardAcl(
+            TOPIC, "foo", LITERAL, "User:alice", "10.0.0.0/8", READ, ALLOW));
+        StandardAclWithId denyAcl = withId(new StandardAcl(
+            TOPIC, "foo", LITERAL, "User:alice", "10.0.1.0/24", READ, DENY));
+        authorizer.addAcl(allowAcl.id(), allowAcl.acl());
+        authorizer.addAcl(denyAcl.id(), denyAcl.acl());
+
+        AuthorizableRequestContext aliceInDenyRange = new MockAuthorizableRequestContext.Builder()
+            .setPrincipal(new KafkaPrincipal(USER_TYPE, "alice"))
+            .setClientAddress(InetAddress.getByName("10.0.1.5"))
+            .build();
+        assertEquals(List.of(DENIED),
+            authorizer.authorize(aliceInDenyRange, List.of(newAction(READ, TOPIC, "foo"))),
+            "Client in overlapping DENY /24 inside ALLOW /8 must be denied");
+
+        AuthorizableRequestContext aliceOutsideDenyRange = new MockAuthorizableRequestContext.Builder()
+            .setPrincipal(new KafkaPrincipal(USER_TYPE, "alice"))
+            .setClientAddress(InetAddress.getByName("10.0.2.1"))
+            .build();
+        assertEquals(List.of(ALLOWED),
+            authorizer.authorize(aliceOutsideDenyRange, List.of(newAction(READ, TOPIC, "foo"))),
+            "Client in ALLOW /8 but outside DENY /24 must be allowed");
+    }
+
+    @Test
+    public void testOverlappingCidrAllowNarrowDenyWide() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+
+        StandardAclWithId denyAcl = withId(new StandardAcl(
+            TOPIC, "foo", LITERAL, "User:alice", "10.0.0.0/8", READ, DENY));
+        StandardAclWithId allowAcl = withId(new StandardAcl(
+            TOPIC, "foo", LITERAL, "User:alice", "10.0.1.0/24", READ, ALLOW));
+        authorizer.addAcl(denyAcl.id(), denyAcl.acl());
+        authorizer.addAcl(allowAcl.id(), allowAcl.acl());
+
+        AuthorizableRequestContext aliceInBothRanges = new MockAuthorizableRequestContext.Builder()
+            .setPrincipal(new KafkaPrincipal(USER_TYPE, "alice"))
+            .setClientAddress(InetAddress.getByName("10.0.1.5"))
+            .build();
+        assertEquals(List.of(DENIED),
+            authorizer.authorize(aliceInBothRanges, List.of(newAction(READ, TOPIC, "foo"))),
+            "Narrow ALLOW /24 cannot override broad DENY /8 — DENY always wins");
+
+        AuthorizableRequestContext aliceOnlyInDenyRange = new MockAuthorizableRequestContext.Builder()
+            .setPrincipal(new KafkaPrincipal(USER_TYPE, "alice"))
+            .setClientAddress(InetAddress.getByName("10.0.2.1"))
+            .build();
+        assertEquals(List.of(DENIED),
+            authorizer.authorize(aliceOnlyInDenyRange, List.of(newAction(READ, TOPIC, "foo"))),
+            "Client in DENY /8 range must be denied");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "2001:db8::1, DENY, 2001:db8::1, DENIED",
+        "2001:DB8::1, DENY, 2001:db8::1, DENIED",
+        "2001:0db8:0000:0000:0000:0000:0000:0001, DENY, 2001:db8::1, DENIED",
+        "::ffff:10.0.0.1, DENY, 10.0.0.1, DENIED",
+        "010.0.0.1, DENY, 10.0.0.1, DENIED",
+        "fe80::1, DENY, fe80::1%2, DENIED",
+        "fe80::1%eth0, DENY, fe80::1%2, DENIED",
+        "2001:db8::2, DENY, 2001:db8::1, ALLOWED",
+        "::1, ALLOW, ::1, ALLOWED",
+        "2001:DB8::1%eth0, ALLOW, 2001:db8::1, ALLOWED",
+        "010.0.0.1, ALLOW, 10.0.0.1, ALLOWED",
+        "fe80::1, ALLOW, fe80::1%2, ALLOWED",
+        "2001:db8::2, ALLOW, 2001:db8::1, DENIED"
+    })
+    public void testAclHostMatchesAnySpellingOfClientAddress(String aclHost, AclPermissionType permission,
+                                                             String clientAddress, AuthorizationResult expected) throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+
+        StandardAcl hostAcl = new StandardAcl(TOPIC, "foo", LITERAL, "User:alice", aclHost, READ, permission);
+        StandardAclWithId hostAclWithId = withId(hostAcl);
+        authorizer.addAcl(hostAclWithId.id(), hostAcl);
+        if (permission == DENY) {
+            StandardAcl allowAcl = new StandardAcl(TOPIC, "foo", LITERAL, "User:alice", WILDCARD, READ, ALLOW);
+            StandardAclWithId allowAclWithId = withId(allowAcl);
+            authorizer.addAcl(allowAclWithId.id(), allowAcl);
+            assertContains(authorizer.acls(AclBindingFilter.ANY), allowAcl, hostAcl);
+        } else {
+            assertContains(authorizer.acls(AclBindingFilter.ANY), hostAcl);
+        }
+        assertEquals(aclHost, hostAcl.toBinding().entry().host());
+
+        AuthorizableRequestContext alice = new MockAuthorizableRequestContext.Builder()
+            .setPrincipal(new KafkaPrincipal(USER_TYPE, "alice"))
+            .setClientAddress(InetAddress.getByName(clientAddress))
+            .build();
+        assertEquals(List.of(expected), authorizer.authorize(alice, List.of(newAction(READ, TOPIC, "foo"))));
+        assertEquals(expected, authorizer.authorizeByResourceType(alice, READ, TOPIC));
+    }
+
+    @Test
+    public void testOverlappingCidrWithWildcardAllow() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+
+        StandardAclWithId allowAcl = withId(new StandardAcl(
+            TOPIC, "foo", LITERAL, "User:alice", "*", READ, ALLOW));
+        StandardAclWithId denyAcl = withId(new StandardAcl(
+            TOPIC, "foo", LITERAL, "User:alice", "10.0.1.0/24", READ, DENY));
+        authorizer.addAcl(allowAcl.id(), allowAcl.acl());
+        authorizer.addAcl(denyAcl.id(), denyAcl.acl());
+
+        AuthorizableRequestContext aliceInDenyRange = new MockAuthorizableRequestContext.Builder()
+            .setPrincipal(new KafkaPrincipal(USER_TYPE, "alice"))
+            .setClientAddress(InetAddress.getByName("10.0.1.100"))
+            .build();
+        assertEquals(List.of(DENIED),
+            authorizer.authorize(aliceInDenyRange, List.of(newAction(READ, TOPIC, "foo"))),
+            "DENY CIDR must override wildcard ALLOW");
+
+        AuthorizableRequestContext aliceOutsideDenyRange = new MockAuthorizableRequestContext.Builder()
+            .setPrincipal(new KafkaPrincipal(USER_TYPE, "alice"))
+            .setClientAddress(InetAddress.getByName("10.0.2.100"))
+            .build();
+        assertEquals(List.of(ALLOWED),
+            authorizer.authorize(aliceOutsideDenyRange, List.of(newAction(READ, TOPIC, "foo"))),
+            "Client outside DENY CIDR with wildcard ALLOW must be allowed");
+    }
+
+    @Test
+    public void testOverlappingCidrSamePermissionBothAllow() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+
+        StandardAclWithId broadAllow = withId(new StandardAcl(
+            TOPIC, "foo", LITERAL, "User:alice", "10.0.0.0/8", READ, ALLOW));
+        StandardAclWithId narrowAllow = withId(new StandardAcl(
+            TOPIC, "foo", LITERAL, "User:alice", "10.0.1.0/24", READ, ALLOW));
+        authorizer.addAcl(broadAllow.id(), broadAllow.acl());
+        authorizer.addAcl(narrowAllow.id(), narrowAllow.acl());
+
+        AuthorizableRequestContext aliceInBothRanges = new MockAuthorizableRequestContext.Builder()
+            .setPrincipal(new KafkaPrincipal(USER_TYPE, "alice"))
+            .setClientAddress(InetAddress.getByName("10.0.1.5"))
+            .build();
+        assertEquals(List.of(ALLOWED),
+            authorizer.authorize(aliceInBothRanges, List.of(newAction(READ, TOPIC, "foo"))),
+            "Overlapping ALLOW CIDRs should both result in ALLOWED");
+
+        AuthorizableRequestContext aliceInBroadOnly = new MockAuthorizableRequestContext.Builder()
+            .setPrincipal(new KafkaPrincipal(USER_TYPE, "alice"))
+            .setClientAddress(InetAddress.getByName("10.0.2.1"))
+            .build();
+        assertEquals(List.of(ALLOWED),
+            authorizer.authorize(aliceInBroadOnly, List.of(newAction(READ, TOPIC, "foo"))),
+            "Client in only the broad ALLOW /8 should be allowed");
+    }
+
+    @Test
+    public void testAuthorizeByResourceTypeWithCidrHost() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+
+        StandardAclWithId cidrAcl = withId(new StandardAcl(
+            TOPIC, "test-topic", LITERAL, "User:bob",
+            "192.168.1.0/24", WRITE, ALLOW));
+        authorizer.addAcl(cidrAcl.id(), cidrAcl.acl());
+
+        // Client within the CIDR range should be allowed
+        AuthorizableRequestContext bobInRange = new MockAuthorizableRequestContext.Builder()
+            .setPrincipal(new KafkaPrincipal(USER_TYPE, "bob"))
+            .setClientAddress(InetAddress.getByName("192.168.1.50"))
+            .build();
+        assertEquals(ALLOWED,
+            authorizer.authorizeByResourceType(bobInRange, WRITE, TOPIC),
+            "Client within CIDR range should be allowed by authorizeByResourceType");
+
+        // Client outside the CIDR range should be denied
+        AuthorizableRequestContext bobOutOfRange = new MockAuthorizableRequestContext.Builder()
+            .setPrincipal(new KafkaPrincipal(USER_TYPE, "bob"))
+            .setClientAddress(InetAddress.getByName("10.0.0.1"))
+            .build();
+        assertEquals(DENIED,
+            authorizer.authorizeByResourceType(bobOutOfRange, WRITE, TOPIC),
+            "Client outside CIDR range should be denied by authorizeByResourceType");
     }
 }

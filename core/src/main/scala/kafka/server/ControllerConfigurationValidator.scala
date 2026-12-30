@@ -18,13 +18,13 @@
 package kafka.server
 
 import java.util
-import java.util.Properties
 import org.apache.kafka.common.config.ConfigResource
 import org.apache.kafka.common.config.ConfigResource.Type.{BROKER, CLIENT_METRICS, GROUP, TOPIC}
 import org.apache.kafka.controller.ConfigurationValidator
 import org.apache.kafka.common.errors.{InvalidConfigurationException, InvalidRequestException}
 import org.apache.kafka.common.internals.Topic
 import org.apache.kafka.coordinator.group.GroupConfig
+import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig
 import org.apache.kafka.server.metrics.ClientMetricsConfigs
 import org.apache.kafka.storage.internals.log.LogConfig
 
@@ -43,8 +43,17 @@ import scala.collection.mutable
  * This validator does not handle changes to BROKER_LOGGER resources. Despite being bundled
  * in the same RPC, BROKER_LOGGER is not really a dynamic configuration in the same sense
  * as the others. It is not persisted to the metadata log.
+ *
+ * @param kafkaConfig      The broker config. It is used to validate topic configs and, through the group
+ *                         coordinator config, group configs. On a dedicated controller, the dynamic broker
+ *                         configs are not applied to it.
+ * @param shareGroupConfig The share group config of the controller. It is used to validate the share group
+ *                         configs.
  */
-class ControllerConfigurationValidator(kafkaConfig: KafkaConfig) extends ConfigurationValidator {
+class ControllerConfigurationValidator(
+  kafkaConfig: KafkaConfig,
+  shareGroupConfig: ShareGroupConfig
+) extends ConfigurationValidator {
   private def validateTopicName(
     name: String
   ): Unit = {
@@ -78,6 +87,28 @@ class ControllerConfigurationValidator(kafkaConfig: KafkaConfig) extends Configu
     }
   }
 
+  private def filterAndValidateNullConfigs(
+    newConfigs: util.Map[String, String],
+    resourceTypeName: String
+  ): util.HashMap[String, String] = {
+    val filteredConfigs = new util.HashMap[String, String]()
+    val nullConfigs = new mutable.ArrayBuffer[String]()
+
+    newConfigs.forEach((key, value) => {
+      if (value == null) {
+        nullConfigs += key
+      } else {
+        filteredConfigs.put(key, value)
+      }
+    })
+    if (nullConfigs.nonEmpty) {
+      throw new InvalidConfigurationException(s"Null value not supported for $resourceTypeName configs: " +
+        nullConfigs.mkString(","))
+    }
+
+    filteredConfigs
+  }
+
   private def throwExceptionForUnknownResourceType(
     resource: ConfigResource
   ): Unit = {
@@ -104,42 +135,20 @@ class ControllerConfigurationValidator(kafkaConfig: KafkaConfig) extends Configu
     resource.`type`() match {
       case TOPIC =>
         validateTopicName(resource.name())
-        val properties = new Properties()
-        val nullTopicConfigs = new mutable.ArrayBuffer[String]()
-        newConfigs.forEach((key, value) => {
-          if (value == null) {
-            nullTopicConfigs += key
-          } else {
-            properties.setProperty(key, value)
-          }
-        })
-        if (nullTopicConfigs.nonEmpty) {
-          throw new InvalidConfigurationException("Null value not supported for topic configs: " +
-            nullTopicConfigs.mkString(","))
-        }
-        LogConfig.validate(oldConfigs, properties, kafkaConfig.extractLogConfigMap,
+        val filteredConfigs = filterAndValidateNullConfigs(newConfigs, "topic")
+        LogConfig.validate(oldConfigs, filteredConfigs, kafkaConfig.extractLogConfigMap,
           kafkaConfig.remoteLogManagerConfig.isRemoteStorageSystemEnabled())
       case BROKER => validateBrokerName(resource.name())
       case CLIENT_METRICS =>
-        val properties = new Properties()
-        newConfigs.forEach((key, value) => properties.setProperty(key, value))
-        ClientMetricsConfigs.validate(resource.name(), properties)
+        val filteredConfigs = filterAndValidateNullConfigs(newConfigs, "client metrics")
+        ClientMetricsConfigs.validate(resource.name(), filteredConfigs)
       case GROUP =>
         validateGroupName(resource.name())
-        val properties = new Properties()
-        val nullGroupConfigs = new mutable.ArrayBuffer[String]()
-        newConfigs.forEach((key, value) => {
-          if (value == null) {
-            nullGroupConfigs += key
-          } else {
-            properties.setProperty(key, value)
-          }
-        })
-        if (nullGroupConfigs.nonEmpty) {
-          throw new InvalidConfigurationException("Null value not supported for group configs: " +
-            nullGroupConfigs.mkString(","))
-        }
-        GroupConfig.validate(properties, kafkaConfig.groupCoordinatorConfig, kafkaConfig.shareGroupConfig)
+        val filteredConfigs = filterAndValidateNullConfigs(newConfigs, "group")
+        // The share group config comes from the controller's config, not from kafkaConfig. The release backoffs of
+        // share groups are validated against group.share.max.release.backoff.ms, which is a dynamic cluster-wide
+        // config, and on a dedicated controller only the controller's config receives the dynamic broker configs.
+        GroupConfig.validate(filteredConfigs, oldConfigs, kafkaConfig.groupCoordinatorConfig, shareGroupConfig)
       case _ => throwExceptionForUnknownResourceType(resource)
     }
   }

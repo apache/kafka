@@ -16,7 +16,6 @@ import java.util
 import java.util.concurrent._
 import java.util.Properties
 import com.yammer.metrics.core.Gauge
-import kafka.security.JaasTestUtils
 import kafka.utils.TestUtils
 import org.apache.kafka.clients.admin.{AdminClientConfig, CreateAclsResult, DescribeClusterOptions}
 import org.apache.kafka.common.acl._
@@ -31,6 +30,7 @@ import org.apache.kafka.server.authorizer._
 import org.apache.kafka.common.network.ConnectionMode
 import org.apache.kafka.common.utils.Utils
 import org.apache.kafka.metadata.authorizer.{ClusterMetadataAuthorizer, StandardAuthorizer}
+import org.apache.kafka.security.JaasTestUtils
 import org.apache.kafka.server.metrics.KafkaYammerMetrics
 import org.junit.jupiter.api.Assertions.{assertEquals, assertFalse, assertNotNull, assertThrows, assertTrue}
 import org.junit.jupiter.api.{AfterEach, Test, TestInfo}
@@ -276,7 +276,7 @@ class SslAdminIntegrationTest extends SaslSslAdminIntegrationTest {
       assertEquals("SSL", context.listenerName)
       assertEquals(clientPrincipal, context.principal)
       assertEquals(apiKey.id.toInt, context.requestType)
-      assertEquals(apiKey.latestVersion.toInt, context.requestVersion)
+      assertEquals(apiKey.latestVersion(false).toInt, context.requestVersion)
       assertTrue(context.correlationId > 0, s"Invalid correlation id: ${context.correlationId}")
       assertTrue(context.clientId.startsWith("adminclient"), s"Invalid client id: ${context.clientId}")
       assertTrue(context.clientAddress.isLoopbackAddress, s"Invalid host address: ${context.clientAddress}")
@@ -352,7 +352,7 @@ class SslAdminIntegrationTest extends SaslSslAdminIntegrationTest {
   private def useBootstrapControllers(): Unit = {
     val controllerListenerName = ListenerName.forSecurityProtocol(extraControllerSecurityProtocol)
     val config = controllerServers.map { s =>
-      val listener = s.config.effectiveAdvertisedControllerListeners
+      val listener = s.config.effectiveAdvertisedControllerListeners.asScala
         .find(_.listener == controllerListenerName.value)
         .getOrElse(throw new IllegalArgumentException(s"Could not find listener with name $controllerListenerName"))
       Utils.formatAddress(listener.host, s.socketServer.boundPort(controllerListenerName))

@@ -27,6 +27,7 @@ import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.annotation.InterfaceAudience;
 import org.apache.kafka.common.errors.ProducerFencedException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.header.internals.RecordHeaders;
@@ -52,6 +53,7 @@ import java.util.concurrent.Future;
  * By default this mock will synchronously complete each send call successfully. However it can be configured to allow
  * the user to control the completion of the call and supply an optional error for the producer to throw.
  */
+@InterfaceAudience.Public
 public class MockProducer<K, V> implements Producer<K, V> {
 
     private final Cluster cluster;
@@ -107,8 +109,10 @@ public class MockProducer<K, V> implements Producer<K, V> {
      *        {@link #send(ProducerRecord) send()} to complete the call and unblock the {@link
      *        java.util.concurrent.Future Future&lt;RecordMetadata&gt;} that is returned.
      * @param partitioner The partition strategy
-     * @param keySerializer The serializer for key that implements {@link Serializer}.
-     * @param valueSerializer The serializer for value that implements {@link Serializer}.
+     * @param keySerializer The serializer for key that implements {@link Serializer}. Can be null, in which case
+     *        keys are not serialized.
+     * @param valueSerializer The serializer for value that implements {@link Serializer}. Can be null, in which case
+     *        values are not serialized.
      */
     public MockProducer(final Cluster cluster,
                         final boolean autoComplete,
@@ -343,9 +347,11 @@ public class MockProducer<K, V> implements Producer<K, V> {
         if (!this.cluster.partitionsForTopic(record.topic()).isEmpty())
             partition = partition(record, this.cluster);
         else {
-            //just to throw ClassCastException if serializers are not the proper ones to serialize key/value
-            keySerializer.serialize(record.topic(), new RecordHeaders(), record.key());
-            valueSerializer.serialize(record.topic(), new RecordHeaders(), record.value());
+            // Validate serializers if they are set
+            if (keySerializer != null)
+                keySerializer.serialize(record.topic(), new RecordHeaders(), record.key());
+            if (valueSerializer != null)
+                valueSerializer.serialize(record.topic(), new RecordHeaders(), record.value());
         }
 
         TopicPartition topicPartition = new TopicPartition(record.topic(), partition);
@@ -386,6 +392,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
         }
     }
 
+    @Override
     public synchronized void flush() {
         verifyNotClosed();
 
@@ -397,6 +404,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
             completeNext();
     }
 
+    @Override
     public List<PartitionInfo> partitionsFor(String topic) {
         if (this.partitionsForException != null) {
             throw this.partitionsForException;
@@ -642,8 +650,8 @@ public class MockProducer<K, V> implements Producer<K, V> {
                                                    + "].");
             return partition;
         }
-        byte[] keyBytes = keySerializer.serialize(topic, record.headers(), record.key());
-        byte[] valueBytes = valueSerializer.serialize(topic, record.headers(), record.value());
+        byte[] keyBytes = keySerializer != null ? keySerializer.serialize(topic, record.headers(), record.key()) : null;
+        byte[] valueBytes = valueSerializer != null ? valueSerializer.serialize(topic, record.headers(), record.value()) : null;
         if (partitioner == null) {
             return this.cluster.partitionsForTopic(record.topic()).get(0).partition();
         }

@@ -17,6 +17,7 @@
 package org.apache.kafka.coordinator.group;
 
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.errors.InvalidRegularExpression;
 import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorMetadataImage;
 import org.apache.kafka.coordinator.common.runtime.MetadataImageBuilder;
@@ -24,6 +25,7 @@ import org.apache.kafka.coordinator.group.generated.ConsumerGroupCurrentMemberAs
 
 import com.dynatrace.hash4j.hashing.Hashing;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -31,6 +33,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -41,7 +44,11 @@ import static org.apache.kafka.common.requests.ConsumerGroupHeartbeatRequest.LEA
 import static org.apache.kafka.coordinator.group.AssignmentTestUtil.mkAssignmentWithEpochs;
 import static org.apache.kafka.coordinator.group.AssignmentTestUtil.mkTopicAssignmentWithEpochs;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class UtilsTest {
     private static final Logger LOG = LoggerFactory.getLogger(UtilsTest.class);
@@ -320,10 +327,46 @@ public class UtilsTest {
                 result
             );
             // Verify error log includes group id
-            assertEquals(1, appender.getMessages("ERROR").stream()
+            assertEquals(1, appender.getMessages(Level.ERROR).stream()
                 .filter(msg -> msg.contains("[GroupId " + GROUP_ID + "] Size of assignment epochs 1 is not equal to partitions 3 for topic "
                     + FOO_TOPIC_ID))
                 .count());
         }
+    }
+
+    @Test
+    public void testHashCapacity() {
+        assertEquals(0, Utils.hashCapacity(0));
+        assertEquals(2, Utils.hashCapacity(1));
+        assertEquals(3, Utils.hashCapacity(2));
+        assertEquals(4, Utils.hashCapacity(3));
+        assertEquals(15, Utils.hashCapacity(11));
+        assertEquals(16, Utils.hashCapacity(12));
+        assertEquals(18, Utils.hashCapacity(13));
+    }
+
+    @Test
+    public void testHashCapacityCanHoldEntriesWithoutResizing() {
+        // A HashMap resizes when its size is strictly greater than its capacity times the load
+        // factor of 0.75, rounded down to the nearest integer.
+        for (int numEntries = 1; numEntries <= 100_000; numEntries++) {
+            int capacity = Utils.hashCapacity(numEntries);
+            assertTrue(numEntries <= (int) (capacity * 0.75f),
+                numEntries + " elements do not fit in capacity " + capacity);
+
+            // numEntries no longer fits when shrinking the capacity.
+            assertFalse(numEntries <= (int) ((capacity - 1) * 0.75f),
+                "Capacity " + capacity + " for " + numEntries + " elements is oversized");
+        }
+    }
+
+    @Test
+    public void testCaseInsensitiveRegularExpressionIsValid() {
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> Utils.throwIfRegularExpressionIsInvalid("(?i)\u1c80"));
+    }
+
+    @Test
+    public void testOversizedRegularExpressionIsInvalid() {
+        assertThrows(InvalidRegularExpression.class, () -> Utils.throwIfRegularExpressionIsInvalid("(a{1000}){1000}"));
     }
 }

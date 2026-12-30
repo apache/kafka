@@ -22,10 +22,8 @@ import org.apache.kafka.clients.Metadata;
 import org.apache.kafka.clients.MockClient;
 import org.apache.kafka.clients.NodeApiVersions;
 import org.apache.kafka.common.Node;
-import org.apache.kafka.common.config.AbstractConfig;
 import org.apache.kafka.common.message.EnvelopeResponseData;
 import org.apache.kafka.common.message.MetadataRequestData;
-import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AbstractResponse;
@@ -35,7 +33,6 @@ import org.apache.kafka.common.requests.MetadataRequest;
 import org.apache.kafka.common.requests.MetadataResponse;
 import org.apache.kafka.common.requests.RequestTestUtils;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
-import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.security.authenticator.DefaultKafkaPrincipalBuilder;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.server.common.ControllerRequestCompletionHandler;
@@ -60,46 +57,50 @@ import static org.mockito.Mockito.mock;
 
 class NodeToControllerRequestThreadTest {
 
-    private static AbstractConfig createConfig() {
-        return new AbstractConfig(ReplicationConfigs.CONFIG_DEF, Map.of());
-    }
-
-    private static ControllerInformation controllerInfo(Optional<Node> node) {
-        return new ControllerInformation(node, new ListenerName(""), SecurityProtocol.PLAINTEXT, "");
-    }
-
-    private static ControllerInformation emptyControllerInfo() {
-        return controllerInfo(Optional.empty());
-    }
-
     /**
      * Creates a supplier that returns {@code first} on the first call,
      * and {@code second} on all subsequent calls, matching the behavior
      * of Mockito's {@code thenReturn(first, second)}.
      *
-     * <p>This avoids mocking {@code Supplier<ControllerInformation>} which would
+     * <p>This avoids mocking {@code Supplier<Optional<Node>>} which would
      * require {@code @SuppressWarnings("unchecked")} due to generic type erasure.
      */
-    private static Supplier<ControllerInformation> sequentialProvider(
-            ControllerInformation first, ControllerInformation second) {
-        AtomicReference<ControllerInformation> ref = new AtomicReference<>(first);
+    private static Supplier<Optional<Node>> sequentialProvider(
+            Optional<Node> first, Optional<Node> second) {
+        AtomicReference<Optional<Node>> ref = new AtomicReference<>(first);
         return () -> ref.getAndSet(second);
+    }
+
+    private static NodeToControllerRequestThread createAndStartRequestThread(
+            MockClient mockClient,
+            Supplier<Optional<Node>> controllerNodeProvider,
+            MockTime time,
+            long retryTimeoutMs) {
+        NodeToControllerRequestThread thread = new NodeToControllerRequestThread(
+            mockClient, new ManualMetadataUpdater(),
+            controllerNodeProvider, ReplicationConfigs.CONTROLLER_SOCKET_TIMEOUT_MS_DEFAULT, time, "", retryTimeoutMs);
+        thread.setStarted(true);
+        return thread;
+    }
+
+    private static NodeToControllerRequestThread createAndStartRequestThread(
+            MockClient mockClient,
+            Supplier<Optional<Node>> controllerNodeProvider,
+            MockTime time) {
+        return createAndStartRequestThread(mockClient, controllerNodeProvider, time, Long.MAX_VALUE);
     }
 
     @Test
     void testRetryTimeoutWhileControllerNotAvailable() {
         MockTime time = new MockTime();
-        AbstractConfig config = createConfig();
         Metadata metadata = mock(Metadata.class);
         MockClient mockClient = new MockClient(time, metadata);
 
-        Supplier<ControllerInformation> controllerNodeProvider = NodeToControllerRequestThreadTest::emptyControllerInfo;
+        Supplier<Optional<Node>> controllerNodeProvider = Optional::empty;
 
         long retryTimeoutMs = 30000;
-        NodeToControllerRequestThread testRequestThread = new NodeToControllerRequestThread(
-            mockClient, new ManualMetadataUpdater(),
-            controllerNodeProvider, config, time, "", retryTimeoutMs);
-        testRequestThread.setStarted(true);
+        NodeToControllerRequestThread testRequestThread = createAndStartRequestThread(
+            mockClient, controllerNodeProvider, time, retryTimeoutMs);
 
         TestControllerRequestCompletionHandler completionHandler =
             new TestControllerRequestCompletionHandler(null);
@@ -123,21 +124,18 @@ class NodeToControllerRequestThreadTest {
     void testRequestsSent() {
         // just a simple test that tests whether the request from 1 -> 2 is sent and the response callback is called
         MockTime time = new MockTime();
-        AbstractConfig config = createConfig();
         int controllerId = 2;
 
         Metadata metadata = mock(Metadata.class);
         MockClient mockClient = new MockClient(time, metadata);
 
         Node activeController = new Node(controllerId, "host", 1234);
-        Supplier<ControllerInformation> controllerNodeProvider =
-            () -> controllerInfo(Optional.of(activeController));
+        Supplier<Optional<Node>> controllerNodeProvider =
+            () -> Optional.of(activeController);
 
         MetadataResponse expectedResponse = RequestTestUtils.metadataUpdateWith(2, Map.of("a", 2));
-        NodeToControllerRequestThread testRequestThread = new NodeToControllerRequestThread(
-            mockClient, new ManualMetadataUpdater(),
-            controllerNodeProvider, config, time, "", Long.MAX_VALUE);
-        testRequestThread.setStarted(true);
+        NodeToControllerRequestThread testRequestThread = createAndStartRequestThread(
+            mockClient, controllerNodeProvider, time);
         mockClient.prepareResponse(expectedResponse);
 
         TestControllerRequestCompletionHandler completionHandler =
@@ -164,7 +162,6 @@ class NodeToControllerRequestThreadTest {
     void testControllerChanged() {
         // in this test the controller changes from node 1 -> node 2
         MockTime time = new MockTime();
-        AbstractConfig config = createConfig();
         int oldControllerId = 1;
         int newControllerId = 2;
 
@@ -173,15 +170,13 @@ class NodeToControllerRequestThreadTest {
 
         Node oldController = new Node(oldControllerId, "host1", 1234);
         Node newController = new Node(newControllerId, "host2", 1234);
-        Supplier<ControllerInformation> controllerNodeProvider = sequentialProvider(
-            controllerInfo(Optional.of(oldController)),
-            controllerInfo(Optional.of(newController)));
+        Supplier<Optional<Node>> controllerNodeProvider = sequentialProvider(
+            Optional.of(oldController),
+            Optional.of(newController));
 
         MetadataResponse expectedResponse = RequestTestUtils.metadataUpdateWith(3, Map.of("a", 2));
-        NodeToControllerRequestThread testRequestThread = new NodeToControllerRequestThread(
-            mockClient, new ManualMetadataUpdater(),
-            controllerNodeProvider, config, time, "", Long.MAX_VALUE);
-        testRequestThread.setStarted(true);
+        NodeToControllerRequestThread testRequestThread = createAndStartRequestThread(
+            mockClient, controllerNodeProvider, time);
 
         TestControllerRequestCompletionHandler completionHandler =
             new TestControllerRequestCompletionHandler(expectedResponse);
@@ -212,7 +207,6 @@ class NodeToControllerRequestThreadTest {
     @Test
     void testNotController() {
         MockTime time = new MockTime();
-        AbstractConfig config = createConfig();
         int oldControllerId = 1;
         int newControllerId = 2;
 
@@ -222,18 +216,16 @@ class NodeToControllerRequestThreadTest {
         int port = 1234;
         Node oldController = new Node(oldControllerId, "host1", port);
         Node newController = new Node(newControllerId, "host2", port);
-        Supplier<ControllerInformation> controllerNodeProvider = sequentialProvider(
-            controllerInfo(Optional.of(oldController)),
-            controllerInfo(Optional.of(newController)));
+        Supplier<Optional<Node>> controllerNodeProvider = sequentialProvider(
+            Optional.of(oldController),
+            Optional.of(newController));
 
         MetadataResponse responseWithNotControllerError = RequestTestUtils.metadataUpdateWith("cluster1", 2,
             Map.of("a", Errors.NOT_CONTROLLER),
             Map.of("a", 2));
         MetadataResponse expectedResponse = RequestTestUtils.metadataUpdateWith(3, Map.of("a", 2));
-        NodeToControllerRequestThread testRequestThread = new NodeToControllerRequestThread(
-            mockClient, new ManualMetadataUpdater(),
-            controllerNodeProvider, config, time, "", Long.MAX_VALUE);
-        testRequestThread.setStarted(true);
+        NodeToControllerRequestThread testRequestThread = createAndStartRequestThread(
+            mockClient, controllerNodeProvider, time);
 
         TestControllerRequestCompletionHandler completionHandler =
             new TestControllerRequestCompletionHandler(expectedResponse);
@@ -271,7 +263,6 @@ class NodeToControllerRequestThreadTest {
     @Test
     void testEnvelopeResponseWithNotControllerError() {
         MockTime time = new MockTime();
-        AbstractConfig config = createConfig();
         int oldControllerId = 1;
         int newControllerId = 2;
 
@@ -283,9 +274,9 @@ class NodeToControllerRequestThreadTest {
         int port = 1234;
         Node oldController = new Node(oldControllerId, "host1", port);
         Node newController = new Node(newControllerId, "host2", port);
-        Supplier<ControllerInformation> controllerNodeProvider = sequentialProvider(
-            controllerInfo(Optional.of(oldController)),
-            controllerInfo(Optional.of(newController)));
+        Supplier<Optional<Node>> controllerNodeProvider = sequentialProvider(
+            Optional.of(oldController),
+            Optional.of(newController));
 
         // create an envelopeResponse with NOT_CONTROLLER error
         EnvelopeResponse envelopeResponseWithNotControllerError = new EnvelopeResponse(
@@ -294,10 +285,8 @@ class NodeToControllerRequestThreadTest {
         // response for retry request after receiving NOT_CONTROLLER error
         MetadataResponse expectedResponse = RequestTestUtils.metadataUpdateWith(3, Map.of("a", 2));
 
-        NodeToControllerRequestThread testRequestThread = new NodeToControllerRequestThread(
-            mockClient, new ManualMetadataUpdater(),
-            controllerNodeProvider, config, time, "", Long.MAX_VALUE);
-        testRequestThread.setStarted(true);
+        NodeToControllerRequestThread testRequestThread = createAndStartRequestThread(
+            mockClient, controllerNodeProvider, time);
 
         TestControllerRequestCompletionHandler completionHandler =
             new TestControllerRequestCompletionHandler(expectedResponse);
@@ -306,7 +295,8 @@ class NodeToControllerRequestThreadTest {
 
         // build an EnvelopeRequest by dummy data
         EnvelopeRequest.Builder envelopeRequestBuilder = new EnvelopeRequest.Builder(ByteBuffer.allocate(0),
-            kafkaPrincipalBuilder.serialize(kafkaPrincipal), "client-address".getBytes());
+            kafkaPrincipalBuilder.serialize(kafkaPrincipal), "client-address".getBytes(),
+            ApiKeys.ENVELOPE.requestHeaderVersion(ApiKeys.ENVELOPE.latestVersion()));
 
         NodeToControllerQueueItem queueItem = new NodeToControllerQueueItem(
             time.milliseconds(),
@@ -343,24 +333,21 @@ class NodeToControllerRequestThreadTest {
     @Test
     void testRetryTimeout() {
         MockTime time = new MockTime();
-        AbstractConfig config = createConfig();
         int controllerId = 1;
 
         Metadata metadata = mock(Metadata.class);
         MockClient mockClient = new MockClient(time, metadata);
 
         Node controller = new Node(controllerId, "host1", 1234);
-        Supplier<ControllerInformation> controllerNodeProvider =
-            () -> controllerInfo(Optional.of(controller));
+        Supplier<Optional<Node>> controllerNodeProvider =
+            () -> Optional.of(controller);
 
         long retryTimeoutMs = 30000;
         MetadataResponse responseWithNotControllerError = RequestTestUtils.metadataUpdateWith("cluster1", 2,
             Map.of("a", Errors.NOT_CONTROLLER),
             Map.of("a", 2));
-        NodeToControllerRequestThread testRequestThread = new NodeToControllerRequestThread(
-            mockClient, new ManualMetadataUpdater(),
-            controllerNodeProvider, config, time, "", retryTimeoutMs);
-        testRequestThread.setStarted(true);
+        NodeToControllerRequestThread testRequestThread = createAndStartRequestThread(
+            mockClient, controllerNodeProvider, time, retryTimeoutMs);
 
         TestControllerRequestCompletionHandler completionHandler =
             new TestControllerRequestCompletionHandler();
@@ -391,15 +378,14 @@ class NodeToControllerRequestThreadTest {
     @Test
     void testUnsupportedVersionHandling() {
         MockTime time = new MockTime();
-        AbstractConfig config = createConfig();
         int controllerId = 2;
 
         Metadata metadata = mock(Metadata.class);
         MockClient mockClient = new MockClient(time, metadata);
 
         Node activeController = new Node(controllerId, "host", 1234);
-        Supplier<ControllerInformation> controllerNodeProvider =
-            () -> controllerInfo(Optional.of(activeController));
+        Supplier<Optional<Node>> controllerNodeProvider =
+            () -> Optional.of(activeController);
 
         AtomicReference<ClientResponse> callbackResponse = new AtomicReference<>();
         ControllerRequestCompletionHandler completionHandler = new ControllerRequestCompletionHandler() {
@@ -422,10 +408,8 @@ class NodeToControllerRequestThreadTest {
 
         mockClient.prepareUnsupportedVersionResponse(request -> request.apiKey() == ApiKeys.METADATA);
 
-        NodeToControllerRequestThread testRequestThread = new NodeToControllerRequestThread(
-            mockClient, new ManualMetadataUpdater(),
-            controllerNodeProvider, config, time, "", Long.MAX_VALUE);
-        testRequestThread.setStarted(true);
+        NodeToControllerRequestThread testRequestThread = createAndStartRequestThread(
+            mockClient, controllerNodeProvider, time);
 
         testRequestThread.enqueue(queueItem);
         pollUntil(testRequestThread, () -> callbackResponse.get() != null);
@@ -435,15 +419,14 @@ class NodeToControllerRequestThreadTest {
     @Test
     void testAuthenticationExceptionHandling() {
         MockTime time = new MockTime();
-        AbstractConfig config = createConfig();
         int controllerId = 2;
 
         Metadata metadata = mock(Metadata.class);
         MockClient mockClient = new MockClient(time, metadata);
 
         Node activeController = new Node(controllerId, "host", 1234);
-        Supplier<ControllerInformation> controllerNodeProvider =
-            () -> controllerInfo(Optional.of(activeController));
+        Supplier<Optional<Node>> controllerNodeProvider =
+            () -> Optional.of(activeController);
 
         AtomicReference<ClientResponse> callbackResponse = new AtomicReference<>();
         ControllerRequestCompletionHandler completionHandler = new ControllerRequestCompletionHandler() {
@@ -466,10 +449,8 @@ class NodeToControllerRequestThreadTest {
 
         mockClient.createPendingAuthenticationError(activeController, 50);
 
-        NodeToControllerRequestThread testRequestThread = new NodeToControllerRequestThread(
-            mockClient, new ManualMetadataUpdater(),
-            controllerNodeProvider, config, time, "", Long.MAX_VALUE);
-        testRequestThread.setStarted(true);
+        NodeToControllerRequestThread testRequestThread = createAndStartRequestThread(
+            mockClient, controllerNodeProvider, time);
 
         testRequestThread.enqueue(queueItem);
         pollUntil(testRequestThread, () -> callbackResponse.get() != null);
@@ -481,16 +462,15 @@ class NodeToControllerRequestThreadTest {
     void testThreadNotStarted() {
         // Make sure we throw if we enqueue anything while the thread is not running
         MockTime time = new MockTime();
-        AbstractConfig config = createConfig();
 
         Metadata metadata = mock(Metadata.class);
         MockClient mockClient = new MockClient(time, metadata);
 
-        Supplier<ControllerInformation> controllerNodeProvider = NodeToControllerRequestThreadTest::emptyControllerInfo;
+        Supplier<Optional<Node>> controllerNodeProvider = Optional::empty;
 
         NodeToControllerRequestThread testRequestThread = new NodeToControllerRequestThread(
             mockClient, new ManualMetadataUpdater(),
-            controllerNodeProvider, config, time, "", Long.MAX_VALUE);
+            controllerNodeProvider, ReplicationConfigs.CONTROLLER_SOCKET_TIMEOUT_MS_DEFAULT, time, "", Long.MAX_VALUE);
 
         TestControllerRequestCompletionHandler completionHandler =
             new TestControllerRequestCompletionHandler(null);

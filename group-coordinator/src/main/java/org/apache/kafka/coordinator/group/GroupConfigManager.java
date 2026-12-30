@@ -28,25 +28,38 @@ import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The group config manager is responsible for config modification and cleaning.
+ * The group config manager is responsible for config modification.
  */
-public class GroupConfigManager implements AutoCloseable {
+public class GroupConfigManager {
 
-    private final GroupConfig defaultConfig;
-
+    /**
+     * The group configs for each group.
+     *
+     * Groups are only present in this map when they have config overrides.
+     */
     private final Map<String, GroupConfig> configMap;
 
+    /**
+     * The group coordinator config.
+     */
     private final GroupCoordinatorConfig groupCoordinatorConfig;
 
+    /**
+     * The share group config.
+     */
     private final ShareGroupConfig shareGroupConfig;
 
+    /**
+     * Constructor.
+     *
+     * @param groupCoordinatorConfig The group coordinator config.
+     * @param shareGroupConfig       The share group config.
+     */
     public GroupConfigManager(
-        Map<?, ?> defaultConfig,
         GroupCoordinatorConfig groupCoordinatorConfig,
         ShareGroupConfig shareGroupConfig
     ) {
         this.configMap = new ConcurrentHashMap<>();
-        this.defaultConfig = new GroupConfig(defaultConfig);
         this.groupCoordinatorConfig = Objects.requireNonNull(groupCoordinatorConfig);
         this.shareGroupConfig = Objects.requireNonNull(shareGroupConfig);
     }
@@ -57,11 +70,16 @@ public class GroupConfigManager implements AutoCloseable {
      * This method evaluates all configuration values within broker-level bounds.
      *
      * @param groupId        The group id.
-     * @param newGroupConfig The new group config.
+     * @param newGroupConfig The new group config overrides.
      */
     public void updateGroupConfig(String groupId, Properties newGroupConfig) {
         if (null == groupId || groupId.isEmpty()) {
             throw new InvalidRequestException("Group name can't be empty.");
+        }
+
+        if (newGroupConfig.isEmpty()) {
+            configMap.remove(groupId);
+            return;
         }
 
         // Evaluate ensures configs respect broker-level bounds. For the Admin API path,
@@ -70,15 +88,12 @@ public class GroupConfigManager implements AutoCloseable {
         Properties evaluatedProps = GroupConfig.evaluate(
             newGroupConfig, groupId, groupCoordinatorConfig, shareGroupConfig);
 
-        final GroupConfig newConfig = GroupConfig.fromProps(
-            defaultConfig.originals(),
-            evaluatedProps
-        );
+        final GroupConfig newConfig = new GroupConfig(evaluatedProps);
         configMap.put(groupId, newConfig);
     }
 
     /**
-     * Get the group config if it exists, otherwise return None.
+     * Get the group config if it has any overrides, otherwise return {@link Optional#empty()}.
      * The returned config has already been evaluated within broker-level bounds.
      *
      * @param groupId  The group id.
@@ -92,10 +107,21 @@ public class GroupConfigManager implements AutoCloseable {
         return List.copyOf(configMap.keySet());
     }
 
+    public Optional<String> shareGroupDlqTopicPrefix() {
+        return Optional.ofNullable(groupCoordinatorConfig.errorsDLQTopicNamePrefix());
+    }
+
+    public boolean isDlqAutoTopicCreateEnabled() {
+        return groupCoordinatorConfig.errorsDLQAutoCreateTopicsEnable();
+    }
+
     /**
-     * Remove all group configs.
+     * The broker-level upper bound of the release backoff configs of share groups. It is a dynamic broker
+     * config, hence the current value is returned.
+     *
+     * @return The maximum release backoff in milliseconds.
      */
-    public void close() {
-        configMap.clear();
+    public int shareGroupMaxReleaseBackoffMs() {
+        return shareGroupConfig.shareGroupMaxReleaseBackoffMs();
     }
 }

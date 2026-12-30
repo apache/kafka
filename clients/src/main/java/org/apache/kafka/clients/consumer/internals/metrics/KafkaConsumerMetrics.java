@@ -28,8 +28,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.apache.kafka.clients.consumer.internals.ConsumerUtils.CONSUMER_METRIC_GROUP;
 
-public class KafkaConsumerMetrics implements AutoCloseable {
-    private final Metrics metrics;
+public class KafkaConsumerMetrics extends AbstractConsumerMetricsManager {
     private final MetricName lastPollMetricName;
     private final Sensor timeBetweenPollSensor;
     private final Sensor pollIdleSensor;
@@ -40,14 +39,18 @@ public class KafkaConsumerMetrics implements AutoCloseable {
     private long timeSinceLastPollMs;
 
     public KafkaConsumerMetrics(Metrics metrics) {
-        this.metrics = metrics;
+        this(new MetricsLedger(metrics));
+    }
+
+    private KafkaConsumerMetrics(MetricsLedger metrics) {
+        super(metrics);
         final String metricGroupName = CONSUMER_METRIC_GROUP;
         Measurable lastPoll = (mConfig, now) -> {
             if (lastPollMs == 0L)
                 // if no poll is ever triggered, just return -1.
                 return -1d;
             else
-                return TimeUnit.SECONDS.convert(now - lastPollMs, TimeUnit.MILLISECONDS);
+                return TimeUnit.MILLISECONDS.toSeconds(now - lastPollMs);
         };
         this.lastPollMetricName = metrics.metricName("last-poll-seconds-ago",
             metricGroupName, "The number of seconds since the last poll() invocation.");
@@ -99,7 +102,8 @@ public class KafkaConsumerMetrics implements AutoCloseable {
 
     public void recordPollEnd(long pollEndMs) {
         long pollTimeMs = pollEndMs - pollStartMs;
-        double pollIdleRatio = pollTimeMs * 1.0 / (pollTimeMs + timeSinceLastPollMs);
+        long pollCycleTimeMs = pollTimeMs + timeSinceLastPollMs;
+        double pollIdleRatio = pollCycleTimeMs == 0 ? 0.0 : (pollTimeMs * 1.0 / pollCycleTimeMs);
         this.pollIdleSensor.record(pollIdleRatio);
     }
 
@@ -109,14 +113,5 @@ public class KafkaConsumerMetrics implements AutoCloseable {
 
     public void recordCommitted(long duration) {
         this.committedSensor.record(duration);
-    }
-
-    @Override
-    public void close() {
-        metrics.removeMetric(lastPollMetricName);
-        metrics.removeSensor(timeBetweenPollSensor.name());
-        metrics.removeSensor(pollIdleSensor.name());
-        metrics.removeSensor(commitSyncSensor.name());
-        metrics.removeSensor(committedSensor.name());
     }
 }

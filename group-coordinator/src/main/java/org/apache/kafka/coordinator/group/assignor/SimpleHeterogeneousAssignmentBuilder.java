@@ -17,6 +17,7 @@
 package org.apache.kafka.coordinator.group.assignor;
 
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.coordinator.group.Utils;
 import org.apache.kafka.coordinator.group.api.assignor.GroupAssignment;
 import org.apache.kafka.coordinator.group.api.assignor.GroupSpec;
 import org.apache.kafka.coordinator.group.api.assignor.MemberAssignment;
@@ -60,7 +61,7 @@ public class SimpleHeterogeneousAssignmentBuilder {
     private final Set<Uuid> subscribedTopicIds;
 
     /**
-     * The list of members in the consumer group.
+     * The list of members in the share group.
      */
     private final List<String> memberIds;
 
@@ -106,7 +107,7 @@ public class SimpleHeterogeneousAssignmentBuilder {
         // Number the members 0 to M - 1.
         this.numGroupMembers = groupSpec.memberIds().size();
         this.memberIds = new ArrayList<>(groupSpec.memberIds());
-        this.memberIndices = AssignorHelpers.newHashMap(numGroupMembers);
+        this.memberIndices = Utils.newHashMap(numGroupMembers);
         for (int memberIndex = 0; memberIndex < numGroupMembers; memberIndex++) {
             memberIndices.put(memberIds.get(memberIndex), memberIndex);
         }
@@ -114,8 +115,8 @@ public class SimpleHeterogeneousAssignmentBuilder {
         this.targetPartitionsByTopic = computeTargetPartitions(groupSpec, subscribedTopicIds, subscribedTopicDescriber);
         this.subscribedMembersByTopic = computeSubscribedMembers(groupSpec, subscribedTopicIds, memberIndices);
 
-        this.oldGroupAssignment = AssignorHelpers.newHashMap(numGroupMembers);
-        this.newGroupAssignment = AssignorHelpers.newHashMap(numGroupMembers);
+        this.oldGroupAssignment = Utils.newHashMap(numGroupMembers);
+        this.newGroupAssignment = Utils.newHashMap(numGroupMembers);
 
         // Extract the old group assignment from the group metadata specification.
         groupSpec.memberIds().forEach(memberId -> {
@@ -125,6 +126,9 @@ public class SimpleHeterogeneousAssignmentBuilder {
     }
 
     /**
+     * First, the topics which no member subscribes to anymore are revoked from the existing assignment, since
+     * the assignment process does not visit them.
+     * <p>
      * Here's the step-by-step breakdown of the assignment process, performed for each subscribed topic in turn:
      * <ol>
      *   <li>Revoke partitions from the existing assignment that are no longer part of each member's subscriptions.</li>
@@ -138,6 +142,8 @@ public class SimpleHeterogeneousAssignmentBuilder {
             return new GroupAssignment(Map.of());
         }
 
+        revokeUnsubscribedTopics();
+
         // Compute the partition assignments for each topic separately.
         subscribedTopicIds.forEach(topicId -> {
             TopicAssignmentPartialBuilder topicAssignmentBuilder =
@@ -146,7 +152,7 @@ public class SimpleHeterogeneousAssignmentBuilder {
         });
 
         // Combine the old and the new group assignments to give the result.
-        Map<String, MemberAssignment> targetAssignment = AssignorHelpers.newHashMap(numGroupMembers);
+        Map<String, MemberAssignment> targetAssignment = Utils.newHashMap(numGroupMembers);
         for (int memberIndex = 0; memberIndex < numGroupMembers; memberIndex++) {
             Map<Uuid, Set<Integer>> memberAssignment = newGroupAssignment.get(memberIndex);
             if (memberAssignment == null) {
@@ -157,6 +163,20 @@ public class SimpleHeterogeneousAssignmentBuilder {
         }
 
         return new GroupAssignment(targetAssignment);
+    }
+
+    /**
+     * Revoke the topics in the existing assignment which no member subscribes to anymore.
+     */
+    private void revokeUnsubscribedTopics() {
+        oldGroupAssignment.forEach((memberIndex, oldMemberAssignment) -> {
+            if (!subscribedTopicIds.containsAll(oldMemberAssignment.keySet())) {
+                // We create a deep copy of the original assignment so we can alter it.
+                Map<Uuid, Set<Integer>> newMemberAssignment = AssignorHelpers.deepCopyAssignment(oldMemberAssignment);
+                newMemberAssignment.keySet().retainAll(subscribedTopicIds);
+                newGroupAssignment.put(memberIndex, newMemberAssignment);
+            }
+        });
     }
 
     /**
@@ -172,7 +192,7 @@ public class SimpleHeterogeneousAssignmentBuilder {
         Set<Uuid> subscribedTopicIds,
         SubscribedTopicDescriber subscribedTopicDescriber
     ) {
-        Map<Uuid, List<TopicIdPartition>> targetPartitionsByTopic = AssignorHelpers.newHashMap(subscribedTopicIds.size());
+        Map<Uuid, List<TopicIdPartition>> targetPartitionsByTopic = Utils.newHashMap(subscribedTopicIds.size());
         subscribedTopicIds.forEach(topicId -> {
             int numPartitions = subscribedTopicDescriber.numPartitions(topicId);
             if (numPartitions == -1) {
@@ -206,7 +226,7 @@ public class SimpleHeterogeneousAssignmentBuilder {
         Map<String, Integer> memberIndices
     ) {
         int numMembers = memberIndices.size();
-        Map<Uuid, List<Integer>> subscribedMembersByTopic = AssignorHelpers.newHashMap(subscribedTopicIds.size());
+        Map<Uuid, List<Integer>> subscribedMembersByTopic = Utils.newHashMap(subscribedTopicIds.size());
         groupSpec.memberIds().forEach(memberId -> {
             int memberIndex = memberIndices.get(memberId);
             MemberSubscription memberSubscription = groupSpec.memberSubscription(memberId);
@@ -248,9 +268,11 @@ public class SimpleHeterogeneousAssignmentBuilder {
         private final Map<Integer, Set<Integer>> finalAssignmentByMember;
 
         /**
-         * The desired sharing for each target partition.
-         * For entirely balanced assignment, we would expect (numTargetPartitions / numGroupMembers) partitions per member, rounded upwards.
-         * That can be expressed as:  Math.ceil(numTargetPartitions / (double) numGroupMembers)
+         * The desired sharing for each target partition, which is the number of members that the
+         * partition is assigned to.
+         * For entirely balanced assignment, we would expect
+         * (numSubscribedMembers / numTargetPartitions) members per partition, rounded upwards.
+         * That can be expressed as:  Math.ceil(numSubscribedMembers / (double) numTargetPartitions)
          */
         private final Integer desiredSharing;
 
@@ -265,8 +287,8 @@ public class SimpleHeterogeneousAssignmentBuilder {
             this.topicId = topicId;
             this.targetPartitions = targetPartitions;
             this.subscribedMembers = subscribedMembers;
-            this.finalAssignmentByPartition = AssignorHelpers.newHashMap(targetPartitions.size());
-            this.finalAssignmentByMember = AssignorHelpers.newHashMap(subscribedMembers.size());
+            this.finalAssignmentByPartition = Utils.newHashMap(targetPartitions.size());
+            this.finalAssignmentByMember = Utils.newHashMap(subscribedMembers.size());
 
             int numTargetPartitions = targetPartitions.size();
             int numSubscribedMembers = subscribedMembers.size();
@@ -299,7 +321,7 @@ public class SimpleHeterogeneousAssignmentBuilder {
 
             // Add in any partitions which are currently not in the assignment.
             targetPartitions.forEach(topicPartition ->
-                finalAssignmentByPartition.computeIfAbsent(topicPartition.partitionId(), k -> AssignorHelpers.newHashSet(subscribedMembers.size())));
+                finalAssignmentByPartition.computeIfAbsent(topicPartition.partitionId(), k -> Utils.newHashSet(subscribedMembers.size())));
 
             assignRemainingPartitions();
         }
@@ -313,29 +335,17 @@ public class SimpleHeterogeneousAssignmentBuilder {
             for (Map.Entry<Integer, Map<Uuid, Set<Integer>>> entry : oldGroupAssignment.entrySet()) {
                 Integer memberIndex = entry.getKey();
                 Map<Uuid, Set<Integer>> oldMemberAssignment = entry.getValue();
-                Map<Uuid, Set<Integer>> newMemberAssignment = null;
 
                 if (oldMemberAssignment.isEmpty()) {
                     continue;
                 }
 
+                // The topics which no member subscribes to were already revoked by revokeUnsubscribedTopics.
                 Set<Integer> assignedPartitions = oldMemberAssignment.get(topicId);
                 if (assignedPartitions != null) {
-                    if (subscribedTopicIds.contains(topicId)) {
-                        for (int partition : assignedPartitions) {
-                            finalAssignmentByPartition.computeIfAbsent(partition, k -> new HashSet<>()).add(memberIndex);
-                            finalAssignmentByMember.computeIfAbsent(memberIndex, k -> new HashSet<>()).add(partition);
-                        }
-                    } else {
-                        // We create a deep copy of the original assignment so we can alter it.
-                        newMemberAssignment = AssignorHelpers.deepCopyAssignment(oldMemberAssignment);
-
-                        // Remove the entire topic.
-                        newMemberAssignment.remove(topicId);
-                    }
-
-                    if (newMemberAssignment != null) {
-                        newGroupAssignment.put(memberIndex, newMemberAssignment);
+                    for (int partition : assignedPartitions) {
+                        finalAssignmentByPartition.computeIfAbsent(partition, k -> new HashSet<>()).add(memberIndex);
+                        finalAssignmentByMember.computeIfAbsent(memberIndex, k -> new HashSet<>()).add(partition);
                     }
                 }
             }
@@ -409,7 +419,7 @@ public class SimpleHeterogeneousAssignmentBuilder {
          * computation.
          */
         private void assignRemainingPartitions() {
-            Set<Integer> unfilledMembers = AssignorHelpers.newHashSet(numGroupMembers);
+            Set<Integer> unfilledMembers = Utils.newHashSet(numGroupMembers);
             subscribedMembersByTopic.get(topicId).forEach(memberIndex -> {
                 Set<Integer> assignedPartitions = finalAssignmentByMember.get(memberIndex);
                 int numberOfAssignedPartitions = (assignedPartitions == null) ? 0 : assignedPartitions.size();

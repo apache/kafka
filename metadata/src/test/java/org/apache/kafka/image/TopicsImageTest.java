@@ -18,10 +18,10 @@
 package org.apache.kafka.image;
 
 import org.apache.kafka.common.DirectoryId;
-import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.metadata.ClearElrRecord;
+import org.apache.kafka.common.metadata.MirrorTopicStateChangeRecord;
 import org.apache.kafka.common.metadata.PartitionChangeRecord;
 import org.apache.kafka.common.metadata.PartitionRecord;
 import org.apache.kafka.common.metadata.RemoveTopicRecord;
@@ -33,14 +33,12 @@ import org.apache.kafka.metadata.PartitionRegistration;
 import org.apache.kafka.metadata.RecordTestUtils;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
 import org.apache.kafka.server.common.MetadataVersion;
-import org.apache.kafka.server.immutable.ImmutableMap;
+import org.apache.kafka.server.mirror.MirrorPartitionState;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.util.ArrayList;
-import java.util.Collection;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -48,10 +46,19 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.apache.kafka.common.metadata.MetadataRecordType.CLEAR_ELR_RECORD;
+import static org.apache.kafka.common.metadata.MetadataRecordType.MIRROR_TOPIC_STATE_CHANGE_RECORD;
 import static org.apache.kafka.common.metadata.MetadataRecordType.PARTITION_CHANGE_RECORD;
 import static org.apache.kafka.common.metadata.MetadataRecordType.PARTITION_RECORD;
 import static org.apache.kafka.common.metadata.MetadataRecordType.REMOVE_TOPIC_RECORD;
 import static org.apache.kafka.common.metadata.MetadataRecordType.TOPIC_RECORD;
+import static org.apache.kafka.image.TopicsImageFixtures.BAM_UUID2;
+import static org.apache.kafka.image.TopicsImageFixtures.BAR_UUID;
+import static org.apache.kafka.image.TopicsImageFixtures.BAZ_UUID;
+import static org.apache.kafka.image.TopicsImageFixtures.FOO_0;
+import static org.apache.kafka.image.TopicsImageFixtures.FOO_UUID;
+import static org.apache.kafka.image.TopicsImageFixtures.newTopicImage;
+import static org.apache.kafka.image.TopicsImageFixtures.newTopicsByIdMap;
+import static org.apache.kafka.image.TopicsImageFixtures.newTopicsByNameMap;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -60,119 +67,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Timeout(value = 40)
 public class TopicsImageTest {
-    public static final TopicsImage IMAGE1;
-    public static final List<ApiMessageAndVersion> DELTA1_RECORDS;
+    public static final TopicsImage IMAGE1 = TopicsImageFixtures.IMAGE1;
+    public static final List<ApiMessageAndVersion> DELTA1_RECORDS = TopicsImageFixtures.DELTA1_RECORDS;
 
-    static final TopicsImage IMAGE2;
+    static final TopicsImage IMAGE2 = TopicsImageFixtures.IMAGE2;
 
-    private static final TopicsDelta DELTA1;
-    private static final List<TopicImage> TOPIC_IMAGES1;
-
-    private static TopicImage newTopicImage(String name, Uuid id, PartitionRegistration... partitions) {
-        Map<Integer, PartitionRegistration> partitionMap = new HashMap<>();
-        int i = 0;
-        for (PartitionRegistration partition : partitions) {
-            partitionMap.put(i++, partition);
-        }
-        return new TopicImage(name, id, partitionMap);
-    }
-
-    private static ImmutableMap<Uuid, TopicImage> newTopicsByIdMap(Collection<TopicImage> topics) {
-        ImmutableMap<Uuid, TopicImage> map = TopicsImage.EMPTY.topicsById();
-        for (TopicImage topic : topics) {
-            map = map.updated(topic.id(), topic);
-        }
-        return map;
-    }
-
-    private static ImmutableMap<String, TopicImage> newTopicsByNameMap(Collection<TopicImage> topics) {
-        ImmutableMap<String, TopicImage> map = TopicsImage.EMPTY.topicsByName();
-        for (TopicImage topic : topics) {
-            map = map.updated(topic.name(), topic);
-        }
-        return map;
-    }
-
-    private static final Uuid FOO_UUID = Uuid.fromString("ThIaNwRnSM2Nt9Mx1v0RvA");
-    private static final Uuid FOO_UUID2 = Uuid.fromString("9d3lha5qv8DoIl93jf8pbX");
-    private static final Uuid BAR_UUID = Uuid.fromString("f62ptyETTjet8SL5ZeREiw");
-    private static final Uuid BAZ_UUID = Uuid.fromString("tgHBnRglT5W_RlENnuG5vg");
-    private static final Uuid BAM_UUID = Uuid.fromString("b66ybsWIQoygs01vdjH07A");
-    private static final Uuid BAM_UUID2 = Uuid.fromString("yd6Sq3a9aK1G8snlKv7ag5");
-
-    private static final TopicIdPartition FOO_0 = new TopicIdPartition(FOO_UUID, new TopicPartition("foo", 0));
-
-    static {
-        TOPIC_IMAGES1 = List.of(
-            newTopicImage("foo", FOO_UUID,
-                new PartitionRegistration.Builder().setReplicas(new int[] {2, 3, 4}).
-                    setDirectories(DirectoryId.migratingArray(3)).
-                    setIsr(new int[] {2, 3}).setLeader(2).setLeaderRecoveryState(LeaderRecoveryState.RECOVERED).setLeaderEpoch(1).setPartitionEpoch(345).build(),
-                new PartitionRegistration.Builder().setReplicas(new int[] {3, 4, 5}).
-                        setDirectories(DirectoryId.migratingArray(3)).
-                    setIsr(new int[] {3, 4, 5}).setLeader(3).setLeaderRecoveryState(LeaderRecoveryState.RECOVERED).setLeaderEpoch(4).setPartitionEpoch(684).build(),
-                new PartitionRegistration.Builder().setReplicas(new int[] {2, 4, 5}).
-                        setDirectories(DirectoryId.migratingArray(3)).
-                    setIsr(new int[] {2, 4, 5}).setLeader(2).setLeaderRecoveryState(LeaderRecoveryState.RECOVERED).setLeaderEpoch(10).setPartitionEpoch(84).build()),
-            newTopicImage("bar", BAR_UUID,
-                new PartitionRegistration.Builder().setReplicas(new int[] {0, 1, 2, 3, 4}).
-                    setDirectories(DirectoryId.migratingArray(5)).
-                    setIsr(new int[] {0, 1, 2, 3}).setRemovingReplicas(new int[] {1}).setAddingReplicas(new int[] {3, 4}).setLeader(0).setLeaderRecoveryState(LeaderRecoveryState.RECOVERED).setLeaderEpoch(1).setPartitionEpoch(345).build()));
-
-        IMAGE1 = new TopicsImage(newTopicsByIdMap(TOPIC_IMAGES1), newTopicsByNameMap(TOPIC_IMAGES1));
-
-        DELTA1_RECORDS = new ArrayList<>();
-        // remove topic
-        DELTA1_RECORDS.add(new ApiMessageAndVersion(new RemoveTopicRecord().
-            setTopicId(FOO_UUID),
-            REMOVE_TOPIC_RECORD.highestSupportedVersion()));
-        // change topic
-        DELTA1_RECORDS.add(new ApiMessageAndVersion(new PartitionChangeRecord().
-            setTopicId(BAR_UUID).
-            setPartitionId(0).setLeader(1),
-            PARTITION_CHANGE_RECORD.highestSupportedVersion()));
-        // add topic
-        DELTA1_RECORDS.add(new ApiMessageAndVersion(new TopicRecord().
-            setName("baz").setTopicId(BAZ_UUID),
-            TOPIC_RECORD.highestSupportedVersion()));
-        // add partition record for new topic
-        DELTA1_RECORDS.add(new ApiMessageAndVersion(new PartitionRecord().
-            setPartitionId(0).
-            setTopicId(BAZ_UUID).
-            setReplicas(List.of(1, 2, 3, 4)).
-            setIsr(List.of(3, 4)).
-            setRemovingReplicas(List.of(2)).
-            setAddingReplicas(List.of(1)).
-            setLeader(3).
-            setLeaderEpoch(2).
-            setPartitionEpoch(1), PARTITION_RECORD.highestSupportedVersion()));
-        // re-add topic with different topic id
-        DELTA1_RECORDS.add(new ApiMessageAndVersion(new TopicRecord().
-            setName("foo").setTopicId(FOO_UUID2),
-            TOPIC_RECORD.highestSupportedVersion()));
-        // add then remove topic
-        DELTA1_RECORDS.add(new ApiMessageAndVersion(new TopicRecord().
-            setName("bam").setTopicId(BAM_UUID),
-            TOPIC_RECORD.highestSupportedVersion()));
-        DELTA1_RECORDS.add(new ApiMessageAndVersion(new RemoveTopicRecord().
-            setTopicId(BAM_UUID),
-            REMOVE_TOPIC_RECORD.highestSupportedVersion()));
-
-        DELTA1 = new TopicsDelta(IMAGE1);
-        RecordTestUtils.replayAll(DELTA1, DELTA1_RECORDS);
-
-        List<TopicImage> topics2 = List.of(
-            newTopicImage("foo", FOO_UUID2),
-            newTopicImage("bar", BAR_UUID,
-                new PartitionRegistration.Builder().setReplicas(new int[] {0, 1, 2, 3, 4}).
-                    setDirectories(DirectoryId.migratingArray(5)).
-                    setIsr(new int[] {0, 1, 2, 3}).setRemovingReplicas(new int[] {1}).setAddingReplicas(new int[] {3, 4}).setLeader(1).setLeaderRecoveryState(LeaderRecoveryState.RECOVERED).setLeaderEpoch(2).setPartitionEpoch(346).build()),
-            newTopicImage("baz", BAZ_UUID,
-                new PartitionRegistration.Builder().setReplicas(new int[] {1, 2, 3, 4}).
-                    setDirectories(DirectoryId.migratingArray(4)).
-                    setIsr(new int[] {3, 4}).setRemovingReplicas(new int[] {2}).setAddingReplicas(new int[] {1}).setLeader(3).setLeaderRecoveryState(LeaderRecoveryState.RECOVERED).setLeaderEpoch(2).setPartitionEpoch(1).build()));
-        IMAGE2 = new TopicsImage(newTopicsByIdMap(topics2), newTopicsByNameMap(topics2));
-    }
+    private static final TopicsDelta DELTA1 = TopicsImageFixtures.DELTA1;
 
     private ApiMessageAndVersion newPartitionRecord(Uuid topicId, int partitionId, List<Integer> replicas) {
         return new ApiMessageAndVersion(
@@ -240,6 +140,18 @@ public class TopicsImageTest {
             )
         );
 
+        // baz - new topic associated with a cluster mirror. This is kept out of the shared fixtures
+        // because they are also written at metadata versions which do not support cluster mirroring.
+        topicRecords.add(
+            new ApiMessageAndVersion(
+                new MirrorTopicStateChangeRecord()
+                    .setTopicName("baz")
+                    .setMirrorName("test-mirror")
+                    .setDesiredState(MirrorPartitionState.MIRRORING.value()),
+                MIRROR_TOPIC_STATE_CHANGE_RECORD.highestSupportedVersion()
+            )
+        );
+
         TopicsDelta delta = new TopicsDelta(IMAGE1);
         RecordTestUtils.replayAll(delta, topicRecords);
 
@@ -257,11 +169,20 @@ public class TopicsImageTest {
                     new TopicPartition("bam", 1)),
             changes.followers().keySet()
         );
+        assertEquals(
+            Map.of(BAZ_UUID, new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING)),
+            changes.mirrorTopicStates()
+        );
 
         TopicsImage finalImage = delta.apply();
+        TopicImage baz = finalImage.getTopic(BAZ_UUID);
+        assertEquals(new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING), baz.mirror());
+
         List<ApiMessageAndVersion> imageRecords = getImageRecords(IMAGE1);
         imageRecords.addAll(topicRecords);
         testToImage(finalImage, Optional.of(imageRecords));
+        // The mirror association survives a snapshot round trip at a metadata version which supports it.
+        testToImage(finalImage, getImageRecords(finalImage, MetadataVersion.IBP_4_5_IV1));
     }
 
     @Test
@@ -345,6 +266,7 @@ public class TopicsImageTest {
             changes.leaders().keySet()
         );
         assertEquals(Map.of(), changes.followers());
+        assertEquals(Map.of(), changes.mirrorTopicStates());
     }
 
     @Test
@@ -806,6 +728,568 @@ public class TopicsImageTest {
         testToImage(finalImage, Optional.of(imageRecords));
     }
 
+    private static ApiMessageAndVersion newMirrorTopicStateChangeRecord(String topicName, String mirrorName, MirrorPartitionState state) {
+        return new ApiMessageAndVersion(
+            new MirrorTopicStateChangeRecord()
+                .setTopicName(topicName)
+                .setMirrorName(mirrorName)
+                .setDesiredState(state.value()),
+            MIRROR_TOPIC_STATE_CHANGE_RECORD.highestSupportedVersion()
+        );
+    }
+
+    @Test
+    public void testMirrorTopicStateChangeOnExistingTopic() {
+        int localId = 3;
+        Uuid topicId = Uuid.fromString("0hHJ3X5ZQ-CFfQ5xgpj90w");
+
+        List<TopicImage> topics = new ArrayList<>();
+        topics.add(
+            newTopicImage(
+                "topic",
+                topicId,
+                newPartition(new int[] {localId, 1, 2})
+            )
+        );
+        TopicsImage image = new TopicsImage(newTopicsByIdMap(topics), newTopicsByNameMap(topics));
+
+        List<ApiMessageAndVersion> topicRecords = new ArrayList<>();
+        topicRecords.add(newMirrorTopicStateChangeRecord("topic", "test-mirror", MirrorPartitionState.MIRRORING));
+
+        TopicsDelta delta = new TopicsDelta(image);
+        RecordTestUtils.replayAll(delta, topicRecords);
+
+        LocalReplicaChanges changes = delta.localChanges(localId);
+        assertEquals(Set.of(), changes.deletes());
+        assertEquals(Map.of(), changes.electedLeaders());
+        assertEquals(Map.of(), changes.leaders());
+        assertEquals(Map.of(), changes.followers());
+        assertEquals(
+            Map.of(topicId, new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING)),
+            changes.mirrorTopicStates()
+        );
+
+        TopicsImage finalImage = delta.apply();
+        TopicImage topic = finalImage.getTopic(topicId);
+        assertEquals(new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING), topic.mirror());
+        assertEquals(image.getTopic(topicId).partitions(), topic.partitions());
+
+        List<ApiMessageAndVersion> imageRecords = getImageRecords(image);
+        imageRecords.addAll(topicRecords);
+        testToImage(finalImage, Optional.of(imageRecords));
+    }
+
+    @Test
+    public void testMirrorTopicStateChangeOnNewTopic() {
+        int localId = 3;
+        Uuid topicId = Uuid.fromString("0hHJ3X5ZQ-CFfQ5xgpj90w");
+
+        List<ApiMessageAndVersion> topicRecords = new ArrayList<>();
+        topicRecords.add(
+            new ApiMessageAndVersion(
+                new TopicRecord().setName("topic").setTopicId(topicId),
+                TOPIC_RECORD.highestSupportedVersion()
+            )
+        );
+        topicRecords.add(newMirrorTopicStateChangeRecord("topic", "test-mirror", MirrorPartitionState.MIRRORING));
+        topicRecords.add(newPartitionRecord(topicId, 0, List.of(localId, 1, 2)));
+
+        TopicsDelta delta = new TopicsDelta(TopicsImage.EMPTY);
+        RecordTestUtils.replayAll(delta, topicRecords);
+
+        LocalReplicaChanges changes = delta.localChanges(localId);
+        assertEquals(Set.of(new TopicPartition("topic", 0)), changes.electedLeaders().keySet());
+        assertEquals(
+            Map.of(topicId, new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING)),
+            changes.mirrorTopicStates()
+        );
+
+        TopicsImage finalImage = delta.apply();
+        TopicImage topic = finalImage.getTopic(topicId);
+        assertEquals(new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING), topic.mirror());
+        assertEquals(1, topic.partitions().size());
+
+        testToImage(finalImage, Optional.of(topicRecords));
+    }
+
+    @Test
+    public void testMirrorTopicDesiredStateChange() {
+        int localId = 3;
+        Uuid topicId = Uuid.fromString("0hHJ3X5ZQ-CFfQ5xgpj90w");
+
+        List<TopicImage> topics = new ArrayList<>();
+        topics.add(
+            newTopicImage(
+                "topic",
+                topicId,
+                new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING),
+                newPartition(new int[] {localId, 1, 2})
+            )
+        );
+        TopicsImage image = new TopicsImage(newTopicsByIdMap(topics), newTopicsByNameMap(topics));
+
+        List<ApiMessageAndVersion> topicRecords = new ArrayList<>();
+        topicRecords.add(newMirrorTopicStateChangeRecord("topic", "test-mirror", MirrorPartitionState.PAUSED));
+
+        TopicsDelta delta = new TopicsDelta(image);
+        RecordTestUtils.replayAll(delta, topicRecords);
+
+        LocalReplicaChanges changes = delta.localChanges(localId);
+        assertEquals(
+            Map.of(topicId, new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.PAUSED)),
+            changes.mirrorTopicStates()
+        );
+
+        TopicsImage finalImage = delta.apply();
+        TopicImage topic = finalImage.getTopic(topicId);
+        assertEquals(new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.PAUSED), topic.mirror());
+
+        List<ApiMessageAndVersion> imageRecords = getImageRecords(image, MetadataVersion.IBP_4_5_IV1);
+        imageRecords.addAll(topicRecords);
+        testToImage(finalImage, Optional.of(imageRecords));
+    }
+
+    @Test
+    public void testMirrorTopicStateChangeLastRecordWins() {
+        int localId = 3;
+        Uuid topicId = Uuid.fromString("0hHJ3X5ZQ-CFfQ5xgpj90w");
+
+        List<TopicImage> topics = new ArrayList<>();
+        topics.add(
+            newTopicImage(
+                "topic",
+                topicId,
+                newPartition(new int[] {localId, 1, 2})
+            )
+        );
+        TopicsImage image = new TopicsImage(newTopicsByIdMap(topics), newTopicsByNameMap(topics));
+
+        List<ApiMessageAndVersion> topicRecords = new ArrayList<>();
+        topicRecords.add(newMirrorTopicStateChangeRecord("topic", "test-mirror", MirrorPartitionState.MIRRORING));
+        topicRecords.add(newMirrorTopicStateChangeRecord("topic", "test-mirror", MirrorPartitionState.PAUSED));
+        topicRecords.add(newMirrorTopicStateChangeRecord("topic", "test-mirror", MirrorPartitionState.STOPPED));
+
+        TopicsDelta delta = new TopicsDelta(image);
+        RecordTestUtils.replayAll(delta, topicRecords);
+
+        assertEquals(
+            Map.of(topicId, new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.STOPPED)),
+            delta.localChanges(localId).mirrorTopicStates()
+        );
+
+        TopicsImage finalImage = delta.apply();
+        assertEquals(MirrorPartitionState.STOPPED, ((TopicImage.BoundMirror) finalImage.getTopic(topicId).mirror()).desiredState());
+
+        List<ApiMessageAndVersion> imageRecords = getImageRecords(image);
+        imageRecords.addAll(topicRecords);
+        testToImage(finalImage, Optional.of(imageRecords));
+    }
+
+    @Test
+    public void testMirrorTopicDisassociation() {
+        int localId = 3;
+        Uuid topicId = Uuid.fromString("0hHJ3X5ZQ-CFfQ5xgpj90w");
+
+        List<TopicImage> topics = new ArrayList<>();
+        topics.add(
+            newTopicImage(
+                "topic",
+                topicId,
+                new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.STOPPED),
+                newPartition(new int[] {localId, 1, 2})
+            )
+        );
+        TopicsImage image = new TopicsImage(newTopicsByIdMap(topics), newTopicsByNameMap(topics));
+
+        List<ApiMessageAndVersion> topicRecords = new ArrayList<>();
+        topicRecords.add(newMirrorTopicStateChangeRecord("topic", null, MirrorPartitionState.UNKNOWN));
+        TopicsDelta delta = new TopicsDelta(image);
+        RecordTestUtils.replayAll(delta, topicRecords);
+        assertEquals(
+            Map.of(topicId, new TopicImage.UnboundMirror()),
+            delta.localChanges(localId).mirrorTopicStates()
+        );
+
+        TopicsImage finalImage = delta.apply();
+        assertEquals(new TopicImage.UnboundMirror(), finalImage.getTopic(topicId).mirror());
+
+        List<ApiMessageAndVersion> imageRecords = getImageRecords(image, MetadataVersion.IBP_4_5_IV1);
+        imageRecords.addAll(topicRecords);
+        testToImage(finalImage, Optional.of(imageRecords));
+    }
+
+    @Test
+    public void testMirrorTopicDisassociationWithInvalidDesiredState() {
+        Uuid topicId = Uuid.fromString("0hHJ3X5ZQ-CFfQ5xgpj90w");
+
+        List<TopicImage> topics = new ArrayList<>();
+        topics.add(
+            newTopicImage(
+                "topic",
+                topicId,
+                new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.STOPPED),
+                newPartition(new int[] {3, 1, 2})
+            )
+        );
+        TopicsImage image = new TopicsImage(newTopicsByIdMap(topics), newTopicsByNameMap(topics));
+
+        List<ApiMessageAndVersion> topicRecords = new ArrayList<>();
+        topicRecords.add(newMirrorTopicStateChangeRecord("topic", null, MirrorPartitionState.LOG_ALIGNMENT));
+        TopicsDelta delta = new TopicsDelta(image);
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> RecordTestUtils.replayAll(delta, topicRecords));
+        assertEquals(IllegalArgumentException.class, ex.getCause().getClass());
+        assertEquals("desiredState must be UNKNOWN when mirrorName is null, got LOG_ALIGNMENT", ex.getCause().getMessage());
+    }
+
+    @Test
+    public void testMirrorTopicDesiredStateCannotBeFailed() {
+        Uuid topicId = Uuid.fromString("0hHJ3X5ZQ-CFfQ5xgpj90w");
+
+        List<TopicImage> topics = new ArrayList<>();
+        topics.add(
+                newTopicImage(
+                        "topic",
+                        topicId,
+                        new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING),
+                        newPartition(new int[] {3, 1, 2})
+                )
+        );
+        TopicsImage image = new TopicsImage(newTopicsByIdMap(topics), newTopicsByNameMap(topics));
+
+        List<ApiMessageAndVersion> topicRecords = new ArrayList<>();
+        topicRecords.add(newMirrorTopicStateChangeRecord("topic", "test-mirror", MirrorPartitionState.FAILED));
+        TopicsDelta delta = new TopicsDelta(image);
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> RecordTestUtils.replayAll(delta, topicRecords));
+        assertEquals(IllegalArgumentException.class, ex.getCause().getClass());
+        assertEquals("invalid bound mirror: name=test-mirror, desiredState=FAILED", ex.getCause().getMessage());
+    }
+
+    @Test
+    public void testSnapshotClearsMirrorTopicAssociation() {
+        int localId = 3;
+        Uuid topicId = Uuid.fromString("0hHJ3X5ZQ-CFfQ5xgpj90w");
+        Uuid otherTopicId = Uuid.fromString("f62ptyETTjet8SL5ZeREiw");
+
+        List<TopicImage> topics = new ArrayList<>();
+        topics.add(
+            newTopicImage(
+                "topic",
+                topicId,
+                new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING),
+                newPartition(new int[] {localId, 1, 2})
+            )
+        );
+        topics.add(
+            newTopicImage(
+                "other-topic",
+                otherTopicId,
+                new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.PAUSED),
+                newPartition(new int[] {localId, 1, 2})
+            )
+        );
+        TopicsImage image = new TopicsImage(newTopicsByIdMap(topics), newTopicsByNameMap(topics));
+
+        // The snapshot contains both topics, but "topic" is no longer associated with the mirror.
+        List<TopicImage> snapshotTopics = new ArrayList<>();
+        snapshotTopics.add(
+            newTopicImage(
+                "topic",
+                topicId,
+                newPartition(new int[] {localId, 1, 2})
+            )
+        );
+        snapshotTopics.add(topics.get(1));
+        TopicsImage snapshotImage = new TopicsImage(newTopicsByIdMap(snapshotTopics), newTopicsByNameMap(snapshotTopics));
+        List<ApiMessageAndVersion> snapshotRecords = getImageRecords(snapshotImage, MetadataVersion.IBP_4_5_IV1);
+
+        TopicsDelta delta = new TopicsDelta(image);
+        RecordTestUtils.replayAll(delta, snapshotRecords);
+        delta.finishSnapshot();
+
+        // The topic whose mirror association was removed is reported even though the snapshot has no
+        // MirrorTopicStateChangeRecord for it. The other topic is reported because its record is replayed.
+        assertEquals(
+            Map.of(
+                topicId, new TopicImage.UnboundMirror(),
+                otherTopicId, new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.PAUSED)
+            ),
+            delta.localChanges(localId).mirrorTopicStates()
+        );
+
+        // The topic-level deltas report the same changes: the cleared association is detected because the
+        // delta compares against the topic image in the parent TopicsImage, not against its own fresh image.
+        assertEquals(
+            Map.of(topicId, new TopicImage.UnboundMirror()),
+            delta.changedTopic(topicId).localChanges(localId).mirrorTopicStates()
+        );
+        assertEquals(
+            Map.of(otherTopicId, new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.PAUSED)),
+            delta.changedTopic(otherTopicId).localChanges(localId).mirrorTopicStates()
+        );
+
+        TopicsImage finalImage = delta.apply();
+        assertEquals(snapshotImage, finalImage);
+        TopicImage topic = finalImage.getTopic(topicId);
+        assertEquals(new TopicImage.UnboundMirror(), topic.mirror());
+        TopicImage otherTopic = finalImage.getTopic(otherTopicId);
+        assertEquals(new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.PAUSED), otherTopic.mirror());
+
+        testToImage(finalImage, Optional.of(snapshotRecords));
+    }
+
+    @Test
+    public void testMirrorTopicStateChangeWithUnchangedStateReported() {
+        int localId = 3;
+        Uuid topicId = Uuid.fromString("0hHJ3X5ZQ-CFfQ5xgpj90w");
+
+        List<TopicImage> topics = new ArrayList<>();
+        topics.add(
+            newTopicImage(
+                "topic",
+                topicId,
+                new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING),
+                newPartition(new int[] {localId, 1, 2})
+            )
+        );
+        TopicsImage image = new TopicsImage(newTopicsByIdMap(topics), newTopicsByNameMap(topics));
+
+        List<ApiMessageAndVersion> topicRecords = new ArrayList<>();
+        topicRecords.add(newMirrorTopicStateChangeRecord("topic", "test-mirror", MirrorPartitionState.MIRRORING));
+
+        TopicsDelta delta = new TopicsDelta(image);
+        RecordTestUtils.replayAll(delta, topicRecords);
+
+        // Re-writing the current state must still be reported, so that brokers re-process the mirror partitions.
+        TopicImage.Mirror expected = new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING);
+        assertEquals(Map.of(topicId, expected), delta.localChanges(localId).mirrorTopicStates());
+        assertEquals(Map.of(topicId, expected), delta.changedTopic(topicId).localChanges(localId).mirrorTopicStates());
+
+        TopicsImage finalImage = delta.apply();
+        assertEquals(image, finalImage);
+
+        List<ApiMessageAndVersion> imageRecords = getImageRecords(image, MetadataVersion.IBP_4_5_IV1);
+        imageRecords.addAll(topicRecords);
+        testToImage(finalImage, Optional.of(imageRecords));
+    }
+
+    @Test
+    public void testMirrorTopicStateChangeAfterTopicRecreated() {
+        int localId = 3;
+        Uuid topicId = Uuid.fromString("0hHJ3X5ZQ-CFfQ5xgpj90w");
+        Uuid topicId2 = Uuid.fromString("f62ptyETTjet8SL5ZeREiw");
+
+        List<TopicImage> topics = new ArrayList<>();
+        topics.add(
+            newTopicImage(
+                "topic",
+                topicId,
+                newPartition(new int[] {localId, 1, 2})
+            )
+        );
+        TopicsImage image = new TopicsImage(newTopicsByIdMap(topics), newTopicsByNameMap(topics));
+
+        List<ApiMessageAndVersion> topicRecords = new ArrayList<>();
+        topicRecords.add(
+            new ApiMessageAndVersion(
+                new RemoveTopicRecord().setTopicId(topicId),
+                REMOVE_TOPIC_RECORD.highestSupportedVersion()
+            )
+        );
+        topicRecords.add(
+            new ApiMessageAndVersion(
+                new TopicRecord().setName("topic").setTopicId(topicId2),
+                TOPIC_RECORD.highestSupportedVersion()
+            )
+        );
+        topicRecords.add(newPartitionRecord(topicId2, 0, List.of(localId, 1, 2)));
+        topicRecords.add(newMirrorTopicStateChangeRecord("topic", "test-mirror", MirrorPartitionState.MIRRORING));
+
+        TopicsDelta delta = new TopicsDelta(image);
+        RecordTestUtils.replayAll(delta, topicRecords);
+
+        LocalReplicaChanges changes = delta.localChanges(localId);
+        assertEquals(Set.of(new TopicPartition("topic", 0)), changes.deletes());
+        assertEquals(
+            Map.of(topicId2, new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING)),
+            changes.mirrorTopicStates()
+        );
+
+        TopicsImage finalImage = delta.apply();
+        assertNull(finalImage.getTopic(topicId));
+        TopicImage topic = finalImage.getTopic("topic");
+        assertEquals(topicId2, topic.id());
+        assertEquals(new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING), topic.mirror());
+
+        List<ApiMessageAndVersion> imageRecords = getImageRecords(image);
+        imageRecords.addAll(topicRecords);
+        testToImage(finalImage, Optional.of(imageRecords));
+    }
+
+    @Test
+    public void testMirrorTopicStateChangeAfterRecreatingMirroredTopic() {
+        int localId = 3;
+        Uuid topicId = Uuid.fromString("0hHJ3X5ZQ-CFfQ5xgpj90w");
+        Uuid topicId2 = Uuid.fromString("f62ptyETTjet8SL5ZeREiw");
+
+        List<TopicImage> topics = new ArrayList<>();
+        topics.add(
+            newTopicImage(
+                "topic",
+                topicId,
+                new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING),
+                newPartition(new int[] {localId, 1, 2})
+            )
+        );
+        TopicsImage image = new TopicsImage(newTopicsByIdMap(topics), newTopicsByNameMap(topics));
+
+        List<ApiMessageAndVersion> topicRecords = new ArrayList<>();
+        topicRecords.add(
+            new ApiMessageAndVersion(
+                new RemoveTopicRecord().setTopicId(topicId),
+                REMOVE_TOPIC_RECORD.highestSupportedVersion()
+            )
+        );
+        topicRecords.add(
+            new ApiMessageAndVersion(
+                new TopicRecord().setName("topic").setTopicId(topicId2),
+                TOPIC_RECORD.highestSupportedVersion()
+            )
+        );
+        topicRecords.add(newPartitionRecord(topicId2, 0, List.of(localId, 1, 2)));
+
+        TopicsDelta delta = new TopicsDelta(image);
+        RecordTestUtils.replayAll(delta, topicRecords);
+
+        assertEquals(Map.of(), delta.localChanges(localId).mirrorTopicStates());
+
+        TopicsImage finalImage = delta.apply();
+        TopicImage topic = finalImage.getTopic("topic");
+        assertEquals(topicId2, topic.id());
+        assertEquals(new TopicImage.UnboundMirror(), topic.mirror());
+
+        List<ApiMessageAndVersion> imageRecords = getImageRecords(image, MetadataVersion.IBP_4_5_IV1);
+        imageRecords.addAll(topicRecords);
+        testToImage(finalImage, Optional.of(imageRecords));
+    }
+
+    @Test
+    public void testMirrorTopicStateChangeOnDeletedTopic() {
+        int localId = 3;
+        Uuid topicId = Uuid.fromString("0hHJ3X5ZQ-CFfQ5xgpj90w");
+
+        List<TopicImage> topics = new ArrayList<>();
+        topics.add(
+            newTopicImage(
+                "test-topic",
+                topicId,
+                newPartition(new int[] {localId, 1, 2})
+            )
+        );
+        TopicsImage image = new TopicsImage(newTopicsByIdMap(topics), newTopicsByNameMap(topics));
+
+        TopicsDelta delta = new TopicsDelta(image);
+        RecordTestUtils.replayAll(delta, List.of(
+            new ApiMessageAndVersion(
+                new RemoveTopicRecord().setTopicId(topicId),
+                REMOVE_TOPIC_RECORD.highestSupportedVersion()
+            )
+        ));
+
+        List<ApiMessageAndVersion> mirrorRecords = List.of(
+            newMirrorTopicStateChangeRecord("test-topic", "test-mirror", MirrorPartitionState.MIRRORING));
+        RuntimeException e = assertThrows(RuntimeException.class, () -> RecordTestUtils.replayAll(delta, mirrorRecords));
+        assertTrue(e.getMessage().contains("no such topic found"), e.getMessage());
+
+        assertNull(delta.changedTopic(topicId));
+        assertNull(delta.apply().getTopic("test-topic"));
+    }
+
+    @Test
+    public void testMirrorTopicStateChangeThenTopicDeleted() {
+        int localId = 3;
+        Uuid topicId = Uuid.fromString("0hHJ3X5ZQ-CFfQ5xgpj90w");
+
+        List<TopicImage> topics = new ArrayList<>();
+        topics.add(
+            newTopicImage(
+                "topic",
+                topicId,
+                newPartition(new int[] {localId, 1, 2})
+            )
+        );
+        TopicsImage image = new TopicsImage(newTopicsByIdMap(topics), newTopicsByNameMap(topics));
+
+        List<ApiMessageAndVersion> topicRecords = new ArrayList<>();
+        topicRecords.add(newMirrorTopicStateChangeRecord("topic", "test-mirror", MirrorPartitionState.MIRRORING));
+        topicRecords.add(
+            new ApiMessageAndVersion(
+                new RemoveTopicRecord().setTopicId(topicId),
+                REMOVE_TOPIC_RECORD.highestSupportedVersion()
+            )
+        );
+
+        TopicsDelta delta = new TopicsDelta(image);
+        RecordTestUtils.replayAll(delta, topicRecords);
+
+        LocalReplicaChanges changes = delta.localChanges(localId);
+        assertEquals(Set.of(new TopicPartition("topic", 0)), changes.deletes());
+        assertEquals(Map.of(), changes.mirrorTopicStates());
+
+        TopicsImage finalImage = delta.apply();
+        assertNull(finalImage.getTopic(topicId));
+        assertNull(finalImage.getTopic("topic"));
+
+        List<ApiMessageAndVersion> imageRecords = getImageRecords(image);
+        imageRecords.addAll(topicRecords);
+        testToImage(finalImage, Optional.of(imageRecords));
+    }
+
+    @Test
+    public void testMirrorTopicStateChangeAfterCreatedTopicDeleted() {
+        int localId = 3;
+        Uuid topicId = Uuid.fromString("0hHJ3X5ZQ-CFfQ5xgpj90w");
+
+        List<ApiMessageAndVersion> topicRecords = new ArrayList<>();
+        topicRecords.add(
+                new ApiMessageAndVersion(
+                        new TopicRecord().setName("test-topic").setTopicId(topicId),
+                        TOPIC_RECORD.highestSupportedVersion()
+                )
+        );
+        topicRecords.add(newPartitionRecord(topicId, 0, List.of(0, 1, 2)));
+        topicRecords.add(
+                new ApiMessageAndVersion(
+                        new RemoveTopicRecord().setTopicId(topicId),
+                        REMOVE_TOPIC_RECORD.highestSupportedVersion()
+                )
+        );
+        topicRecords.add(newMirrorTopicStateChangeRecord("test-topic", "test-mirror", MirrorPartitionState.MIRRORING));
+
+        TopicsDelta delta = new TopicsDelta(TopicsImage.EMPTY);
+        RuntimeException e = assertThrows(RuntimeException.class, () -> RecordTestUtils.replayAll(delta, topicRecords));
+        assertTrue(e.getMessage().contains("Unable to process mirror topic state change for mirror test-mirror with topic name test-topic: no such topic found."));
+
+        LocalReplicaChanges changes = delta.localChanges(localId);
+        assertEquals(Map.of(), changes.leaders());
+        assertEquals(Map.of(), changes.followers());
+        assertEquals(Set.of(), changes.deletes());
+        assertEquals(Map.of(), changes.topicIds());
+        assertEquals(Map.of(), changes.mirrorTopicStates());
+
+        TopicsImage finalImage = delta.apply();
+        assertNull(finalImage.getTopic(topicId));
+        assertNull(finalImage.getTopic("test-topic"));
+    }
+
+    @Test
+    public void testMirrorTopicStateChangeOnNonExistingTopic() {
+        TopicsDelta delta = new TopicsDelta(TopicsImage.EMPTY);
+        List<ApiMessageAndVersion> topicRecords = List.of(
+            newMirrorTopicStateChangeRecord("non-exist", "test-mirror", MirrorPartitionState.MIRRORING));
+        RuntimeException e = assertThrows(RuntimeException.class, () -> RecordTestUtils.replayAll(delta, topicRecords));
+        assertTrue(e.getMessage().contains("no such topic found"), e.getMessage());
+    }
+
     @Test
     public void testEmptyImageRoundTrip() {
         testToImage(TopicsImage.EMPTY);
@@ -847,8 +1331,12 @@ public class TopicsImageTest {
     }
 
     private static List<ApiMessageAndVersion> getImageRecords(TopicsImage image) {
+        return getImageRecords(image, MetadataVersion.latestProduction());
+    }
+
+    private static List<ApiMessageAndVersion> getImageRecords(TopicsImage image, MetadataVersion metadataVersion) {
         RecordListWriter writer = new RecordListWriter();
-        image.write(writer, new ImageWriterOptions.Builder(MetadataVersion.latestProduction()).build());
+        image.write(writer, new ImageWriterOptions.Builder(metadataVersion).build());
         return writer.records();
     }
 

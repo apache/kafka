@@ -24,15 +24,18 @@ jobs:
     if: github.repository == 'apache/kafka'
     runs-on: ubuntu-latest
     strategy:
+      # A vulnerability in one image must not cancel the scans of the others.
+      fail-fast: false
       matrix:
         # This is an array of supported tags. Make sure this array only contains the supported tags
-        supported_image_tag: ['latest', '3.9.2', '4.0.1', '4.1.1', '4.2.0']
+        supported_image_tag: ['latest', '3.9.2', '4.0.2', '4.1.2', '4.2.2', '4.3.2', '4.4.0']
     steps:
       - name: Run CVE scan
-        uses: aquasecurity/trivy-action@b6643a29fecd7f34b3597bc6acb0a98b03d33ff8 # v0.33.1
+        uses: lhotari/sandboxed-trivy-action@f01374b6cc3bf7264ab238293e94f6db7ada6dd0 # v1.0.2
         if: always()
         with:
-          image-ref: apache/kafka:${{ matrix.supported_image_tag }}
+          scan-type: 'image'
+          scan-ref: apache/kafka:${{ matrix.supported_image_tag }}
           format: 'table'
           severity: 'CRITICAL,HIGH'
           output: scan_report_jvm_${{ matrix.supported_image_tag }}.txt

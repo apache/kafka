@@ -19,13 +19,12 @@ package kafka.server
 
 import kafka.utils.TestUtils
 
+import java.util
 import java.util.{Collections, Properties}
 import java.util.stream.{Stream => JStream}
 import org.apache.kafka.common.TopicPartition
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTopic
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTransaction
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTransactionCollection
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTopicCollection
 import org.apache.kafka.common.message.{FindCoordinatorRequestData, InitProducerIdRequestData}
 import org.apache.kafka.common.protocol.{ApiKeys, Errors}
 import org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType
@@ -50,7 +49,7 @@ class AddPartitionsToTxnRequestServerTest extends BaseRequestTest {
   @BeforeEach
   override def setUp(testInfo: TestInfo): Unit = {
     super.setUp(testInfo)
-    createTopic(topic1, numPartitions, brokers.size, new Properties())
+    createTopic(topic1, numPartitions, brokers.size, util.Map.of())
   }
 
   @ParameterizedTest
@@ -74,7 +73,7 @@ class AddPartitionsToTxnRequestServerTest extends BaseRequestTest {
           List(createdTopicPartition, nonExistentTopic).asJava
         ).build(version)
       } else {
-        val topics = new AddPartitionsToTxnTopicCollection()
+        val topics = new util.ArrayList[AddPartitionsToTxnTopic]()
         topics.add(new AddPartitionsToTxnTopic()
           .setName(createdTopicPartition.topic)
           .setPartitions(Collections.singletonList(createdTopicPartition.partition)))
@@ -82,14 +81,14 @@ class AddPartitionsToTxnRequestServerTest extends BaseRequestTest {
           .setName(nonExistentTopic.topic)
           .setPartitions(Collections.singletonList(nonExistentTopic.partition)))
 
-        val transactions = new AddPartitionsToTxnTransactionCollection()
+        val transactions = new util.ArrayList[AddPartitionsToTxnTransaction]()
         transactions.add(new AddPartitionsToTxnTransaction()
           .setTransactionalId(transactionalId)
           .setProducerId(producerId)
           .setProducerEpoch(producerEpoch)
           .setVerifyOnly(false)
           .setTopics(topics))
-        AddPartitionsToTxnRequest.Builder.forBroker(transactions).build(version)
+        AddPartitionsToTxnRequest.Builder.forBroker(transactions, ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version)).build(version)
       }
 
     val leaderId = brokers.head.config.brokerId
@@ -118,14 +117,14 @@ class AddPartitionsToTxnRequestServerTest extends BaseRequestTest {
     val producerId2 = 1000L
     val producerEpoch2: Short = 0
     
-    val txn2Topics = new AddPartitionsToTxnTopicCollection()
+    val txn2Topics = new util.ArrayList[AddPartitionsToTxnTopic]()
     txn2Topics.add(new AddPartitionsToTxnTopic()
       .setName(tp0.topic)
       .setPartitions(Collections.singletonList(tp0.partition)))
 
     val (coordinatorId, txn1) = setUpTransactions(transactionalId1, verifyOnly = false, Set(tp0))
 
-    val transactions = new AddPartitionsToTxnTransactionCollection()
+    val transactions = new util.ArrayList[AddPartitionsToTxnTransaction]()
     transactions.add(txn1)
     transactions.add(new AddPartitionsToTxnTransaction()
       .setTransactionalId(transactionalId2)
@@ -134,7 +133,7 @@ class AddPartitionsToTxnRequestServerTest extends BaseRequestTest {
       .setVerifyOnly(false)
       .setTopics(txn2Topics))
 
-    val request = AddPartitionsToTxnRequest.Builder.forBroker(transactions).build()
+    val request = AddPartitionsToTxnRequest.Builder.forBroker(transactions, ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(ApiKeys.ADD_PARTITIONS_TO_TXN.latestVersion)).build()
 
     val response = connectAndReceive[AddPartitionsToTxnResponse](request, brokerSocketServer(coordinatorId))
 
@@ -155,10 +154,10 @@ class AddPartitionsToTxnRequestServerTest extends BaseRequestTest {
     val transactionalId = "foobar"
     val (coordinatorId, txn) = setUpTransactions(transactionalId, verifyOnly = true, Set(tp0))
 
-    val transactions = new AddPartitionsToTxnTransactionCollection()
+    val transactions = new util.ArrayList[AddPartitionsToTxnTransaction]()
     transactions.add(txn)
     
-    val verifyRequest = AddPartitionsToTxnRequest.Builder.forBroker(transactions).build()
+    val verifyRequest = AddPartitionsToTxnRequest.Builder.forBroker(transactions, ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(ApiKeys.ADD_PARTITIONS_TO_TXN.latestVersion)).build()
 
     val verifyResponse = connectAndReceive[AddPartitionsToTxnResponse](verifyRequest, brokerSocketServer(coordinatorId))
 
@@ -187,7 +186,7 @@ class AddPartitionsToTxnRequestServerTest extends BaseRequestTest {
     val producerId1 = initPidResponse.data().producerId()
     val producerEpoch1 = initPidResponse.data().producerEpoch()
 
-    val txn1Topics = new AddPartitionsToTxnTopicCollection()
+    val txn1Topics = new util.ArrayList[AddPartitionsToTxnTopic]()
     partitions.foreach { tp => 
     txn1Topics.add(new AddPartitionsToTxnTopic()
       .setName(tp.topic)

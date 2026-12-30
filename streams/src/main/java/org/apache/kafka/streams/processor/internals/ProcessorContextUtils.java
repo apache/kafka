@@ -49,9 +49,10 @@ public final class ProcessorContextUtils {
                 return changelogTopic;
 
         }
-        return ProcessorStateManager.storeChangelogTopic(prefix, storeName, context.taskId().topologyName());
+        return ProcessorStateManager.storeChangelogTopic(prefix, storeName);
     }
 
+    @Deprecated
     public static String topicNamePrefix(final Map<String, Object> configs, final String applicationId) {
         if (configs == null) {
             return applicationId;

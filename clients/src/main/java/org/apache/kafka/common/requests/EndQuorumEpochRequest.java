@@ -24,7 +24,6 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
 
-import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -32,8 +31,8 @@ public class EndQuorumEpochRequest extends AbstractRequest {
     public static class Builder extends AbstractRequest.Builder<EndQuorumEpochRequest> {
         private final EndQuorumEpochRequestData data;
 
-        public Builder(EndQuorumEpochRequestData data) {
-            super(ApiKeys.END_QUORUM_EPOCH);
+        public Builder(EndQuorumEpochRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.END_QUORUM_EPOCH, enableUnstableLastVersion);
             this.data = data;
         }
 
@@ -84,10 +83,10 @@ public class EndQuorumEpochRequest extends AbstractRequest {
                                                              List<Integer> preferredSuccessors) {
         return new EndQuorumEpochRequestData()
                    .setClusterId(clusterId)
-                   .setTopics(Collections.singletonList(
+                   .setTopics(List.of(
                        new EndQuorumEpochRequestData.TopicData()
                            .setTopicName(topicPartition.topic())
-                           .setPartitions(Collections.singletonList(
+                           .setPartitions(List.of(
                                new EndQuorumEpochRequestData.PartitionData()
                                    .setPartitionIndex(topicPartition.partition())
                                    .setLeaderEpoch(leaderEpoch)
