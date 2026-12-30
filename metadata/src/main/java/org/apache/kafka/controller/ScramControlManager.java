@@ -56,6 +56,7 @@ import static org.apache.kafka.common.protocol.Errors.UNSUPPORTED_VERSION;
  */
 public class ScramControlManager {
     static final int MAX_ITERATIONS = 16384;
+    static final int MAX_SALT_LENGTH = 1024;
 
     static class Builder {
         private LogContext logContext = null;
@@ -304,8 +305,20 @@ public class ScramControlManager {
             return new ApiError(UNACCEPTABLE_CREDENTIAL, "Too few iterations");
         } else if (upsertion.iterations() > MAX_ITERATIONS) {
             return new ApiError(UNACCEPTABLE_CREDENTIAL, "Too many iterations");
+        } else if (upsertion.salt().length > MAX_SALT_LENGTH) {
+            return new ApiError(UNACCEPTABLE_CREDENTIAL, "Salt is too long");
+        } else if (upsertion.saltedPassword().length != saltedPasswordLength(mechanism)) {
+            return new ApiError(UNACCEPTABLE_CREDENTIAL, "Invalid salted password length");
         }
         return ApiError.NONE;
+    }
+
+    private static int saltedPasswordLength(ScramMechanism mechanism) {
+        return switch (mechanism) {
+            case SCRAM_SHA_256 -> 32;
+            case SCRAM_SHA_512 -> 64;
+            default -> -1;
+        };
     }
 
     ApiError validateDeletion(ScramCredentialDeletion deletion) {

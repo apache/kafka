@@ -21,12 +21,10 @@ import org.apache.kafka.clients.NodeApiVersions;
 import org.apache.kafka.common.Endpoint;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.Uuid;
-import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.message.ControllerRegistrationResponseData;
 import org.apache.kafka.common.metadata.FeatureLevelRecord;
 import org.apache.kafka.common.metadata.RegisterControllerRecord;
 import org.apache.kafka.common.metadata.UnregisterControllerRecord;
-import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.ControllerRegistrationRequest;
@@ -43,7 +41,6 @@ import org.apache.kafka.metadata.ListenerInfo;
 import org.apache.kafka.metadata.RecordTestUtils;
 import org.apache.kafka.metadata.VersionRange;
 import org.apache.kafka.raft.LeaderAndEpoch;
-import org.apache.kafka.server.ControllerInformation;
 import org.apache.kafka.server.MockNodeToControllerChannelManager;
 import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.util.MockTime;
@@ -71,12 +68,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(60)
 public class ControllerRegistrationManagerTest {
     private static final Node CONTROLLER = new Node(1, "localhost", 7000);
-    private static final ControllerInformation CONTROLLER_INFO = new ControllerInformation(
-        Optional.of(CONTROLLER),
-        ListenerName.forSecurityProtocol(SecurityProtocol.PLAINTEXT),
-        SecurityProtocol.PLAINTEXT,
-        SaslConfigs.DEFAULT_SASL_MECHANISM
-    );
 
     private final MockTime time = new MockTime(1, 1);
     private final MockClient mockClient = new MockClient(time);
@@ -87,7 +78,7 @@ public class ControllerRegistrationManagerTest {
         ApiKeys.CONTROLLER_REGISTRATION.latestVersion());
 
     private final MockNodeToControllerChannelManager mockChannelManager = new MockNodeToControllerChannelManager(
-        mockClient, time, () -> CONTROLLER_INFO, nodeApiVersions);
+        mockClient, time, () -> Optional.of(CONTROLLER), nodeApiVersions);
 
     private final ControllerRegistrationManager manager = new ControllerRegistrationManager(
         CONTROLLER.id(), time, "controller-registration-manager-test-",

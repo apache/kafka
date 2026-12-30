@@ -26,6 +26,7 @@ import org.jose4j.jwk.HttpsJwks;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.io.IOException;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -44,6 +45,7 @@ import static org.apache.kafka.common.security.oauthbearer.internals.secured.Ref
 import static org.apache.kafka.common.security.oauthbearer.internals.secured.RefreshingHttpsJwks.MISSING_KEY_ID_MAX_KEY_LENGTH;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -167,6 +169,19 @@ public class RefreshingHttpsJwksTest extends OAuthBearerTest {
             time.sleep(REFRESH_MS + 1);
             verify(httpsJwks, times(3)).refresh();
             assertFalse(refreshingHttpsJwks.maybeExpediteRefresh(keyId));
+        }
+    }
+
+    @Test
+    public void testGetJsonWebKeysAfterFailedInit() {
+        var httpsJwks = new HttpsJwks("https://www.example.com");
+        httpsJwks.setSimpleHttpGet(location -> {
+            throw new IOException("The JWKS endpoint is unreachable");
+        });
+
+        try (var refreshingHttpsJwks = getRefreshingHttpsJwks(new MockTime(), httpsJwks)) {
+            assertThrows(IOException.class, refreshingHttpsJwks::init);
+            assertThrows(IllegalStateException.class, refreshingHttpsJwks::getJsonWebKeys);
         }
     }
 

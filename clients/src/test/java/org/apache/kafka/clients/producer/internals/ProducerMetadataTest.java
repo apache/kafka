@@ -294,6 +294,37 @@ public class ProducerMetadataTest {
     }
 
     @Test
+    public void testRecheckOrRequestUpdate() {
+        long now = 10000;
+        String topic = "topic-1";
+
+        // No metadata yet: an update is requested and a wait version is returned.
+        ProducerMetadata.RecheckResult result = metadata.recheckOrRequestUpdate(topic, null, now);
+        assertFalse(result.isUsable());
+        assertNull(result.cluster());
+        assertNull(result.partitionsCount());
+        assertTrue(metadata.updateRequested());
+        assertEquals(metadata.updateVersion(), result.version());
+
+        // Once metadata arrives, the recheck returns the usable cluster and does not
+        // request another update.
+        metadata.updateWithCurrentRequestVersion(responseWithTopics(Collections.singleton(topic)), false, now);
+        assertFalse(metadata.updateRequested());
+        result = metadata.recheckOrRequestUpdate(topic, null, now);
+        assertTrue(result.isUsable());
+        assertEquals(1, result.partitionsCount());
+        assertEquals(1, result.cluster().partitionCountForTopic(topic));
+        assertFalse(metadata.updateRequested());
+
+        // A partition beyond the known count is not usable, so an update is requested.
+        result = metadata.recheckOrRequestUpdate(topic, 1, now);
+        assertFalse(result.isUsable());
+        assertEquals(1, result.partitionsCount());
+        assertTrue(metadata.updateRequested());
+        assertEquals(metadata.updateVersion(), result.version());
+    }
+
+    @Test
     public void testRetainTopic() {
         final String unknownTopic = "unknown-topic";
         final String newTopic = "new-topic";

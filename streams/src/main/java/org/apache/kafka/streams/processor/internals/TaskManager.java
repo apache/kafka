@@ -113,9 +113,9 @@ public class TaskManager {
 
     private final Map<TaskId, Set<TopicPartition>> pendingOffsetsResets = new HashMap<>();
     
-    // Published by the stream thread (via maybeUpdateTaskOffsetSumSnapshot) and read lock-free by the
-    // streams-protocol heartbeat thread. Covers standby, warmup, restoring-active and dormant tasks; running-active
-    // tasks are omitted (their assignment is not offset-driven, and they are caught up by definition).
+    // Written by the stream thread in maybeUpdateTaskOffsetSumSnapshot() and read lock-free by the streams-protocol
+    // heartbeat thread in taskOffsetSumsSnapshot(). Holds the offset sums of the tasks with state on disk and of the
+    // tasks this thread owns, except this thread's running active tasks and the tasks the state updater holds.
     private final AtomicReference<Map<StreamsRebalanceData.TaskId, Long>> taskOffsetSumSnapshot = new AtomicReference<>(Map.of());
 
     private final ActiveTaskCreator activeTaskCreator;
@@ -941,9 +941,10 @@ public class TaskManager {
 
     private void addTasksToStateUpdater() {
         final Map<TaskId, RuntimeException> taskExceptions = new LinkedHashMap<>();
+        boolean addedTask = false;
         for (final Task task : tasks.drainPendingTasksToInit()) {
             try {
-                addTaskToStateUpdater(task);
+                addedTask |= addTaskToStateUpdater(task);
             } catch (final RuntimeException e) {
                 // need to add task back to the bookkeeping to be handled by the stream thread
                 tasks.addFailedTask(task);
@@ -951,10 +952,21 @@ public class TaskManager {
             }
         }
 
+        // The stream thread's snapshot still holds the offset sums of the added tasks from the state directory. The
+        // state updater can restore these tasks and drop them from its own snapshot before the stream thread's next
+        // iteration, so the heartbeat would pair a stale offset sum with no end-offset sum.
+        if (addedTask) {
+            maybeUpdateTaskOffsetSumSnapshot();
+        }
+
         maybeThrowTaskExceptions(taskExceptions);
     }
 
-    private void addTaskToStateUpdater(final Task task) {
+    /**
+     * @return {@code true} if the task was added to the state updater, {@code false} if it was put back into the
+     *         pending tasks to init
+     */
+    private boolean addTaskToStateUpdater(final Task task) {
         final long nowMs = time.milliseconds();
         try {
             if (canTryInitializeTask(task.id(), nowMs)) {
@@ -969,6 +981,7 @@ public class TaskManager {
                 task.clearTaskTimeout();
                 taskIdToBackoffRecord.remove(task.id());
                 stateUpdater.add(task);
+                return true;
             } else {
                 log.trace("Task {} is still not allowed to retry acquiring the state directory lock", task.id());
                 tasks.addPendingTasksToInit(Set.of(task));
@@ -989,6 +1002,7 @@ public class TaskManager {
             log.info("Encountered timeout exception. Reattempting initialization in the next iteration. Error message was: {}",
                      timeoutException.getMessage());
         }
+        return false;
     }
 
     private void maybeThrowFatalExceptionFromStateUpdater() {
@@ -1276,11 +1290,25 @@ public class TaskManager {
     }
 
     /**
-     * Returns the per-task changelog offset-sum snapshot for the streams-protocol rebalance. Safe to invoke from any
-     * thread; the snapshot is refreshed by the stream thread via {@link #maybeUpdateTaskOffsetSumSnapshot()}.
+     * Returns the per-task changelog offset-sum and end-offset-sum snapshot for the streams-protocol rebalance: the
+     * state updater's {@link StateUpdater#taskOffsetSumsSnapshot()}, with the offset sums of
+     * {@link #maybeUpdateTaskOffsetSumSnapshot()} added. Safe to invoke from any thread.
      */
-    public Map<StreamsRebalanceData.TaskId, Long> taskOffsetSumSnapshot() {
-        return taskOffsetSumSnapshot.get();
+    public StreamsRebalanceData.TaskOffsetSums taskOffsetSumsSnapshot() {
+        final StreamsRebalanceData.TaskOffsetSums stateUpdaterSnapshot = stateUpdater.taskOffsetSumsSnapshot();
+        final Map<StreamsRebalanceData.TaskId, Long> streamThreadOffsetSums = taskOffsetSumSnapshot.get();
+        if (streamThreadOffsetSums.isEmpty()) {
+            return stateUpdaterSnapshot;
+        }
+        final Map<StreamsRebalanceData.TaskId, Long> stateUpdaterOffsetSums = stateUpdaterSnapshot.taskOffsetSum();
+        final Map<StreamsRebalanceData.TaskId, Long> offsetSums;
+        if (stateUpdaterOffsetSums.isEmpty()) {
+            offsetSums = streamThreadOffsetSums;
+        } else {
+            offsetSums = new HashMap<>(streamThreadOffsetSums);
+            offsetSums.putAll(stateUpdaterOffsetSums);
+        }
+        return new StreamsRebalanceData.TaskOffsetSums(offsetSums, stateUpdaterSnapshot.taskEndOffsetSum());
     }
 
     /**
@@ -1288,8 +1316,11 @@ public class TaskManager {
      * cover every task with state on disk, including tasks owned by a sibling stream thread and dormant ones.
      * We include these, because we could take over such a task re-using the local state on disk.
      * Running-active tasks are excluded: their assignment is not offset-driven and they are caught up by definition.
-     * For all other assigned tasks this thread owns, we overwrite the (potentially) state offset-sum from the
-     * state directory with the latest changelog offset information. This step also add offset-sums for in-memory
+     * Tasks the state updater holds are excluded too: {@link #taskOffsetSumsSnapshot()} takes their offset sums from
+     * the state updater's snapshot, which also holds their end-offset sums, while this snapshot is only as recent as
+     * the last iteration of the stream thread.
+     * For all other assigned tasks this thread owns, we overwrite the (potentially stale) offset-sum from the
+     * state directory with the latest changelog offset information. This step also adds offset-sums for in-memory
      * state stores.
      *
      * <p>No-op under the classic protocol, which reports offset sums through {@link #taskOffsetSums()} instead and
@@ -1301,7 +1332,10 @@ public class TaskManager {
         }
 
         final Map<TaskId, Long> offsetSums = new HashMap<>(stateDirectory.taskOffsetSums());
-        for (final Task task : allTasks().values()) {
+        for (final Task task : stateUpdater.tasks()) {
+            offsetSums.remove(task.id());
+        }
+        for (final Task task : tasks.allInitializedTasksPerId().values()) {
             if (task.isActive() && task.state() == State.RUNNING) {
                 offsetSums.remove(task.id());
             } else if (task.state() != State.CREATED && task.state() != State.CLOSED) {
@@ -1322,14 +1356,6 @@ public class TaskManager {
         }
 
         taskOffsetSumSnapshot.set(Collections.unmodifiableMap(snapshot));
-    }
-
-    /**
-     * Returns the per-task changelog end-offset-sum snapshot published by the state updater.
-     * Safe to invoke from any thread.
-     */
-    public Map<StreamsRebalanceData.TaskId, Long> taskEndOffsetSumSnapshot() {
-        return stateUpdater.taskEndOffsetSumSnapshot();
     }
 
     /**
@@ -1855,13 +1881,6 @@ public class TaskManager {
         return Collections.unmodifiableSet(ret);
     }
 
-    Map<TaskId, Task> notPausedTasks() {
-        return Collections.unmodifiableMap(tasks.allInitializedTasks()
-            .stream()
-            .filter(t -> !topologyMetadata.isPaused(t.id().topologyName()))
-            .collect(Collectors.toMap(Task::id, v -> v)));
-    }
-
     Map<TaskId, Task> activeTaskMap() {
         return activeTaskStream().collect(Collectors.toMap(Task::id, t -> t));
     }
@@ -1925,6 +1944,14 @@ public class TaskManager {
         final Set<TopicPartition> result = new HashSet<>();
         for (final StreamTask t : tasks.activeInitializedTasks()) {
             result.addAll(t.getNonEmptyTopicPartitions());
+        }
+        return result;
+    }
+
+    public Set<TopicPartition> emptyPartitionsBlockingProcessing() {
+        final Set<TopicPartition> result = new HashSet<>();
+        for (final StreamTask t : tasks.activeInitializedTasks()) {
+            result.addAll(t.emptyPartitionsBlockingProcessing());
         }
         return result;
     }

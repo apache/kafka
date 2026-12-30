@@ -16,19 +16,24 @@
  */
 package org.apache.kafka.common.utils.internals;
 
+import org.apache.kafka.common.errors.InvalidRequestException;
+import org.apache.kafka.common.utils.internals.ImplicitLinkedHashCollectionTest.CollidingElement;
 import org.apache.kafka.common.utils.internals.ImplicitLinkedHashCollectionTest.TestElement;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -86,6 +91,104 @@ public class ImplicitLinkedHashMultiCollectionTest {
         expectExactTraversal(multiSet.iterator(), e1, e3);
         assertTrue(multiSet.remove(e1));
         expectExactTraversal(multiSet.iterator(), e3);
+    }
+
+    @Test
+    public void testAllowsDuplicateKeysBelowProbeLimit() {
+        int count = ImplicitLinkedHashMultiCollection.MAX_PROBE_LENGTH - 1;
+        ImplicitLinkedHashMultiCollection<TestElement> multiSet = new ImplicitLinkedHashMultiCollection<>();
+        for (int i = 0; i < count; i++) {
+            assertTrue(multiSet.add(new TestElement(1)));
+        }
+        assertEquals(count, multiSet.size());
+        assertEquals(count, multiSet.findAll(new TestElement(1)).size());
+    }
+
+    @Test
+    public void testResistsIdenticalKeyFlood() {
+        ImplicitLinkedHashMultiCollection<TestElement> multiSet = new ImplicitLinkedHashMultiCollection<>();
+        for (int i = 0; i < ImplicitLinkedHashMultiCollection.MAX_PROBE_LENGTH; i++) {
+            assertTrue(multiSet.add(new TestElement(1)));
+        }
+        assertThrows(InvalidRequestException.class, () -> multiSet.add(new TestElement(1)));
+        assertEquals(ImplicitLinkedHashMultiCollection.MAX_PROBE_LENGTH, multiSet.findAll(new TestElement(1)).size());
+        assertTrue(multiSet.remove(new TestElement(1)));
+        assertEquals(ImplicitLinkedHashMultiCollection.MAX_PROBE_LENGTH - 1, multiSet.size());
+    }
+
+    @Test
+    public void testResizeStopsAtProbeLimit() {
+        ImplicitLinkedHashMultiCollection<TestElement> multiSet = new ImplicitLinkedHashMultiCollection<>(1500);
+        int numSlots = multiSet.numSlots();
+        ImplicitLinkedHashCollection.Element[] enlarged = new ImplicitLinkedHashCollection.Element[2 * numSlots + 1];
+        List<TestElement> testElements = new ArrayList<>();
+        for (int key = 0; testElements.size() + 1 < numSlots / 2; key++) {
+            TestElement testElement = new TestElement(key);
+            if (multiSet.slot(enlarged, testElement) == 0) {
+                assertTrue(multiSet.add(testElement));
+                testElements.add(testElement);
+            }
+        }
+
+        assertThrows(InvalidRequestException.class, () -> multiSet.add(new TestElement(-1)));
+
+        assertEquals(numSlots, multiSet.numSlots());
+        assertEquals(testElements.size(), multiSet.size());
+        expectTraversal(multiSet.iterator(), testElements.iterator());
+        for (TestElement testElement : testElements) {
+            assertSame(testElement, multiSet.find(testElement));
+        }
+        TestElement readded = testElements.remove(0);
+        assertTrue(multiSet.remove(readded));
+        assertTrue(multiSet.add(readded));
+        testElements.add(readded);
+        expectTraversal(multiSet.iterator(), testElements.iterator());
+    }
+
+    @Test
+    public void testLookupsStopAtProbeLimit() {
+        int[] comparisons = {0};
+        class CountingElement extends TestElement {
+            CountingElement(int key) {
+                super(key);
+            }
+
+            @Override
+            public boolean elementKeysAreEqual(Object o) {
+                comparisons[0]++;
+                return super.elementKeysAreEqual(o);
+            }
+        }
+        int runLength = 3 * ImplicitLinkedHashMultiCollection.MAX_PROBE_LENGTH;
+        ImplicitLinkedHashMultiCollection<TestElement> multiSet = new ImplicitLinkedHashMultiCollection<>(2 * runLength);
+        int key = 0;
+        while (multiSet.size() < runLength) {
+            TestElement testElement = new CountingElement(key++);
+            int slot = multiSet.slot(multiSet.elements, testElement);
+            if (slot < runLength && multiSet.elements[slot] == null) {
+                assertTrue(multiSet.add(testElement));
+            }
+        }
+        while (multiSet.slot(multiSet.elements, new TestElement(key)) != 0) {
+            key++;
+        }
+        TestElement absent = new CountingElement(key);
+
+        assertNull(multiSet.find(absent));
+        assertTrue(multiSet.findAll(absent).isEmpty());
+        assertFalse(multiSet.remove(absent));
+        assertEquals(3 * ImplicitLinkedHashMultiCollection.MAX_PROBE_LENGTH, comparisons[0]);
+    }
+
+    @Test
+    public void testAddsManyKeysWithSimilarHashCodes() {
+        int count = 50_000;
+        ImplicitLinkedHashMultiCollection<CollidingElement> multiSet = new ImplicitLinkedHashMultiCollection<>();
+        for (int i = 0; i < count; i++) {
+            String name = "orders.customer" + (i / 100) + "." + (i % 100);
+            assertTrue(multiSet.add(new CollidingElement(i, name.hashCode())));
+        }
+        assertEquals(count, multiSet.size());
     }
 
     static void expectExactTraversal(Iterator<TestElement> iterator, TestElement... sequence) {

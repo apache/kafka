@@ -24,9 +24,11 @@ jobs:
     if: github.repository == 'apache/kafka'
     runs-on: ubuntu-latest
     strategy:
+      # A vulnerability in one image must not cancel the scans of the others.
+      fail-fast: false
       matrix:
         # This is an array of supported tags. Make sure this array only contains the supported tags
-        supported_image_tag: ['latest', '3.9.2', '4.0.2', '4.1.2', '4.2.2', '4.3.1']
+        supported_image_tag: ['latest', '3.9.2', '4.0.2', '4.1.2', '4.2.2', '4.3.2', '4.4.0']
     steps:
       - name: Run CVE scan
         uses: lhotari/sandboxed-trivy-action@f01374b6cc3bf7264ab238293e94f6db7ada6dd0 # v1.0.2

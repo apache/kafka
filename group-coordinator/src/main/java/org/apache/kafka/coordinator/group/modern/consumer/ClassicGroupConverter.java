@@ -38,6 +38,7 @@ import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -276,14 +277,33 @@ public class ClassicGroupConverter {
             assignedPartitionsByMember.put(classicGroupMember.memberId(), assignedPartitions);
         }
 
+        // The classic group has no selected protocol before its first join phase completes.
+        String selectedProtocol = classicGroup.protocolName().orElse(null);
         for (ClassicGroupMember classicGroupMember : classicGroup.allMembers()) {
             Map<Uuid, Set<Integer>> assignedPartitions = assignedPartitionsByMember.get(classicGroupMember.memberId());
 
+            // The classic group names its selected protocol in its JoinGroup responses, and the
+            // consumer group checks the SyncGroup request of a classic member against the first
+            // protocol stored for the member. The selected protocol is therefore stored first when
+            // the member lists it.
+            List<ConsumerGroupMemberMetadataValue.ClassicProtocol> supportedProtocols = ConsumerGroupMember.classicProtocolListFromJoinRequestProtocolCollection(
+                classicGroupMember.supportedProtocols()
+            );
+            for (int i = 0; i < supportedProtocols.size(); i++) {
+                if (supportedProtocols.get(i).name().equals(selectedProtocol)) {
+                    supportedProtocols.add(0, supportedProtocols.remove(i));
+                    break;
+                }
+            }
+
             // Every member is guaranteed to have metadata set when it joins, so we don't check for
-            // empty subscription here. All the protocols of a member have the same subscription,
-            // so the first one is used.
+            // empty subscription here. The protocols of a member can have different subscriptions,
+            // for instance when only some of them report the owned partitions. The subscription of
+            // the selected protocol is used, as the leader of the classic group received it, or
+            // the subscription of the first protocol when the member does not list the selected
+            // protocol.
             ConsumerProtocolSubscription subscription = ConsumerProtocol.deserializeConsumerProtocolSubscription(
-                ByteBuffer.wrap(classicGroupMember.supportedProtocols().iterator().next().metadata())
+                ByteBuffer.wrap(supportedProtocols.get(0).metadata())
             );
 
             Map<Uuid, Set<Integer>> partitionsPendingRevocation = convertPartitionsPendingRevocation(
@@ -312,9 +332,7 @@ public class ClassicGroupConverter {
                 .setClassicMemberMetadata(
                     new ConsumerGroupMemberMetadataValue.ClassicMemberMetadata()
                         .setSessionTimeoutMs(classicGroupMember.sessionTimeoutMs())
-                        .setSupportedProtocols(ConsumerGroupMember.classicProtocolListFromJoinRequestProtocolCollection(
-                            classicGroupMember.supportedProtocols()
-                        ))
+                        .setSupportedProtocols(supportedProtocols)
                 )
                 .build();
             consumerGroup.updateTargetAssignment(newMember.memberId(), new Assignment(assignedPartitions));

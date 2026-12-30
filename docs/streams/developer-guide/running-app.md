@@ -178,7 +178,7 @@ After adding capacity: now two additional instances of your Kafka Streams applic
 
 ## Removing capacity from your application
 
-To remove processing capacity, you can stop running stream processing application instances (e.g., shut down two of the four instances), it will automatically leave the application’s consumer group, and the remaining instances of your application will automatically take over the processing work. The remaining instances take over the stream tasks that were run by the stopped instances. Moving stream tasks from one instance to another results in moving the processing work plus any internal state of these stream tasks. The state of a stream task is recreated in the target instance from its changelog topic.
+To remove processing capacity, you can stop running stream processing application instances (e.g., shut down one of the three instances), it will automatically leave the application’s consumer group, and the remaining instances of your application will automatically take over the processing work. The remaining instances take over the stream tasks that were run by the stopped instances. Moving stream tasks from one instance to another results in moving the processing work plus any internal state of these stream tasks. The state of a stream task is recreated in the target instance from its changelog topic.
 
 ![](/{version}/images/streams-elastic-scaling-3.png)
 

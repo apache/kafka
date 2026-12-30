@@ -162,16 +162,55 @@ public class AllBrokersStrategyIntegrationTest {
         assertEquals(1, requestSpecs.size());
         AdminApiDriver.RequestSpec<AllBrokersStrategy.BrokerKey> requestSpec = requestSpecs.get(0);
 
+        assertFalse(driver.maybeRetryLookup(time.milliseconds(), requestSpec));
         driver.onFailure(time.milliseconds(), requestSpec, new DisconnectException());
         assertFalse(future.isDone());
         List<AdminApiDriver.RequestSpec<AllBrokersStrategy.BrokerKey>> retrySpecs = driver.poll();
         assertEquals(1, retrySpecs.size());
 
         AdminApiDriver.RequestSpec<AllBrokersStrategy.BrokerKey> retrySpec = retrySpecs.get(0);
+        assertEquals(requestSpec.tries + 1, retrySpec.tries);
         assertEquals(time.milliseconds() + RETRY_BACKOFF_MS, retrySpec.nextAllowedTryMs);
         assertEquals(OptionalInt.of(brokerId), retrySpec.scope.destinationBrokerId());
 
         driver.onResponse(time.milliseconds(), retrySpec, null, new Node(brokerId, "host", 1234));
+        assertTrue(future.isDone());
+        assertEquals(brokerId, future.get());
+        assertEquals(Collections.emptyList(), driver.poll());
+    }
+
+    @Test
+    public void testRetryLookupIsNoOpForDiscoveredBrokerKey() throws Exception {
+        AllBrokersStrategy.AllBrokersFuture<Integer> result = new AllBrokersStrategy.AllBrokersFuture<>();
+        AdminApiDriver<AllBrokersStrategy.BrokerKey, Integer> driver = buildDriver(result);
+
+        List<AdminApiDriver.RequestSpec<AllBrokersStrategy.BrokerKey>> lookupSpecs = driver.poll();
+        assertEquals(1, lookupSpecs.size());
+        AdminApiDriver.RequestSpec<AllBrokersStrategy.BrokerKey> lookupSpec = lookupSpecs.get(0);
+
+        int brokerId = 1;
+        driver.onResponse(time.milliseconds(), lookupSpec, responseWithBrokers(Collections.singleton(brokerId)), Node.noNode());
+        assertTrue(result.all().isDone());
+
+        Map<Integer, KafkaFutureImpl<Integer>> brokerFutures = result.all().get();
+        KafkaFutureImpl<Integer> future = brokerFutures.get(brokerId);
+        assertFalse(future.isDone());
+
+        List<AdminApiDriver.RequestSpec<AllBrokersStrategy.BrokerKey>> requestSpecs = driver.poll();
+        assertEquals(1, requestSpecs.size());
+        AdminApiDriver.RequestSpec<AllBrokersStrategy.BrokerKey> requestSpec = requestSpecs.get(0);
+        AllBrokersStrategy.BrokerKey brokerKey = new AllBrokersStrategy.BrokerKey(OptionalInt.of(brokerId));
+        assertEquals(Set.of(brokerKey), requestSpec.keys);
+
+        // The broker key was discovered by the lookup and is not a lookup key itself. If the broker is
+        // missing from the cluster metadata, the request must stay in flight and the key must stay mapped
+        // instead of going back to the lookup stage, where AllBrokersStrategy would reject the key.
+        assertFalse(driver.maybeRetryLookup(time.milliseconds(), requestSpec));
+        assertEquals(OptionalInt.of(brokerId), driver.keyToBrokerId(brokerKey));
+        assertEquals(Collections.emptyList(), driver.poll());
+        assertFalse(future.isDone());
+
+        driver.onResponse(time.milliseconds(), requestSpec, null, new Node(brokerId, "host", 1234));
         assertTrue(future.isDone());
         assertEquals(brokerId, future.get());
         assertEquals(Collections.emptyList(), driver.poll());

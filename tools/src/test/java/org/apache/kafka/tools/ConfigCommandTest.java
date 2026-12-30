@@ -823,6 +823,7 @@ public class ConfigCommandTest {
                 Map.Entry<ConfigResource, Collection<AlterConfigOp>> entry = configs.entrySet().iterator().next();
                 Collection<AlterConfigOp> alterConfigOps = entry.getValue();
                 assertEquals(ConfigResource.Type.TOPIC, entry.getKey().type());
+                assertEquals(resourceName, entry.getKey().name());
                 assertEquals(3, alterConfigOps.size());
 
                 Set<AlterConfigOp> expectedConfigOps = Set.of(
@@ -971,16 +972,16 @@ public class ConfigCommandTest {
     @Test
     public void shouldAddDefaultBrokerDynamicConfig() throws Exception {
         Node node = new Node(1, "localhost", 9092);
-        verifyAlterBrokerConfig(node, List.of("--entity-default"));
+        verifyAlterBrokerConfig(node, "", List.of("--entity-default"));
     }
 
     @Test
     public void shouldAddBrokerDynamicConfig() throws Exception {
         Node node = new Node(1, "localhost", 9092);
-        verifyAlterBrokerConfig(node, List.of("--entity-name", "1"));
+        verifyAlterBrokerConfig(node, "1", List.of("--entity-name", "1"));
     }
 
-    public void verifyAlterBrokerConfig(Node node, List<String> resourceOpts) throws Exception {
+    public void verifyAlterBrokerConfig(Node node, String resourceName, List<String> resourceOpts) throws Exception {
         String[] optsList = toArray(List.of("--bootstrap-server", "localhost:9092",
             "--entity-type", "brokers",
             "--alter",
@@ -1002,6 +1003,8 @@ public class ConfigCommandTest {
                 ConfigResource res = entry.getKey();
                 Collection<AlterConfigOp> config = entry.getValue();
                 assertEquals(ConfigResource.Type.BROKER, res.type());
+                assertEquals(resourceName, res.name());
+                config.forEach(e -> assertEquals(AlterConfigOp.OpType.SET, e.opType()));
                 config.forEach(e -> brokerConfigs.put(e.configEntry().name(), e.configEntry().value()));
                 return alterResult;
             }
@@ -1088,6 +1091,7 @@ public class ConfigCommandTest {
                 ConfigResource res = entry.getKey();
                 Collection<AlterConfigOp> alterConfigOps = entry.getValue();
                 assertEquals(ConfigResource.Type.BROKER_LOGGER, res.type());
+                assertEquals(resourceName, res.name());
                 assertEquals(3, alterConfigOps.size());
 
                 List<AlterConfigOp> expectedConfigOps = List.of(
@@ -1157,6 +1161,10 @@ public class ConfigCommandTest {
         MockAdminClient mockAdminClient = new MockAdminClient(List.of(node), node) {
             @Override
             public synchronized AlterConfigsResult incrementalAlterConfigs(Map<ConfigResource, Collection<AlterConfigOp>> configs, AlterConfigsOptions options) {
+                assertEquals(Map.of(new ConfigResource(ConfigResource.Type.TOPIC, resourceName), List.of(
+                    new AlterConfigOp(new ConfigEntry("missing_config1", ""), AlterConfigOp.OpType.DELETE),
+                    new AlterConfigOp(new ConfigEntry("missing_config2", ""), AlterConfigOp.OpType.DELETE)
+                )), configs);
                 return alterResult;
             }
         };
@@ -1196,6 +1204,7 @@ public class ConfigCommandTest {
                 ConfigResource res = entry.getKey();
                 Collection<AlterConfigOp> alterConfigOps = entry.getValue();
                 assertEquals(ConfigResource.Type.CLIENT_METRICS, res.type());
+                assertEquals(resourceName, res.name());
                 assertEquals(3, alterConfigOps.size());
 
                 List<AlterConfigOp> expectedConfigOps = List.of(
@@ -1286,6 +1295,7 @@ public class ConfigCommandTest {
                 ConfigResource res = entry.getKey();
                 Collection<AlterConfigOp> alterConfigOps = entry.getValue();
                 assertEquals(ConfigResource.Type.GROUP, res.type());
+                assertEquals(resourceName, res.name());
                 assertEquals(2, alterConfigOps.size());
 
                 List<AlterConfigOp> expectedConfigOps = List.of(

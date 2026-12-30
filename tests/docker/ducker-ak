@@ -34,9 +34,10 @@ kafka_dir="$( cd "${ducker_dir}/../.." && pwd )"
 # The absolute path to the directory to hold the necessary files to construct a ducker image for executing Kafka in native mode.
 tmp_native_dir=${ducker_dir}/native
 
-# The memory consumption to allow during the docker build.
+# The default maximum memory consumption to allow during the docker build.
 # This does not include swap.
-docker_build_memory_limit="3200m"
+# Can be overridden by DUCKER_BUILD_MEMORY environment variable or --build-memory flag.
+default_docker_build_memory_limit="5200m"
 
 # The maximum memory consumption to allow in containers.
 # Can be overridden by DUCKER_RUN_MEMORY environment variable or --memory flag.
@@ -79,7 +80,7 @@ help|-h|--help
 
 up [-n|--num-nodes NUM_NODES] [-f|--force] [-c|--clean-build] [docker-image]
         [-C|--custom-ducktape DIR] [-e|--expose-ports ports] [-j|--jdk JDK_VERSION] [--ipv6]
-        [--memory MEMORY_LIMIT] [--build-arg KEY=VALUE]
+        [--build-memory MEMORY_LIMIT] [--memory MEMORY_LIMIT] [--build-arg KEY=VALUE]
     Bring up a cluster with the specified amount of nodes (defaults to ${default_num_nodes}).
     The docker image name defaults to ${default_image_name}.  If --force is specified, we will
     attempt to bring up an image even some parameters are not valid.
@@ -97,6 +98,11 @@ up [-n|--num-nodes NUM_NODES] [-f|--force] [-c|--clean-build] [docker-image]
     the ducker container. Defaults to ${default_jdk}. Example: -j docker.io/library/eclipse-temurin:17-jdk-jammy
 
     If --ipv6 is specified, we will create a Docker network with IPv6 enabled.
+
+    If --build-memory is specified, sets the memory limit for the docker image build, which
+    includes compiling the native binary when --kafka_mode is native. Defaults to
+    ${default_docker_build_memory_limit}. Can also be set via the DUCKER_BUILD_MEMORY
+    environment variable. The --build-memory flag takes precedence over the environment variable.
 
     If --memory is specified, sets the memory limit for each container node.
     Defaults to ${default_docker_run_memory_limit}. Can also be set via the DUCKER_RUN_MEMORY
@@ -422,6 +428,7 @@ ducker_up() {
             -e|--expose-ports) set_once expose_ports "${2}" "the ports to expose"; shift 2;;
             -c|--clean-build) set_once clean_build "true" "clean build"; shift;;
             -m|--kafka_mode) set_once kafka_mode "${2}" "the mode in which kafka will run"; shift 2;;
+            --build-memory) set_once docker_build_memory_limit "${2}" "the docker build memory limit"; shift 2;;
             --memory) set_once docker_run_memory_limit "${2}" "the container memory limit"; shift 2;;
             --build-arg) verify_command_line_argument "${2}" "docker build arg"; docker_args="${docker_args} --build-arg ${2}"; shift 2;;
             --ipv6) set_once ipv6 "true" "enable IPv6"; shift;;
@@ -433,6 +440,7 @@ ducker_up() {
     [[ -n "${num_nodes}" ]] || num_nodes="${default_num_nodes}"
     [[ -n "${jdk_version}" ]] || jdk_version="${default_jdk}"
     [[ -n "${kafka_mode}" ]] || kafka_mode="${default_kafka_mode}"
+    [[ -n "${docker_build_memory_limit}" ]] || docker_build_memory_limit="${DUCKER_BUILD_MEMORY:-${default_docker_build_memory_limit}}"
     [[ -n "${docker_run_memory_limit}" ]] || docker_run_memory_limit="${DUCKER_RUN_MEMORY:-${default_docker_run_memory_limit}}"
     [[ -n "${image_name}" ]] || image_name="${default_image_name}-${jdk_version/:/-}"
     [[ -n "${ipv6}" ]] || ipv6="false"

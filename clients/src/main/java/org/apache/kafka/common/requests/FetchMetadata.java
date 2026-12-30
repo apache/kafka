@@ -17,14 +17,9 @@
 
 package org.apache.kafka.common.requests;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.util.Objects;
 
 public class FetchMetadata {
-    public static final Logger log = LoggerFactory.getLogger(FetchMetadata.class);
-
     /**
      * The session ID used by clients with no session.
      */

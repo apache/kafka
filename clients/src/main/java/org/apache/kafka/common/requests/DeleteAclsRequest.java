@@ -47,6 +47,7 @@ public class DeleteAclsRequest extends AbstractRequest {
 
         @Override
         public DeleteAclsRequest build(short version) {
+            data.filters().forEach(filter -> RequestUtils.validateAclsResourceType(filter.resourceTypeFilter(), DELETE_ACLS, version));
             return new DeleteAclsRequest(data, version);
         }
 

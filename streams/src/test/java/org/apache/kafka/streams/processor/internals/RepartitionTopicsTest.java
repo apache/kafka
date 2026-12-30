@@ -21,9 +21,7 @@ import org.apache.kafka.common.Node;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.streams.StreamsConfig;
-import org.apache.kafka.streams.errors.StreamsException;
 import org.apache.kafka.streams.errors.TaskAssignmentException;
-import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.internals.InternalTopologyBuilder.TopicsInfo;
 import org.apache.kafka.streams.processor.internals.assignment.CopartitionedTopicsEnforcer;
 import org.apache.kafka.streams.processor.internals.testutil.DummyStreamsConfig;
@@ -48,7 +46,6 @@ import static org.apache.kafka.streams.processor.internals.assignment.Assignment
 import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.SUBTOPOLOGY_1;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -139,7 +136,7 @@ public class RepartitionTopicsTest {
         verifyRepartitionTopicPartitionInfo(topicPartitionsInfo, REPARTITION_TOPIC_NAME2, 0);
         verifyRepartitionTopicPartitionInfo(topicPartitionsInfo, REPARTITION_TOPIC_NAME2, 1);
 
-        assertTrue(repartitionTopics.missingSourceTopicExceptions().isEmpty());
+        assertTrue(repartitionTopics.missingSourceTopics().isEmpty());
 
         verify(copartitionedTopicsEnforcer).enforce(eq(coPartitionGroup1), any(), eq(clusterMetadata));
         verify(copartitionedTopicsEnforcer).enforce(eq(coPartitionGroup2), any(), eq(clusterMetadata));
@@ -160,10 +157,7 @@ public class RepartitionTopicsTest {
         );
         repartitionTopics.setup();
 
-        final StreamsException exception = repartitionTopics.missingSourceTopicExceptions().poll();
-        assertNotNull(exception);
-        assertTrue(exception.taskId().isPresent());
-        assertEquals(new TaskId(0, 0), exception.taskId().get());
+        assertEquals(missingSourceTopics, repartitionTopics.missingSourceTopics());
     }
 
     @Test
@@ -188,7 +182,7 @@ public class RepartitionTopicsTest {
         assertEquals(
             "Failed to compute number of partitions for all repartition topics, make sure all user input topics are created and all Pattern subscriptions match at least one topic in the cluster",
             exception.getMessage());
-        assertTrue(repartitionTopics.missingSourceTopicExceptions().isEmpty());
+        assertTrue(repartitionTopics.missingSourceTopics().isEmpty());
     }
 
     @Test
@@ -219,7 +213,7 @@ public class RepartitionTopicsTest {
 
         final TaskAssignmentException exception = assertThrows(TaskAssignmentException.class, repartitionTopics::setup);
         assertEquals("No partition count found for source topic " + SOURCE_TOPIC_NAME1 + ", but it should have been.", exception.getMessage());
-        assertTrue(repartitionTopics.missingSourceTopicExceptions().isEmpty());
+        assertTrue(repartitionTopics.missingSourceTopics().isEmpty());
     }
 
     @Test
@@ -272,7 +266,7 @@ public class RepartitionTopicsTest {
         verifyRepartitionTopicPartitionInfo(topicPartitionsInfo, REPARTITION_WITHOUT_PARTITION_COUNT, 1);
         verifyRepartitionTopicPartitionInfo(topicPartitionsInfo, REPARTITION_WITHOUT_PARTITION_COUNT, 2);
 
-        assertTrue(repartitionTopics.missingSourceTopicExceptions().isEmpty());
+        assertTrue(repartitionTopics.missingSourceTopics().isEmpty());
     }
 
     @Test
@@ -326,7 +320,7 @@ public class RepartitionTopicsTest {
         verifyRepartitionTopicPartitionInfo(topicPartitionsInfo, REPARTITION_WITHOUT_PARTITION_COUNT, 2);
         verifyRepartitionTopicPartitionInfo(topicPartitionsInfo, REPARTITION_WITHOUT_PARTITION_COUNT, 3);
 
-        assertTrue(repartitionTopics.missingSourceTopicExceptions().isEmpty());
+        assertTrue(repartitionTopics.missingSourceTopics().isEmpty());
     }
 
     @Test
@@ -353,7 +347,7 @@ public class RepartitionTopicsTest {
         final Map<TopicPartition, PartitionInfo> topicPartitionsInfo = repartitionTopics.topicPartitionsInfo();
         assertTrue(topicPartitionsInfo.isEmpty());
 
-        assertTrue(repartitionTopics.missingSourceTopicExceptions().isEmpty());
+        assertTrue(repartitionTopics.missingSourceTopics().isEmpty());
     }
 
     private void verifyRepartitionTopicPartitionInfo(final Map<TopicPartition, PartitionInfo> topicPartitionsInfo,

@@ -228,7 +228,7 @@ class StreamsBrokerBounceTest(Test):
         
         return data
 
-    @cluster(num_nodes=7)
+    @cluster(num_nodes=5)
     @matrix(failure_mode=["clean_shutdown", "hard_shutdown", "clean_bounce", "hard_bounce"],
             num_threads=[1, 3],
             sleep_time_secs=[120],
@@ -251,7 +251,7 @@ class StreamsBrokerBounceTest(Test):
 
         return self.collect_results()
 
-    @cluster(num_nodes=10)
+    @cluster(num_nodes=8)
     @matrix(failure_mode=["clean_shutdown", "hard_shutdown", "clean_bounce", "hard_bounce"],
             num_failures=[2],
             metadata_quorum=[quorum.isolated_kraft],
@@ -271,7 +271,7 @@ class StreamsBrokerBounceTest(Test):
 
         return self.collect_results()
 
-    @cluster(num_nodes=10)
+    @cluster(num_nodes=8)
     @matrix(failure_mode=["clean_bounce", "hard_bounce"],
             num_failures=[3],
             metadata_quorum=[quorum.isolated_kraft],

@@ -110,6 +110,8 @@ abstract class AbstractPartitionGroup {
 
     abstract Set<TopicPartition> getNonEmptyTopicPartitions();
 
+    abstract Set<TopicPartition> emptyPartitionsBlockingProcessing();
+
     abstract void clear();
 
     abstract void updateLags();
