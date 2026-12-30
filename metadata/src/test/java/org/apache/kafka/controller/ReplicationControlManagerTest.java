@@ -3300,6 +3300,56 @@ public class ReplicationControlManagerTest {
         assertEquals(List.of(dir2b1), ctx.clusterControl.registration(b1).directories());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testReplicasInOfflineDirAreNotKeptInElr(boolean offlineDirAssignment) {
+        ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder().setIsElrEnabled(true).build();
+        int b1 = 101, b2 = 102, b3 = 103;
+        Uuid dir1b1 = Uuid.fromString("suitdzfTTdqoWcy8VqmkUg");
+        Uuid dir2b1 = Uuid.fromString("yh3acnzGSeurSTj8aIhOjw");
+        Uuid dir1b2 = Uuid.fromString("OmpmJ8RjQliQlEFht56DwQ");
+        Uuid dir1b3 = Uuid.fromString("w05baLpsT5Oz0LvKTKXoDw");
+        ctx.registerBrokersWithDirs(b1, List.of(dir1b1, dir2b1), b2, List.of(dir1b2), b3, List.of(dir1b3));
+        ctx.unfenceBrokers(b1, b2, b3);
+        Uuid topicA = ctx.createTestTopic("a", new int[][]{
+            new int[]{b1, b2, b3}, new int[]{b2, b1, b3}, new int[]{b2, b1, b3}}).topicId();
+        ctx.alterTopicConfig("a", TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, "3");
+        ctx.assignReplicasToDirs(b1, Map.of(
+            new TopicIdPartition(topicA, 0), dir1b1,
+            new TopicIdPartition(topicA, 1), dir1b1,
+            new TopicIdPartition(topicA, 2), dir2b1));
+
+        // b1 is in the ISR of a-0, and in the ELR of a-1 and a-2.
+        ctx.alterPartition(new TopicIdPartition(topicA, 1), b2, isrWithDefaultEpoch(b2), LeaderRecoveryState.RECOVERED);
+        ctx.alterPartition(new TopicIdPartition(topicA, 2), b2, isrWithDefaultEpoch(b2), LeaderRecoveryState.RECOVERED);
+        assertArrayEquals(new int[]{b1, b3}, ctx.replicationControl.getPartition(topicA, 1).elr);
+        assertArrayEquals(new int[]{b1, b3}, ctx.replicationControl.getPartition(topicA, 2).elr);
+
+        if (offlineDirAssignment) {
+            // b1 assigns its replicas of a-0 and a-1 to a directory that is not online.
+            ctx.assignReplicasToDirs(b1, Map.of(
+                new TopicIdPartition(topicA, 0), DirectoryId.LOST,
+                new TopicIdPartition(topicA, 1), DirectoryId.LOST));
+        } else {
+            // The directory that holds the replicas of a-0 and a-1 on b1 fails.
+            List<ApiMessageAndVersion> records = new ArrayList<>();
+            ctx.replicationControl.handleDirectoriesOffline(b1, defaultBrokerEpoch(b1), List.of(dir1b1), records);
+            ctx.replay(records);
+        }
+
+        // a-0 is below min.insync.replicas now, but b1 has lost its replica and must not join the ELR.
+        PartitionRegistration partition = ctx.replicationControl.getPartition(topicA, 0);
+        assertEquals(b2, partition.leader, partition.toString());
+        assertArrayEquals(new int[]{b2, b3}, partition.isr, partition.toString());
+        assertArrayEquals(new int[]{}, partition.elr, partition.toString());
+        // b1 is removed from the ELR of a-1.
+        partition = ctx.replicationControl.getPartition(topicA, 1);
+        assertArrayEquals(new int[]{b3}, partition.elr, partition.toString());
+        // The replica of a-2 is in the other directory, so b1 stays in the ELR.
+        partition = ctx.replicationControl.getPartition(topicA, 2);
+        assertArrayEquals(new int[]{b1, b3}, partition.elr, partition.toString());
+    }
+
     /**
      * Sorts {@link PartitionChangeRecord} by topic ID and partition ID,
      * so that the order of the records is deterministic, and can be compared.

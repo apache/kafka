@@ -1570,7 +1570,7 @@ public class ReplicationControlManager {
      *
      * If the reported directories include directories that were previously online, this includes
      * a BrokerRegistrationChangeRecord and any number of PartitionChangeRecord to update
-     * leadership and ISR for partitions in those directories that were previously online.
+     * leadership, ISR and ELR for partitions in those directories that were previously online.
      *
      * @param brokerId    The broker id.
      * @param brokerEpoch The broker epoch.
@@ -1590,9 +1590,12 @@ public class ReplicationControlManager {
                 TimelineHashSet<TopicIdPartition> parts = directoriesToPartitions.get(newOfflineDir);
                 Iterator<TopicIdPartition> iterator = (parts == null) ?
                         Collections.emptyIterator() : parts.iterator();
+                // Remove the broker from the ELR too, as after an unclean shutdown. If the failed directory
+                // is removed from log.dirs, the broker registers as cleanly shut down and creates these
+                // replicas again, empty.
                 generateLeaderAndIsrUpdates(
                         "handleDirectoriesOffline[" + brokerId + ":" + newOfflineDir + "]",
-                        brokerId, NO_LEADER, NO_LEADER, records, iterator);
+                        NO_LEADER, NO_LEADER, brokerId, records, iterator);
             }
             List<Uuid> newOnlineDirs = registration.directoryDifference(offlineDirs);
             records.add(new ApiMessageAndVersion(new BrokerRegistrationChangeRecord().
@@ -2466,7 +2469,8 @@ public class ReplicationControlManager {
             response.directories().add(resDir);
         }
         if (!leaderAndIsrUpdates.isEmpty()) {
-            generateLeaderAndIsrUpdates("offline-dir-assignment", brokerId, NO_LEADER, NO_LEADER, records, leaderAndIsrUpdates.iterator());
+            // As in handleDirectoriesOffline, the broker must not stay in the ELR for these replicas.
+            generateLeaderAndIsrUpdates("offline-dir-assignment", NO_LEADER, NO_LEADER, brokerId, records, leaderAndIsrUpdates.iterator());
         }
         return ControllerResult.of(records, response);
     }
