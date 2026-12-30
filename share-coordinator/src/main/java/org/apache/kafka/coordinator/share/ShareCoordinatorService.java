@@ -46,7 +46,6 @@ import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorEventProcessor;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorLoader;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorRecord;
-import org.apache.kafka.coordinator.common.runtime.CoordinatorResult;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorRuntime;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorRuntimeMetrics;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorShardBuilderSupplier;
@@ -659,26 +658,22 @@ public class ShareCoordinatorService implements ShareCoordinator {
         if (!Topic.SHARE_GROUP_STATE_TOPIC_NAME.equals(tp.topic())) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("Expected a share-state partition"));
         }
+        // The marker removes the staged acknowledgements, so look up their share partitions first. Both operations are
+        // queued for the same partition and run in this order, hence the marker does not wait for a response.
+        CompletableFuture<Optional<ShareCoordinatorShard.TransactionCompletion>> completion = transactionCompletionListener == null ?
+            CompletableFuture.completedFuture(Optional.empty()) :
+            runtime.scheduleReadOperation("read-share-transaction-completion", tp,
+                (coordinator, offset) -> coordinator.transactionCompletion(producerId));
         CompletableFuture<Void> durable = runtime.scheduleTransactionCompletion("complete-share-transaction", tp, producerId,
             markerEpoch, coordinatorEpoch, result, transactionVersion);
-        if (transactionCompletionListener != null && markerEpoch > 0) {
-            durable.whenComplete((ignored, markerError) -> {
-                if (markerError != null) return;
-                runtime.scheduleWriteOperation("read-share-transaction-completion", tp,
-                    coordinator -> new CoordinatorResult<>(List.of(),
-                        coordinator.transactionCompletion(producerId, (short) (markerEpoch - 1))))
-                    .whenComplete((completion, readError) -> {
-                        if (readError != null) return;
-                        completion.ifPresent(value -> {
-                            try {
-                                transactionCompletionListener.accept(value, result);
-                            } catch (RuntimeException error) {
-                                log.debug("Unable to send share transaction completion hint", error);
-                            }
-                        });
-                    });
-            });
-        }
+        durable.thenCombine(completion, (ignored, value) -> value).whenComplete((value, error) -> {
+            if (error != null || value.isEmpty()) return;
+            try {
+                transactionCompletionListener.accept(value.get(), result);
+            } catch (RuntimeException sendError) {
+                log.debug("Unable to send share transaction completion hint", sendError);
+            }
+        });
         return durable;
     }
 

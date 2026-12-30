@@ -245,9 +245,8 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
                             throw new IllegalStateException("Transactional share update has no producer identity");
                         }
                         ShareUpdateKey updateKey = (ShareUpdateKey) key;
-                        transactions.replay(offset, new ShareTransactionState.Key(
-                            new ShareTransactionState.Owner(producerId, producerEpoch),
-                            SharePartitionKey.getInstance(updateKey.groupId(), updateKey.topicId(), updateKey.partition())), update);
+                        transactions.replay(offset, SharePartitionKey.getInstance(updateKey.groupId(), updateKey.topicId(),
+                            updateKey.partition()), producerId, producerEpoch, update);
                     } else {
                         handleShareUpdate((ShareUpdateKey) key, update);
                     }
@@ -314,19 +313,34 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
 
     @Override
     public void replayEndTransactionMarker(long producerId, short producerEpoch, TransactionResult result) throws RuntimeException {
-        if (producerEpoch <= 0) return;
-        ShareTransactionState.Owner owner = new ShareTransactionState.Owner(producerId, (short) (producerEpoch - 1));
-        transactions.complete(owner).forEach((key, intent) -> {
+        transactions.complete(producerId).forEach((key, intent) -> {
             ShareGroupOffset current = shareStateMap.get(key);
             if (current == null || !current.stateIncarnationId().equals(intent.incarnationId())) return;
-            List<PersisterStateBatch> batches = current.stateBatches();
-            for (PersisterStateBatch batch : intent.batches()) {
-                batches = replaceRange(batches, new PersisterStateBatch(batch.firstOffset(), batch.lastOffset(),
-                    result == TransactionResult.COMMIT ? batch.deliveryState() : (byte) 0, batch.deliveryCount()));
+            List<PersisterStateBatch> batches = replaceRanges(current.stateBatches(), result == TransactionResult.COMMIT ?
+                intent.batches() :
+                intent.batches().stream().map(batch -> new PersisterStateBatch(
+                    batch.firstOffset(), batch.lastOffset(), (byte) 0, batch.deliveryCount())).toList());
+
+            // Transactional writes do not carry a start offset. Move it over the completed records here, because
+            // the state would grow with every transaction if the group has only transactional consumers.
+            long startOffset = current.startOffset();
+            // The leader also counts records that it completed without writing them, such as aborted ones.
+            int completeOnlyOnLeader = Math.max(0,
+                current.deliveryCompleteCount() - terminalRecordCount(current.stateBatches(), startOffset));
+            int completed = 0;
+            while (completed < batches.size() && isTerminal(batches.get(completed)) &&
+                    batches.get(completed).firstOffset() <= startOffset) {
+                startOffset = batches.get(completed).lastOffset() + 1;
+                completed++;
             }
-            shareStateMap.put(key, current.builderSupplier().setStateBatches(batches)
-                .setDeliveryCompleteCount(terminalRecordCount(batches, current.startOffset()))
-                .setWriteTimestamp(time.milliseconds()).build());
+            batches = List.copyOf(batches.subList(completed, batches.size()));
+
+            shareStateMap.put(key, current.builderSupplier()
+                .setStartOffset(startOffset)
+                .setStateBatches(batches)
+                .setDeliveryCompleteCount(terminalRecordCount(batches, startOffset) + completeOnlyOnLeader)
+                .setWriteTimestamp(time.milliseconds())
+                .build());
         });
     }
 
@@ -367,9 +381,7 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
         }
         List<PersisterStateBatch> batches = partitionData.stateBatches().stream().map(PersisterStateBatch::from).toList();
         boolean transactional = request.transactionalId() != null;
-        ShareTransactionState.Owner owner = transactional ?
-            new ShareTransactionState.Owner(request.producerId(), request.producerEpoch()) : null;
-        Errors conflict = transactions.validate(key, owner, request.transactionalId(), batches, partitionData.startOffset());
+        Errors conflict = transactions.validate(key, request.transactionalId(), request.producerId(), request.producerEpoch(), batches);
         if (conflict != Errors.NONE) return getWriteErrorCoordinatorResult(conflict, null, key.topicId(), key.partition());
         if (transactional && invalidTransactionalWrite(request, partitionData, current, batches)) {
             return getWriteErrorCoordinatorResult(Errors.INVALID_REQUEST, null, key.topicId(), key.partition());
@@ -381,7 +393,7 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
         }
         CoordinatorRecord record;
         if (transactional) {
-            if (transactions.isDuplicate(new ShareTransactionState.Key(owner, key), batches)) {
+            if (transactions.isDuplicate(key, request.producerId(), batches)) {
                 return new CoordinatorResult<>(List.of(), successfulWrite(key));
             }
             record = ShareCoordinatorRecordHelpers.newShareUpdateRecord(key.groupId(), key.topicId(), key.partition(),
@@ -566,7 +578,7 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
     public CoordinatorResult<Optional<Long>, CoordinatorRecord> lastRedundantOffset() {
         Optional<Long> redundant = offsetsManager.lastRedundantOffset();
         OptionalLong required = transactions.firstRequiredOffset();
-        if (required.isPresent()) redundant = Optional.of(Math.min(redundant.orElse(Long.MAX_VALUE), required.getAsLong()));
+        if (redundant.isPresent() && required.isPresent()) redundant = Optional.of(Math.min(redundant.get(), required.getAsLong()));
         return new CoordinatorResult<>(List.of(), redundant);
     }
 
@@ -703,7 +715,7 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
 
         // If all share partitions are cold snapshotted with no pending updates,
         // it means that system is quiet and cold snapshotting will not help much.
-        if (allPartitionsQuiet && transactions.unresolvedSnapshots().isEmpty()) {
+        if (allPartitionsQuiet && !transactions.needsSnapshot()) {
             log.debug("All share snapshot records already cold snapshotted with no pending updates, skipping.");
             return new CoordinatorResult<>(List.of(), null);
         }
@@ -716,7 +728,7 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
         shareStateMap.forEach((sharePartitionKey, shareGroupOffset) -> {
             long timeSinceLastSnapshot = time.milliseconds() - shareGroupOffset.writeTimestamp();
             if (timeSinceLastSnapshot >= config.shareCoordinatorColdPartitionSnapshotIntervalMs() ||
-                    transactions.unresolvedSnapshots().contains(sharePartitionKey)) {
+                    transactions.needsSnapshot(sharePartitionKey)) {
                 // We need to force create a snapshot here
                 log.debug("Last snapshot for {} is older than allowed interval (last snapshot delta {}).", sharePartitionKey, timeSinceLastSnapshot);
                 records.add(ShareCoordinatorRecordHelpers.newShareSnapshotRecord(
@@ -777,7 +789,9 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
         int updatesPerSnapshotLimit = config.shareCoordinatorSnapshotUpdateRecordsPerSnapshot();
         ShareGroupOffset currentState = shareStateMap.get(key); // This method assumes containsKey is true.
         int newLeaderEpoch = updateLeaderEpoch ? partitionData.leaderEpoch() : currentState.leaderEpoch();
-        long newStartOffset = Math.max(partitionData.startOffset(), currentState.startOffset());
+        // The start offset can pass staged acknowledgements if the log start offset moves. Keep them until they complete.
+        long newStartOffset = Math.max(Math.min(partitionData.startOffset(), transactions.firstPendingOffset(key)),
+            currentState.startOffset());
 
         // Based on the start offset value of the incoming request and the
         // current state, the deliveryCompleteCount needs to be chosen carefully.
@@ -796,7 +810,7 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
             !Uuid.ZERO_UUID.equals(currentState.writerGeneration());
         List<PersisterStateBatch> mergedBatches = createSnapshot || fencedState ?
             mergeBatches(currentState.stateBatches(), partitionData, newStartOffset) : List.of();
-        if (fencedState) deliveryCompleteCount = terminalRecordCount(mergedBatches, newStartOffset);
+        if (fencedState) deliveryCompleteCount = Math.max(deliveryCompleteCount, terminalRecordCount(mergedBatches, newStartOffset));
 
         if (createSnapshot) {
             // Since the number of update records for this share part key exceeds snapshotUpdateRecordsPerSnapshot
@@ -1182,8 +1196,11 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
     public record TransactionCompletion(String transactionalId, long producerId, short producerEpoch,
                                         Set<SharePartitionKey> sharePartitions) { }
 
-    public Optional<TransactionCompletion> transactionCompletion(long producerId, short stagedEpoch) {
-        return transactions.completion(new ShareTransactionState.Owner(producerId, stagedEpoch));
+    /**
+     * @return The completion to announce once the open transaction of this producer ends, if it staged acknowledgements.
+     */
+    public Optional<TransactionCompletion> transactionCompletion(long producerId) {
+        return transactions.completion(producerId);
     }
 
     private static boolean invalidTransactionalWrite(
@@ -1207,17 +1224,24 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
                 List.of(WriteShareGroupStateResponse.toResponsePartitionResult(key.partition())))));
     }
 
+    private static boolean isTerminal(PersisterStateBatch batch) {
+        return batch.deliveryState() == 2 || batch.deliveryState() == 4;
+    }
+
     private static int terminalRecordCount(List<PersisterStateBatch> batches, long startOffset) {
-        return Math.toIntExact(batches.stream().filter(batch -> batch.deliveryState() == 2 || batch.deliveryState() == 4)
+        return (int) Math.min(Integer.MAX_VALUE, batches.stream().filter(ShareCoordinatorShard::isTerminal)
             .mapToLong(batch -> Math.max(0, batch.lastOffset() - Math.max(batch.firstOffset(), startOffset) + 1)).sum());
     }
 
-    private static List<PersisterStateBatch> replaceRange(List<PersisterStateBatch> current, PersisterStateBatch replacement) {
-        List<PersisterStateBatch> result = new ArrayList<>();
-        for (PersisterStateBatch batch : current) {
-            if (!ShareTransactionState.overlaps(batch, replacement)) {
-                result.add(batch);
-            } else {
+    private static List<PersisterStateBatch> replaceRanges(List<PersisterStateBatch> current, List<PersisterStateBatch> replacements) {
+        List<PersisterStateBatch> batches = current;
+        for (PersisterStateBatch replacement : replacements) {
+            List<PersisterStateBatch> result = new ArrayList<>(batches.size() + 2);
+            for (PersisterStateBatch batch : batches) {
+                if (!ShareTransactionState.overlaps(batch, replacement)) {
+                    result.add(batch);
+                    continue;
+                }
                 if (batch.firstOffset() < replacement.firstOffset()) {
                     result.add(new PersisterStateBatch(batch.firstOffset(), replacement.firstOffset() - 1,
                         batch.deliveryState(), batch.deliveryCount()));
@@ -1227,9 +1251,10 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
                         batch.deliveryState(), batch.deliveryCount()));
                 }
             }
+            result.add(replacement);
+            batches = result;
         }
-        result.add(replacement);
-        return new PersisterStateBatchCombiner(List.of(), result, 0).combineStateBatches();
+        return new PersisterStateBatchCombiner(List.of(), batches, 0).combineStateBatches();
     }
 
     private static ApiMessage messageOrNull(ApiMessageAndVersion apiMessageAndVersion) {

@@ -57,6 +57,7 @@ import org.apache.kafka.server.util.timer.MockTimer;
 import org.apache.kafka.server.util.timer.Timer;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 
 import java.util.HashSet;
@@ -84,6 +85,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyShort;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -134,7 +136,6 @@ class ShareCoordinatorServiceTest {
         CoordinatorRuntime<ShareCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
         TopicPartition tp = new TopicPartition(Topic.SHARE_GROUP_STATE_TOPIC_NAME, 0);
         CompletableFuture<Void> durable = new CompletableFuture<>();
-        CompletableFuture<Optional<ShareCoordinatorShard.TransactionCompletion>> metadata = new CompletableFuture<>();
         ShareCoordinatorShard.TransactionCompletion completion = new ShareCoordinatorShard.TransactionCompletion(
             "txn", 17L, (short) 2, Set.of(SharePartitionKey.getInstance("group", Uuid.randomUuid(), 0)));
         AtomicInteger notifications = new AtomicInteger();
@@ -145,24 +146,29 @@ class ShareCoordinatorServiceTest {
                 notifications.incrementAndGet();
             });
         service.startup(() -> 1);
+        CompletableFuture<Optional<ShareCoordinatorShard.TransactionCompletion>> lookup = new CompletableFuture<>();
+        when(runtime.<Optional<ShareCoordinatorShard.TransactionCompletion>>scheduleReadOperation(
+            eq("read-share-transaction-completion"), eq(tp), any())).thenAnswer(invocation -> {
+                CoordinatorRuntime.CoordinatorReadOperation<ShareCoordinatorShard,
+                    Optional<ShareCoordinatorShard.TransactionCompletion>> operation = invocation.getArgument(2);
+                ShareCoordinatorShard shard = mock(ShareCoordinatorShard.class);
+                when(shard.transactionCompletion(17L)).thenReturn(Optional.of(completion));
+                assertEquals(Optional.of(completion), operation.generateResponse(shard, 0L));
+                return lookup;
+            });
         when(runtime.scheduleTransactionCompletion("complete-share-transaction", tp, 17L,
             (short) 3, 8, TransactionResult.COMMIT, (short) 2)).thenReturn(durable);
-        when(runtime.<Optional<ShareCoordinatorShard.TransactionCompletion>>scheduleWriteOperation(
-            eq("read-share-transaction-completion"), eq(tp), any())).thenAnswer(invocation -> {
-                CoordinatorRuntime.CoordinatorWriteOperation<ShareCoordinatorShard,
-                    Optional<ShareCoordinatorShard.TransactionCompletion>, CoordinatorRecord> operation = invocation.getArgument(2);
-                ShareCoordinatorShard shard = mock(ShareCoordinatorShard.class);
-                when(shard.transactionCompletion(17L, (short) 2)).thenReturn(Optional.of(completion));
-                assertEquals(Optional.of(completion), operation.generateRecordsAndResult(shard).response());
-                return metadata;
-            });
 
         assertSame(durable, service.completeTransaction(tp, 17L, (short) 3, 8, TransactionResult.COMMIT, (short) 2));
-        verify(runtime, times(0)).scheduleWriteOperation(eq("read-share-transaction-completion"), eq(tp), any());
-        durable.complete(null);
-        assertTrue(durable.isDone());
+        // The marker removes the staged acknowledgements, so the lookup must be queued before it.
+        InOrder order = inOrder(runtime);
+        order.verify(runtime).scheduleReadOperation(eq("read-share-transaction-completion"), eq(tp), any());
+        order.verify(runtime).scheduleTransactionCompletion("complete-share-transaction", tp, 17L,
+            (short) 3, 8, TransactionResult.COMMIT, (short) 2);
+        lookup.complete(Optional.of(completion));
+        assertFalse(durable.isDone());
         assertEquals(0, notifications.get());
-        metadata.complete(Optional.of(completion));
+        durable.complete(null);
         assertEquals(1, notifications.get());
 
         CompletableFuture<Void> failed = new CompletableFuture<>();
@@ -170,7 +176,6 @@ class ShareCoordinatorServiceTest {
             (short) 3, 8, TransactionResult.COMMIT, (short) 2)).thenReturn(failed);
         assertSame(failed, service.completeTransaction(tp, 17L, (short) 3, 8, TransactionResult.COMMIT, (short) 2));
         failed.completeExceptionally(Errors.NOT_COORDINATOR.exception());
-        verify(runtime).scheduleWriteOperation(eq("read-share-transaction-completion"), eq(tp), any());
         assertEquals(1, notifications.get());
     }
 
