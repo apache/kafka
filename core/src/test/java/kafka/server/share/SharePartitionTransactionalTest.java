@@ -26,6 +26,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.InvalidRecordStateException;
 import org.apache.kafka.common.errors.NotLeaderOrFollowerException;
+import org.apache.kafka.common.errors.ProducerFencedException;
 import org.apache.kafka.common.message.ReadShareGroupStateResponseData;
 import org.apache.kafka.common.message.ShareFetchResponseData.AcquiredRecords;
 import org.apache.kafka.common.message.TxnShareAcknowledgeRequestData;
@@ -33,15 +34,18 @@ import org.apache.kafka.common.message.WriteShareGroupStateRequestData;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.MemoryRecordsBuilder;
+import org.apache.kafka.coordinator.group.GroupConfig;
 import org.apache.kafka.coordinator.group.GroupConfigManager;
 import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfigProvider;
 import org.apache.kafka.server.share.PartitionMetadataProvider;
 import org.apache.kafka.server.share.acknowledge.ShareAcknowledgementBatch;
 import org.apache.kafka.server.share.dlq.ShareGroupDLQManager;
+import org.apache.kafka.server.share.dlq.ShareGroupDLQRecordParameter;
 import org.apache.kafka.server.share.fetch.InFlightBatch;
 import org.apache.kafka.server.share.fetch.RecordState;
 import org.apache.kafka.server.share.fetch.ShareAcquiredRecords;
 import org.apache.kafka.server.share.metrics.SharePartitionMetrics;
+import org.apache.kafka.server.share.persister.NoOpStatePersister;
 import org.apache.kafka.server.share.persister.Persister;
 import org.apache.kafka.server.storage.log.FetchIsolation;
 import org.apache.kafka.server.storage.log.FetchPartitionData;
@@ -50,6 +54,10 @@ import org.apache.kafka.server.util.timer.MockTimer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
@@ -57,8 +65,10 @@ import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import static org.apache.kafka.server.share.fetch.ShareFetchTestUtils.memoryRecordsBuilder;
 import static org.apache.kafka.test.TestUtils.assertFutureThrows;
@@ -72,6 +82,9 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyShort;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -86,6 +99,8 @@ class SharePartitionTransactionalTest {
     private final Persister persister = mock(Persister.class);
     private final ShareGroupDLQManager dlq = mock(ShareGroupDLQManager.class);
     private final PartitionMetadataProvider metadataProvider = mock(PartitionMetadataProvider.class);
+    private final SharePartitionListener listener = mock(SharePartitionListener.class);
+    private final GroupConfigManager groupConfigManager = mock(GroupConfigManager.class);
     private final MockTimer timer = new MockTimer();
     private final AtomicReference<ReadShareGroupStateResponseData.PartitionResult> persisted = new AtomicReference<>();
     private SharePartition sharePartition;
@@ -160,10 +175,13 @@ class SharePartitionTransactionalTest {
         when(persister.writeFencedState(any(), any(), eq(TRANSACTION), eq(42L), eq((short) 7))).thenReturn(write);
         CompletableFuture<Void> first = stage(acknowledgements(acquired, (byte) 1));
         CompletableFuture<Void> retry = stage(acknowledgements(acquired, (byte) 1));
+        List<Boolean> answeredBeforeEviction = new ArrayList<>();
+        doAnswer(ignored -> answeredBeforeEviction.add(first.isDone())).when(listener).onFenced(sharePartition);
         write.completeExceptionally(Errors.REQUEST_TIMED_OUT.exception());
 
         assertFutureThrows(NotLeaderOrFollowerException.class, first);
         assertFutureThrows(NotLeaderOrFollowerException.class, retry);
+        assertEquals(List.of(false), answeredBeforeEviction);
         assertEquals(SharePartitionState.FENCED, sharePartition.partitionState());
         assertEquals(0, acquire().count());
         assertTrue(sharePartition.cachedState().get(10L).batchHasOngoingStateTransition());
@@ -202,6 +220,9 @@ class SharePartitionTransactionalTest {
             assertEquals(MEMBER, batch.offsetState().get(offset).memberId());
             assertEquals(acquired.acquisitionId(), batch.offsetState().get(offset).acquisitionId());
         }
+        WriteShareGroupStateRequestData.PartitionData written = plainWrite();
+        assertEquals(11, written.startOffset());
+        assertTrue(written.stateBatches().isEmpty());
     }
 
     @Test
@@ -238,26 +259,252 @@ class SharePartitionTransactionalTest {
     }
 
     @Test
-    void testAbortAfterExpiredLeaseAtDeliveryLimitRestoresAvailable() throws Exception {
-        persisted.get().setStateBatches(List.of(stateBatch(10, 14, RecordState.AVAILABLE, 4)));
+    void testAbortReleasesRecordsForRedelivery() {
         initialize();
         AcquiredRecords acquired = acquire().acquiredRecords().get(0);
+        stage(acknowledgements(acquired, (byte) 1)).join();
+        persisted.get().setStateBatches(List.of(stateBatch(10, 14, RecordState.AVAILABLE, 1)));
+
+        sharePartition.reconcileTransactionalAcknowledgements();
+
+        AcquiredRecords redelivered = acquire().acquiredRecords().get(0);
+        assertEquals(10, redelivered.firstOffset());
+        assertEquals(14, redelivered.lastOffset());
+        assertEquals(2, redelivered.deliveryCount());
+        assertNotEquals(acquired.acquisitionId(), redelivered.acquisitionId());
+        verify(persister, never()).writeFencedState(any(), any(), isNull(), anyLong(), anyShort());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testAbortAtDeliveryLimitArchivesRecords(boolean dlqEnabled) throws Exception {
+        if (dlqEnabled) configureDlqTopic();
+        persisted.get().setStateBatches(List.of(stateBatch(10, 10, RecordState.AVAILABLE, 4)));
+        initialize();
+        AcquiredRecords acquired = acquire().acquiredRecords().get(0);
+        assertEquals(10, acquired.lastOffset());
         assertEquals(5, acquired.deliveryCount());
         stage(acknowledgements(acquired, (byte) 1)).join();
         persisted.get().setPendingTransactions(List.of(new ReadShareGroupStateResponseData.PendingTransaction()
             .setTransactionalId(TRANSACTION).setProducerId(42).setProducerEpoch((short) 7)
-            .setStateBatches(List.of(stateBatch(acquired.firstOffset(), acquired.lastOffset(), RecordState.ACKNOWLEDGED, 5)))));
+            .setStateBatches(List.of(stateBatch(10, 10, RecordState.ACKNOWLEDGED, 5)))));
         timer.advanceClock(31000);
         assertTrue(sharePartition.cachedState().get(10L).offsetState().get(10L).hasOngoingStateTransition());
         persisted.get().setPendingTransactions(List.of())
-            .setStateBatches(List.of(stateBatch(acquired.firstOffset(), acquired.lastOffset(), RecordState.AVAILABLE, 5)));
+            .setStateBatches(List.of(stateBatch(10, 10, RecordState.AVAILABLE, 5)));
+
         sharePartition.reconcileTransactionalAcknowledgements();
 
-        InFlightBatch batch = sharePartition.cachedState().get(10L);
-        assertEquals(RecordState.AVAILABLE, batch.offsetState().get(10L).state());
-        assertEquals(5, batch.offsetState().get(10L).deliveryCount());
+        assertEquals(11, sharePartition.startOffset());
+        assertEquals(11, sharePartition.nextFetchOffset());
         assertEquals(0, sharePartition.deliveryCompleteCount());
+        List<WriteShareGroupStateRequestData.PartitionData> writes = plainWrites();
+        WriteShareGroupStateRequestData.StateBatch released = writes.get(0).stateBatches().get(0);
+        assertEquals((dlqEnabled ? RecordState.ARCHIVING : RecordState.ARCHIVED).id(), released.deliveryState());
+        assertEquals(5, released.deliveryCount());
+        if (dlqEnabled) {
+            assertEquals(Set.of(ShareGroupDLQManager.DELIVERY_COUNT_EXCEEDED), deadLetterReasons());
+            assertEquals(RecordState.ARCHIVED.id(), writes.get(1).stateBatches().get(0).deliveryState());
+        } else {
+            assertEquals(11, writes.get(0).startOffset());
+            verify(dlq, never()).enqueue(any());
+        }
+    }
+
+    @Test
+    void testAbortReleasesOnlyRecordsFromStartOffset() {
+        initialize();
+        AcquiredRecords acquired = acquire().acquiredRecords().get(0);
+        stage(acknowledgements(acquired, (byte) 1)).join();
+        sharePartition.updateCacheAndOffsets(12);
+        persisted.get().setStateBatches(List.of(stateBatch(10, 14, RecordState.AVAILABLE, 1)));
+
+        sharePartition.reconcileTransactionalAcknowledgements();
+
+        assertEquals(12, sharePartition.startOffset());
+        assertEquals(12, sharePartition.nextFetchOffset());
+        assertEquals(12, plainWrite().startOffset());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testAbortOfRecordsBelowStartOffsetClearsTheirState(boolean perOffsetState) {
+        initialize();
+        AcquiredRecords acquired = acquire().acquiredRecords().get(0);
+        if (perOffsetState) {
+            stage(acknowledgements(acquired, 10, 11)).join();
+            stage(acknowledgements(acquired, 12, 14)).join();
+        } else {
+            stage(acknowledgements(acquired, (byte) 1)).join();
+        }
+        sharePartition.updateCacheAndOffsets(20);
+        assertFalse(sharePartition.cachedState().isEmpty());
+        persisted.get().setStateBatches(List.of(stateBatch(10, 14, RecordState.AVAILABLE, 1)));
+
+        sharePartition.reconcileTransactionalAcknowledgements();
+
+        assertTrue(sharePartition.cachedState().isEmpty());
+        assertEquals(20, sharePartition.startOffset());
+        assertEquals(20, sharePartition.nextFetchOffset());
+        assertEquals(20, plainWrite().startOffset());
+    }
+
+    @Test
+    void testCommitOfRangeAcrossPersistedStartOffsetIsResolved() {
+        initialize();
+        AcquiredRecords acquired = acquire().acquiredRecords().get(0);
+        stage(acknowledgements(acquired, (byte) 1)).join();
+        sharePartition.updateCacheAndOffsets(12);
+        persisted.get().setStartOffset(12).setStateBatches(List.of(stateBatch(12, 14, RecordState.ACKNOWLEDGED, 1)));
+
+        sharePartition.reconcileTransactionalAcknowledgements();
+
+        assertEquals(15, sharePartition.startOffset());
+        assertTrue(sharePartition.cachedState().isEmpty());
+    }
+
+    @Test
+    void testCommittedRejectIsDeadLetteredAsClientReject() {
+        configureDlqTopic();
+        initialize();
+        AcquiredRecords acquired = acquire().acquiredRecords().get(0);
+        stage(acknowledgements(acquired, (byte) 3)).join();
         verify(dlq, never()).enqueue(any());
+        persisted.get().setStateBatches(List.of(stateBatch(10, 14, RecordState.ARCHIVING, 1)));
+
+        sharePartition.reconcileTransactionalAcknowledgements();
+
+        assertEquals(Set.of(ShareGroupDLQManager.CLIENT_REJECT), deadLetterReasons());
+        assertEquals(15, sharePartition.startOffset());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Errors.class, names = {"INVALID_PRODUCER_EPOCH", "PRODUCER_FENCED", "INVALID_PRODUCER_ID_MAPPING",
+        "INVALID_TXN_STATE", "TRANSACTION_ABORTABLE", "CONCURRENT_TRANSACTIONS"})
+    void testRefusedStagingRollsBackOnlyItsRecords(Errors error) {
+        initialize();
+        AcquiredRecords acquired = acquire().acquiredRecords().get(0);
+        stage(acknowledgements(acquired, 10, 11)).join();
+        when(persister.writeFencedState(any(), any(), eq(TRANSACTION), eq(42L), eq((short) 7)))
+            .thenReturn(CompletableFuture.failedFuture(error.exception()));
+
+        assertFutureThrows(error.exception().getClass(), stage(acknowledgements(acquired, 12, 14)));
+
+        assertEquals(SharePartitionState.ACTIVE, sharePartition.partitionState());
+        verify(listener, never()).onFenced(any());
+        InFlightBatch batch = sharePartition.cachedState().get(10L);
+        for (long offset = 10; offset <= 14; offset++) {
+            assertEquals(offset < 12, batch.offsetState().get(offset).hasOngoingStateTransition());
+        }
+        sharePartition.acknowledge(MEMBER, List.of(new ShareAcknowledgementBatch(12, 14,
+            List.of(AcknowledgeType.RELEASE.id)))).join();
+        assertEquals(3, acquire().count());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1, 10", "4, 11"})
+    void testRefusedStagingAfterExpiredLockReleasesRecords(int deliveryCount, long nextFetchOffset) throws Exception {
+        persisted.get().setStateBatches(List.of(stateBatch(10, 10, RecordState.AVAILABLE, deliveryCount)));
+        initialize();
+        AcquiredRecords acquired = acquire().acquiredRecords().get(0);
+        CompletableFuture<Void> write = new CompletableFuture<>();
+        when(persister.writeFencedState(any(), any(), eq(TRANSACTION), eq(42L), eq((short) 7))).thenReturn(write);
+        CompletableFuture<Void> staged = stage(acknowledgements(acquired, (byte) 1));
+        timer.advanceClock(31000);
+        assertFalse(staged.isDone());
+
+        write.completeExceptionally(Errors.PRODUCER_FENCED.exception());
+
+        assertFutureThrows(ProducerFencedException.class, staged);
+        assertEquals(nextFetchOffset, sharePartition.nextFetchOffset());
+        assertEquals(nextFetchOffset, sharePartition.startOffset());
+        assertEquals(0, sharePartition.deliveryCompleteCount());
+    }
+
+    @Test
+    void testCompletionHintReadsStateOnlyForHeldTransactions() {
+        initialize();
+        AcquiredRecords acquired = acquire().acquiredRecords().get(0);
+        stage(acknowledgements(acquired, (byte) 1)).join();
+        persisted.get().setStateBatches(List.of(stateBatch(10, 14, RecordState.ACKNOWLEDGED, 1)));
+
+        sharePartition.reconcileTransactionalAcknowledgements(Set.of(41L));
+        verify(persister, times(2)).readFencedState(any(), anyInt(), any(), any());
+        assertEquals(10, sharePartition.startOffset());
+
+        sharePartition.reconcileTransactionalAcknowledgements(Set.of(41L, 42L));
+        verify(persister, times(3)).readFencedState(any(), anyInt(), any(), any());
+        assertEquals(15, sharePartition.startOffset());
+    }
+
+    @Test
+    void testCompletionHintDuringReadIsNotLost() {
+        initialize();
+        AcquiredRecords acquired = acquire().acquiredRecords().get(0);
+        stage(acknowledgements(acquired, (byte) 1)).join();
+        ReadShareGroupStateResponseData.PartitionResult beforeCompletion = persisted.get().duplicate();
+        CompletableFuture<ReadShareGroupStateResponseData.PartitionResult> read = new CompletableFuture<>();
+        doReturn(read).doAnswer(ignored -> CompletableFuture.completedFuture(persisted.get().duplicate()))
+            .when(persister).readFencedState(any(), anyInt(), any(), any());
+        sharePartition.reconcileTransactionalAcknowledgements();
+        persisted.get().setStateBatches(List.of(stateBatch(10, 14, RecordState.ACKNOWLEDGED, 1)));
+
+        sharePartition.reconcileTransactionalAcknowledgements(Set.of(42L));
+        read.complete(beforeCompletion);
+
+        assertEquals(15, sharePartition.startOffset());
+    }
+
+    @Test
+    void testChangedStateEpochEvictsSharePartition() {
+        initialize();
+        AcquiredRecords acquired = acquire().acquiredRecords().get(0);
+        stage(acknowledgements(acquired, (byte) 1)).join();
+        persisted.get().setStateEpoch(2);
+
+        sharePartition.reconcileTransactionalAcknowledgements();
+
+        assertEquals(SharePartitionState.FENCED, sharePartition.partitionState());
+        verify(listener).onFenced(sharePartition);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"FENCED_STATE_EPOCH, NOT_LEADER_OR_FOLLOWER", "FENCED_LEADER_EPOCH, NOT_LEADER_OR_FOLLOWER",
+        "NOT_COORDINATOR, COORDINATOR_NOT_AVAILABLE", "COORDINATOR_LOAD_IN_PROGRESS, COORDINATOR_NOT_AVAILABLE",
+        "UNKNOWN_TOPIC_OR_PARTITION, UNKNOWN_TOPIC_OR_PARTITION", "REQUEST_TIMED_OUT, UNKNOWN_SERVER_ERROR"})
+    void testPersisterErrorsAreReportedAsShareFetchErrors(Errors persisterError, Errors expected) {
+        doReturn(CompletableFuture.failedFuture(persisterError.exception()))
+            .when(persister).readFencedState(any(), anyInt(), any(), any());
+        createSharePartition();
+
+        assertFutureThrows(expected.exception().getClass(), sharePartition.maybeInitialize());
+
+        assertEquals(SharePartitionState.FAILED, sharePartition.partitionState());
+    }
+
+    @Test
+    void testFencedAcknowledgementIsReportedAsNotLeader() {
+        initialize();
+        acquire();
+        when(persister.writeFencedState(any(), any(), isNull(), anyLong(), anyShort()))
+            .thenReturn(CompletableFuture.failedFuture(Errors.FENCED_STATE_EPOCH.exception()));
+
+        assertFutureThrows(NotLeaderOrFollowerException.class, sharePartition.acknowledge(MEMBER,
+            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.ACCEPT.id)))));
+    }
+
+    @Test
+    void testEvictedSharePartitionDoesNotClaimWriterGeneration() {
+        CompletableFuture<ReadShareGroupStateResponseData.PartitionResult> read = new CompletableFuture<>();
+        doReturn(read).when(persister).readFencedState(any(), anyInt(), any(), any());
+        createSharePartition();
+        CompletableFuture<Void> initialized = sharePartition.maybeInitialize();
+
+        sharePartition.markFenced();
+        read.complete(persisted.get().duplicate());
+
+        assertFutureThrows(NotLeaderOrFollowerException.class, initialized);
+        verify(persister).readFencedState(any(), anyInt(), any(), any());
     }
 
     @Test
@@ -345,6 +592,19 @@ class SharePartitionTransactionalTest {
     }
 
     @Test
+    void testPlainAcknowledgementsWithNoOpStatePersister() {
+        createSharePartition(new NoOpStatePersister());
+        sharePartition.maybeInitialize().join();
+        AcquiredRecords acquired = acquire().acquiredRecords().get(0);
+
+        sharePartition.acknowledge(MEMBER, List.of(new ShareAcknowledgementBatch(10, 14,
+            List.of(AcknowledgeType.ACCEPT.id)))).join();
+
+        assertEquals(15, sharePartition.startOffset());
+        assertFutureThrows(InvalidRecordStateException.class, stage(acknowledgements(acquired, (byte) 1)));
+    }
+
+    @Test
     void testRestoreRejectsPendingRangeBeforePersistedFrontier() {
         persisted.get().setStartOffset(12).setPendingTransactions(List.of(new ReadShareGroupStateResponseData.PendingTransaction()
             .setTransactionalId(TRANSACTION).setProducerId(42).setProducerEpoch((short) 7)
@@ -380,10 +640,14 @@ class SharePartitionTransactionalTest {
     }
 
     private void createSharePartition() {
+        createSharePartition(persister);
+    }
+
+    private void createSharePartition(Persister persister) {
         sharePartition = new SharePartition(GROUP, PARTITION, 0, 100, 5, 30000, timer, timer.time(), persister,
             metadataProvider, ignored -> { },
-            new ShareGroupConfigProvider(mock(GroupConfigManager.class)), SharePartitionState.EMPTY,
-            mock(SharePartitionListener.class), mock(SharePartitionMetrics.class), () -> false, dlq, () -> true);
+            new ShareGroupConfigProvider(groupConfigManager), SharePartitionState.EMPTY,
+            listener, mock(SharePartitionMetrics.class), () -> true, dlq, () -> true);
     }
 
     private ShareAcquiredRecords acquire() {
@@ -404,6 +668,36 @@ class SharePartitionTransactionalTest {
         return List.of(new TxnShareAcknowledgeRequestData.AcknowledgementBatch()
             .setFirstOffset(acquired.firstOffset()).setLastOffset(acquired.lastOffset())
             .setAcquisitionId(acquired.acquisitionId()).setAcknowledgeTypes(List.of(type)));
+    }
+
+    private List<TxnShareAcknowledgeRequestData.AcknowledgementBatch> acknowledgements(AcquiredRecords acquired, long first, long last) {
+        return List.of(new TxnShareAcknowledgeRequestData.AcknowledgementBatch().setFirstOffset(first).setLastOffset(last)
+            .setAcquisitionId(acquired.acquisitionId()).setAcknowledgeTypes(List.of(AcknowledgeType.ACCEPT.id)));
+    }
+
+    private List<WriteShareGroupStateRequestData.PartitionData> plainWrites() {
+        ArgumentCaptor<WriteShareGroupStateRequestData.PartitionData> data =
+            ArgumentCaptor.forClass(WriteShareGroupStateRequestData.PartitionData.class);
+        verify(persister, atLeastOnce()).writeFencedState(any(), data.capture(), isNull(), eq(-1L), eq((short) -1));
+        return data.getAllValues();
+    }
+
+    private WriteShareGroupStateRequestData.PartitionData plainWrite() {
+        List<WriteShareGroupStateRequestData.PartitionData> writes = plainWrites();
+        assertEquals(1, writes.size());
+        return writes.get(0);
+    }
+
+    private void configureDlqTopic() {
+        GroupConfig groupConfig = mock(GroupConfig.class);
+        when(groupConfig.errorsDLQTopicName()).thenReturn("dlq");
+        when(groupConfigManager.groupConfig(GROUP)).thenReturn(Optional.of(groupConfig));
+    }
+
+    private Set<Throwable> deadLetterReasons() {
+        ArgumentCaptor<ShareGroupDLQRecordParameter> records = ArgumentCaptor.forClass(ShareGroupDLQRecordParameter.class);
+        verify(dlq, atLeastOnce()).enqueue(records.capture());
+        return records.getAllValues().stream().map(record -> record.cause().orElseThrow()).collect(Collectors.toSet());
     }
 
     private ReadShareGroupStateResponseData.StateBatch stateBatch(long first, long last, RecordState state, int count) {

@@ -84,12 +84,16 @@ public class InFlightState {
         this.acquisitionId = Objects.requireNonNull(acquisitionId);
     }
 
+    /**
+     * Complete the pending transition of a transactional acknowledgement.
+     *
+     * @param outcome The committed state, or ACQUIRED if the transaction aborted and the caller will release the records.
+     */
     public void completeTransactionalTransition(RecordState outcome) {
         if (!hasOngoingStateTransition()) {
             throw new IllegalStateException("No transactional transition is pending");
         }
-        if (outcome != RecordState.AVAILABLE && outcome != RecordState.ACKNOWLEDGED &&
-            outcome != RecordState.ARCHIVING && outcome != RecordState.ARCHIVED) {
+        if (outcome == RecordState.AVAILABLE) {
             throw new IllegalArgumentException("Invalid transactional outcome: " + outcome);
         }
         state = outcome;

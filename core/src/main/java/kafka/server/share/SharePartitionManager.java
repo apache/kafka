@@ -94,6 +94,11 @@ public class SharePartitionManager implements AutoCloseable {
     private final SharePartitionCache partitionCache;
 
     /**
+     * The acknowledge type of offsets which have no record.
+     */
+    private static final byte GAP = 0;
+
+    /**
      * The replica manager is used to fetch messages from the log.
      */
     private final ReplicaManager replicaManager;
@@ -458,19 +463,62 @@ public class SharePartitionManager implements AutoCloseable {
         if (sharePartition == null) {
             return CompletableFuture.failedFuture(Errors.NOT_LEADER_OR_FOLLOWER.exception());
         }
-        return sharePartition.acknowledgeTransactional(memberId, transactionalId, producerId, producerEpoch, batches)
-            .whenComplete((ignored, failure) -> {
-                if (failure != null && isFencedSharePartitionError(Errors.maybeUnwrapException(failure))) {
-                    closeRemovedSharePartition(key, partitionCache.remove(key, sharePartition), metadataProvider, delayedRequestNotifier);
-                }
-            });
+        List<ShareAcknowledgementBatch> gaps = new ArrayList<>();
+        List<AcknowledgementBatch> records = new ArrayList<>();
+        batches.forEach(batch -> splitGaps(batch, gaps, records));
+        if (gaps.isEmpty()) {
+            return sharePartition.acknowledgeTransactional(memberId, transactionalId, producerId, producerEpoch, batches);
+        }
+        // Gaps have no records, so they are not part of the transaction and do not decide its result.
+        CompletableFuture<Void> acknowledgedGaps = sharePartition.acknowledge(memberId, gaps);
+        acknowledgedGaps.whenComplete((ignored, throwable) -> {
+            if (throwable != null) {
+                log.debug("Failed to acknowledge gaps for share partition with key {}", key, throwable);
+                fencedSharePartitionHandler().accept(key, throwable);
+            }
+        });
+        return records.isEmpty() ? acknowledgedGaps :
+            sharePartition.acknowledgeTransactional(memberId, transactionalId, producerId, producerEpoch, records);
     }
 
-    public void reconcileTransactionalAcknowledgements() {
+    private static void splitGaps(AcknowledgementBatch batch, List<ShareAcknowledgementBatch> gaps, List<AcknowledgementBatch> records) {
+        List<Byte> types = batch.acknowledgeTypes();
+        long offsets = batch.lastOffset() - batch.firstOffset() + 1;
+        // A malformed batch is refused together with the records.
+        if (!types.contains(GAP) || offsets < 1 || (types.size() != 1 && types.size() != offsets)) {
+            records.add(batch);
+            return;
+        }
+        if (types.size() == 1) {
+            gaps.add(new ShareAcknowledgementBatch(batch.firstOffset(), batch.lastOffset(), types));
+            return;
+        }
+        int start = 0;
+        for (int end = 1; end <= types.size(); end++) {
+            boolean isGap = types.get(start) == GAP;
+            if (end < types.size() && isGap == (types.get(end) == GAP)) continue;
+            long firstOffset = batch.firstOffset() + start;
+            long lastOffset = batch.firstOffset() + end - 1;
+            if (isGap) {
+                gaps.add(new ShareAcknowledgementBatch(firstOffset, lastOffset, List.of(GAP)));
+            } else {
+                records.add(batch.duplicate().setFirstOffset(firstOffset).setLastOffset(lastOffset)
+                    .setAcknowledgeTypes(types.subList(start, end)));
+            }
+            start = end;
+        }
+    }
+
+    /**
+     * Handles the hint that transactions completed on the share coordinator.
+     *
+     * @param completedProducerIds The producer ids of the completed transactions.
+     */
+    public void reconcileTransactionalAcknowledgements(Set<Long> completedProducerIds) {
         partitionCache.cachedSharePartitionKeys().forEach(key -> {
             SharePartition partition = partitionCache.get(key);
             if (partition != null) {
-                partition.reconcileTransactionalAcknowledgements();
+                partition.reconcileTransactionalAcknowledgements(completedProducerIds);
             }
         });
     }
@@ -849,7 +897,7 @@ public class SharePartitionManager implements AutoCloseable {
             final boolean initialized = initializationFuture.isDone();
             initializationFuture.whenComplete((result, throwable) -> {
                 if (throwable != null) {
-                    handleInitializationException(sharePartitionKey, shareFetch, throwable);
+                    handleInitializationException(sharePartitionKey, sharePartition, shareFetch, throwable);
                 }
                 // Though the share partition is initialized asynchronously, but if already initialized or
                 // errored then future should be completed immediately. If the initialization is not completed
@@ -916,6 +964,7 @@ public class SharePartitionManager implements AutoCloseable {
 
     private void handleInitializationException(
             SharePartitionKey sharePartitionKey,
+            SharePartition sharePartition,
             ShareFetch shareFetch,
             Throwable throwable) {
         if (throwable instanceof LeaderNotAvailableException) {
@@ -926,8 +975,9 @@ public class SharePartitionManager implements AutoCloseable {
             return;
         }
 
-        // Remove the partition from the cache as it's failed to initialize.
-        removeSharePartitionFromCache(sharePartitionKey, partitionCache, metadataProvider, delayedRequestNotifier);
+        // Remove the partition from the cache as it's failed to initialize. The cache can already hold a newer instance.
+        closeRemovedSharePartition(sharePartitionKey, partitionCache.remove(sharePartitionKey, sharePartition),
+            metadataProvider, delayedRequestNotifier);
         // The partition initialization failed, so add the partition to the erroneous partitions.
         log.debug("Error initializing share partition with key {}", sharePartitionKey, throwable);
         shareFetch.addErroneous(sharePartitionKey.topicIdPartition(), throwable);
@@ -941,7 +991,8 @@ public class SharePartitionManager implements AutoCloseable {
      */
     private BiConsumer<SharePartitionKey, Throwable> fencedSharePartitionHandler() {
         return (sharePartitionKey, throwable) -> {
-            if (isFencedSharePartitionError(throwable)) {
+            if (throwable instanceof NotLeaderOrFollowerException || throwable instanceof FencedStateEpochException ||
+                throwable instanceof GroupIdNotFoundException || throwable instanceof UnknownTopicOrPartitionException) {
                 log.info("The share partition with key {} is fenced: {}", sharePartitionKey, throwable.getMessage());
                 // The share partition is fenced hence remove the partition from map and let the client retry.
                 // But surface the error to the client so client might take some action i.e. re-fetch
@@ -949,11 +1000,6 @@ public class SharePartitionManager implements AutoCloseable {
                 removeSharePartitionFromCache(sharePartitionKey, partitionCache, metadataProvider, delayedRequestNotifier);
             }
         };
-    }
-
-    private static boolean isFencedSharePartitionError(Throwable error) {
-        return error instanceof NotLeaderOrFollowerException || error instanceof FencedStateEpochException ||
-            error instanceof GroupIdNotFoundException || error instanceof UnknownTopicOrPartitionException;
     }
 
     private SharePartitionKey sharePartitionKey(String groupId, TopicIdPartition topicIdPartition) {
@@ -1052,6 +1098,15 @@ public class SharePartitionManager implements AutoCloseable {
             log.debug("The share partition becoming follower listener is invoked for the topic-partition: {}, share-partition: {}",
                 topicPartition, sharePartitionKey);
             onUpdate(topicPartition);
+        }
+
+        /**
+         * Invoked when the share partition fenced itself. A newer instance for the same key is left in the cache.
+         */
+        void onFenced(SharePartition sharePartition) {
+            log.info("The share partition with key {} fenced itself", sharePartitionKey);
+            closeRemovedSharePartition(sharePartitionKey, partitionCache.remove(sharePartitionKey, sharePartition),
+                metadataProvider, delayedRequestNotifier);
         }
 
         private void onUpdate(TopicPartition topicPartition) {

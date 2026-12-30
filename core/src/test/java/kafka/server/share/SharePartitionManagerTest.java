@@ -39,6 +39,7 @@ import org.apache.kafka.common.errors.ShareSessionNotFoundException;
 import org.apache.kafka.common.message.ShareAcknowledgeResponseData;
 import org.apache.kafka.common.message.ShareFetchResponseData;
 import org.apache.kafka.common.message.ShareFetchResponseData.PartitionData;
+import org.apache.kafka.common.message.TxnShareAcknowledgeRequestData.AcknowledgementBatch;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.ObjectSerializationCache;
@@ -144,10 +145,12 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyShort;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -1673,6 +1676,92 @@ public class SharePartitionManagerTest {
     }
 
     @Test
+    public void testAcknowledgeTransactionalAppliesGapsOutsideTransaction() {
+        TopicIdPartition tp = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
+        SharePartition sp = mock(SharePartition.class);
+        when(sp.acknowledge(any(), any())).thenReturn(CompletableFuture.failedFuture(new InvalidRecordStateException("gap")));
+        when(sp.acknowledgeTransactional(any(), any(), anyLong(), anyShort(), any())).thenReturn(CompletableFuture.completedFuture(null));
+        Uuid acquisitionId = Uuid.randomUuid();
+
+        acknowledgeTransactional(tp, sp, List.of(
+            transactionalBatch(acquisitionId, 10, 14, 1, 0, 0, 3, 1),
+            transactionalBatch(acquisitionId, 20, 24, 0),
+            transactionalBatch(acquisitionId, 30, 34, 1))).join();
+
+        verify(sp).acknowledge("member", List.of(
+            new ShareAcknowledgementBatch(11, 12, List.of((byte) 0)),
+            new ShareAcknowledgementBatch(20, 24, List.of((byte) 0))));
+        verify(sp).acknowledgeTransactional("member", "txn", 42L, (short) 7, List.of(
+            transactionalBatch(acquisitionId, 10, 10, 1),
+            transactionalBatch(acquisitionId, 13, 14, 3, 1),
+            transactionalBatch(acquisitionId, 30, 34, 1)));
+    }
+
+    @Test
+    public void testAcknowledgeTransactionalWithOnlyGapsReturnsTheirResult() {
+        TopicIdPartition tp = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
+        SharePartition sp = mock(SharePartition.class);
+        when(sp.acknowledge(any(), any())).thenReturn(CompletableFuture.failedFuture(new InvalidRecordStateException("gap")));
+
+        CompletableFuture<Void> result = acknowledgeTransactional(tp, sp,
+            List.of(transactionalBatch(Uuid.randomUuid(), 10, 14, 0)));
+
+        TestUtils.assertFutureThrows(InvalidRecordStateException.class, result);
+        verify(sp, never()).acknowledgeTransactional(any(), any(), anyLong(), anyShort(), any());
+    }
+
+    @Test
+    public void testAcknowledgeTransactionalDoesNotSplitMalformedBatches() {
+        TopicIdPartition tp = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
+        SharePartition sp = mock(SharePartition.class);
+        when(sp.acknowledgeTransactional(any(), any(), anyLong(), anyShort(), any()))
+            .thenReturn(CompletableFuture.failedFuture(new InvalidRecordStateException("malformed")));
+        List<AcknowledgementBatch> batches = List.of(
+            transactionalBatch(Uuid.randomUuid(), 10, 14, 0, 1),
+            transactionalBatch(Uuid.randomUuid(), 14, 10, 0));
+
+        TestUtils.assertFutureThrows(InvalidRecordStateException.class, acknowledgeTransactional(tp, sp, batches));
+
+        verify(sp).acknowledgeTransactional("member", "txn", 42L, (short) 7, batches);
+        verify(sp, never()).acknowledge(any(), any());
+    }
+
+    @Test
+    public void testAcknowledgeTransactionalUnknownSharePartition() {
+        sharePartitionManager = SharePartitionManagerBuilder.builder().withBrokerTopicStats(brokerTopicStats).build();
+
+        TestUtils.assertFutureThrows(NotLeaderOrFollowerException.class, sharePartitionManager.acknowledgeTransactional("grp",
+            "member", new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0)), "txn", 42L, (short) 7,
+            List.of(transactionalBatch(Uuid.randomUuid(), 10, 14, 1))));
+    }
+
+    @Test
+    public void testFailedInitializationKeepsNewerSharePartition() {
+        String groupId = "grp";
+        TopicIdPartition tp = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
+        SharePartitionKey key = new SharePartitionKey(groupId, tp);
+        SharePartition failed = mock(SharePartition.class);
+        SharePartition newer = mock(SharePartition.class);
+        CompletableFuture<Void> initialization = new CompletableFuture<>();
+        when(failed.maybeInitialize()).thenReturn(initialization);
+        SharePartitionCache partitionCache = new SharePartitionCache();
+        partitionCache.put(key, failed);
+        sharePartitionManager = SharePartitionManagerBuilder.builder()
+            .withPartitionCache(partitionCache)
+            .withReplicaManager(mockReplicaManager)
+            .withBrokerTopicStats(brokerTopicStats)
+            .build();
+        sharePartitionManager.fetchMessages(groupId, Uuid.randomUuid().toString(), FETCH_PARAMS, BATCH_OPTIMIZED,
+            MAX_FETCH_RECORDS, BATCH_SIZE, List.of(tp));
+
+        partitionCache.put(key, newer);
+        initialization.completeExceptionally(new NotLeaderOrFollowerException("fenced"));
+
+        assertEquals(newer, partitionCache.get(key));
+        verify(newer, never()).markFenced();
+    }
+
+    @Test
     public void testAcknowledgeMultiplePartition() throws Exception {
         String groupId = "grp";
         String memberId = Uuid.randomUuid().toString();
@@ -3028,6 +3117,47 @@ public class SharePartitionManagerTest {
     }
 
     @Test
+    public void testSharePartitionListenerOnFenced() {
+        SharePartitionKey sharePartitionKey = new SharePartitionKey("grp",
+            new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0)));
+        SharePartitionCache partitionCache = new SharePartitionCache();
+        SharePartition fenced = mock(SharePartition.class);
+        SharePartition newer = mock(SharePartition.class);
+        SharePartitionListener partitionListener = new SharePartitionListener(sharePartitionKey,
+            new ReplicaManagerPartitionMetadataProvider(mockReplicaManager),
+            mockReplicaManager::completeDelayedShareFetchRequest, partitionCache);
+
+        partitionCache.put(sharePartitionKey, newer);
+        partitionListener.onFenced(fenced);
+        assertEquals(newer, partitionCache.get(sharePartitionKey));
+        verify(fenced, never()).markFenced();
+
+        partitionCache.put(sharePartitionKey, fenced);
+        partitionListener.onFenced(fenced);
+        assertTrue(partitionCache.isEmpty());
+        verify(fenced).markFenced();
+        verify(newer, never()).markFenced();
+    }
+
+    @Test
+    public void testTransactionCompletionReachesCachedSharePartitions() {
+        SharePartition sp0 = mock(SharePartition.class);
+        SharePartition sp1 = mock(SharePartition.class);
+        SharePartitionCache partitionCache = new SharePartitionCache();
+        partitionCache.put(new SharePartitionKey("grp0", new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0))), sp0);
+        partitionCache.put(new SharePartitionKey("grp1", new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 1))), sp1);
+        sharePartitionManager = SharePartitionManagerBuilder.builder()
+            .withPartitionCache(partitionCache)
+            .withBrokerTopicStats(brokerTopicStats)
+            .build();
+
+        sharePartitionManager.reconcileTransactionalAcknowledgements(Set.of(42L));
+
+        verify(sp0).reconcileTransactionalAcknowledgements(Set.of(42L));
+        verify(sp1).reconcileTransactionalAcknowledgements(Set.of(42L));
+    }
+
+    @Test
     public void testFetchMessagesPreservesPartitionOrder() {
         String groupId = "grp";
         Uuid memberId1 = Uuid.randomUuid();
@@ -3364,6 +3494,21 @@ public class SharePartitionManagerTest {
         TestUtils.waitForCondition(
             () -> Thread.getAllStackTraces().keySet().stream().noneMatch(t -> t.getName().contains(TIMER_NAME_PREFIX)),
             "Found unexpected reaper threads with name containing: " + TIMER_NAME_PREFIX);
+    }
+
+    private CompletableFuture<Void> acknowledgeTransactional(TopicIdPartition tp, SharePartition sp, List<AcknowledgementBatch> batches) {
+        SharePartitionCache partitionCache = new SharePartitionCache();
+        partitionCache.put(new SharePartitionKey("grp", tp), sp);
+        sharePartitionManager = SharePartitionManagerBuilder.builder()
+            .withPartitionCache(partitionCache)
+            .withBrokerTopicStats(brokerTopicStats)
+            .build();
+        return sharePartitionManager.acknowledgeTransactional("grp", "member", tp, "txn", 42L, (short) 7, batches);
+    }
+
+    private static AcknowledgementBatch transactionalBatch(Uuid acquisitionId, long firstOffset, long lastOffset, int... types) {
+        return new AcknowledgementBatch().setFirstOffset(firstOffset).setLastOffset(lastOffset).setAcquisitionId(acquisitionId)
+            .setAcknowledgeTypes(IntStream.of(types).mapToObj(type -> (byte) type).toList());
     }
 
     private void testSharePartitionListener(

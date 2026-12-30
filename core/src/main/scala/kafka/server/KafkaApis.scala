@@ -3866,18 +3866,14 @@ class KafkaApis(val requestChannel: RequestChannel,
   }
 
   def handleTxnCompleteRequest(request: Request): Unit = {
-    val complete = request.body(classOf[TxnCompleteRequest])
-    if (!authorizeClusterOperation(request, CLUSTER_ACTION)) {
-      requestHelper.sendResponseExemptThrottle(request,
-        complete.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, Errors.CLUSTER_AUTHORIZATION_FAILED.exception))
-    } else {
-      sharePartitionManager.reconcileTransactionalAcknowledgements()
-      val response = new TxnCompleteResponseData().setTransactions(complete.data.transactions.asScala.map { transaction =>
-        new TxnCompleteResponseData.TxnCompleteTransactionResponse()
-          .setProducerId(transaction.producerId).setProducerEpoch(transaction.producerEpoch)
-      }.asJava)
-      requestHelper.sendResponseExemptThrottle(request, new TxnCompleteResponse(response))
-    }
+    authHelper.authorizeClusterOperation(request, CLUSTER_ACTION)
+    val transactions = request.body(classOf[TxnCompleteRequest]).data.transactions.asScala
+    sharePartitionManager.reconcileTransactionalAcknowledgements(transactions.map(transaction => Long.box(transaction.producerId)).toSet.asJava)
+    val response = new TxnCompleteResponseData().setTransactions(transactions.map { transaction =>
+      new TxnCompleteResponseData.TxnCompleteTransactionResponse().setTransactionalId(transaction.transactionalId)
+        .setProducerId(transaction.producerId).setProducerEpoch(transaction.producerEpoch)
+    }.asJava)
+    requestHelper.sendResponseExemptThrottle(request, new TxnCompleteResponse(response))
   }
 
   def handleInitializeShareGroupStateRequest(request: Request): CompletableFuture[Unit] = {
