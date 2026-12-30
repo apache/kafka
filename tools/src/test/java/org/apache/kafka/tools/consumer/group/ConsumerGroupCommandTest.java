@@ -75,6 +75,14 @@ public class ConsumerGroupCommandTest {
     }
 
     @Test
+    public void testRepeatedOptionPrintsUsageAndReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ConsumerGroupCommand.mainNoExit(
+            new String[]{"--bootstrap-server", DUMMY_BOOTSTRAP_SERVERS, "--validate-regex", "a", "--validate-regex", "b"})));
+        assertTrue(err.contains("Found multiple arguments for option validate-regex"), err);
+        assertTrue(err.contains("--version"), err);
+    }
+
+    @Test
     public void testCommandFailureIsReportedAndReturnsZero() {
         String out = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, ConsumerGroupCommand.mainNoExit(
             new String[]{"--bootstrap-server", DUMMY_BOOTSTRAP_SERVERS, "--command-config", "/no/such/file", "--list"})));

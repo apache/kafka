@@ -79,6 +79,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import joptsimple.OptionException;
 import joptsimple.OptionSpec;
 
 public class ConsumerGroupCommand {
@@ -90,8 +91,9 @@ public class ConsumerGroupCommand {
     }
 
     static int mainNoExit(String[] args) {
+        ConsumerGroupCommandOptions opts = null;
         try {
-            ConsumerGroupCommandOptions opts = ConsumerGroupCommandOptions.fromArgs(args);
+            opts = ConsumerGroupCommandOptions.fromArgs(args);
             List<OptionSpec<?>> actions = List.of(
                 opts.listOpt,
                 opts.describeOpt,
@@ -119,6 +121,13 @@ public class ConsumerGroupCommand {
             }
             return 0;
         } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage());
+            return 1;
+        } catch (OptionException e) {
+            // Raised when the value of an option is read, for example if the option is repeated.
+            if (opts != null) {
+                CommandLineUtils.printUsage(opts.parser);
+            }
             System.err.println(e.getMessage());
             return 1;
         }

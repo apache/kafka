@@ -324,6 +324,21 @@ public class TopicCommandTest {
     }
 
     @Test
+    public void testErrorBeforeExecutionIsPrintedToStandardError() {
+        assertErrorBeforeExecution("bogus is not a recognized option",
+            "--bootstrap-server", bootstrapServer, "--list", "--bogus");
+        assertErrorBeforeExecution("/no/such/file",
+            "--bootstrap-server", bootstrapServer, "--list", "--command-config", "/no/such/file");
+    }
+
+    private void assertErrorBeforeExecution(String expectedMessage, String... args) {
+        Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(
+            () -> assertEquals(1, TopicCommand.mainNoExit(args)));
+        assertTrue(output.getValue().startsWith(expectedMessage), output.getValue());
+        assertEquals("", output.getKey());
+    }
+
+    @Test
     public void testIllegalArgumentDuringExecutionIsNotReportedAsUsageError() {
         try (LogCaptureAppender appender = LogCaptureAppender.createAndRegister()) {
             // The broker id is not a number, which is only found out after the arguments have been checked.

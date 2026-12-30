@@ -50,6 +50,15 @@ public class ClientMetricsCommandTest {
     private final String clientMetricsName = "cm";
 
     @Test
+    public void testMissingCommandConfigFileIsPrintedToStandardError() {
+        Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(
+            () -> assertEquals(1, ClientMetricsCommand.mainNoExit(
+                "--bootstrap-server", bootstrapServer, "--list", "--command-config", "/no/such/file")));
+        assertTrue(output.getValue().startsWith("/no/such/file"), output.getValue());
+        assertEquals("", output.getKey());
+    }
+
+    @Test
     public void testOptionsNoActionFails() {
         assertInvalidOptions(new String[] {"--bootstrap-server", bootstrapServer});
     }

@@ -954,6 +954,14 @@ public class StreamsGroupCommandTest {
     }
 
     @Test
+    public void testRepeatedOptionPrintsUsageAndReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, StreamsGroupCommand.execute(
+            new String[]{"--bootstrap-server", BOOTSTRAP_SERVERS, "--list", "--timeout", "1", "--timeout", "2"})));
+        assertTrue(err.contains("Found multiple arguments for option timeout"), err);
+        assertTrue(err.contains("--version"), err);
+    }
+
+    @Test
     public void testExitCodeOnIllegalArguments() {
         String[] args = new String[]{"--bootstrap-server", BOOTSTRAP_SERVERS};
         assertEquals(1, StreamsGroupCommand.execute(args));

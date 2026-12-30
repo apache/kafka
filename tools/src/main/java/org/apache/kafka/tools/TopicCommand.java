@@ -89,8 +89,7 @@ public abstract class TopicCommand {
     // Visible for testing
     static int mainNoExit(String... args) {
         try {
-            execute(args);
-            return 0;
+            return execute(args);
         } catch (CommandLineUtils.HelpOrVersionException e) {
             if (e.getMessage() != null) {
                 System.err.println(e.getMessage());
@@ -99,18 +98,18 @@ public abstract class TopicCommand {
         } catch (CommandLineUtils.UsageException e) {
             System.err.println(e.getMessage());
             return 1;
-        } catch (ExecutionException e) {
-            printException(Objects.requireNonNullElse(e.getCause(), e));
-            return 1;
         } catch (Throwable e) {
-            printException(e);
+            System.err.println(e.getMessage());
+            System.err.println(Utils.stackTrace(e));
             return 1;
         }
     }
 
-    static void execute(String... args) throws Exception {
+    static int execute(String... args) throws Exception {
         TopicCommandOptions opts = new TopicCommandOptions(args);
-        try (TopicService topicService = new TopicService(opts.commandConfig(), opts.bootstrapServer())) {
+        TopicService topicService = new TopicService(opts.commandConfig(), opts.bootstrapServer());
+        int exitCode = 0;
+        try {
             if (opts.hasCreateOption()) {
                 topicService.createTopic(opts);
             } else if (opts.hasAlterOption()) {
@@ -122,7 +121,17 @@ public abstract class TopicCommand {
             } else if (opts.hasDeleteOption()) {
                 topicService.deleteTopic(opts);
             }
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            printException(Objects.requireNonNullElse(cause, e));
+            exitCode = 1;
+        } catch (Throwable e) {
+            printException(e);
+            exitCode = 1;
+        } finally {
+            topicService.close();
         }
+        return exitCode;
     }
 
     private static void printException(Throwable e) {

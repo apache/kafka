@@ -85,6 +85,15 @@ public class GroupsCommandTest {
     }
 
     @Test
+    public void testMissingCommandConfigFileIsPrintedToStandardError() {
+        Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(
+            () -> assertEquals(1, GroupsCommand.mainNoExit(
+                "--bootstrap-server", bootstrapServer, "--list", "--command-config", "/no/such/file")));
+        assertTrue(output.getValue().startsWith("/no/such/file"), output.getValue());
+        assertEquals("", output.getKey());
+    }
+
+    @Test
     public void testOptionsNoActionFails() {
         assertInitializeInvalidOptionsExitCode(1,
                 new String[] {"--bootstrap-server", bootstrapServer});

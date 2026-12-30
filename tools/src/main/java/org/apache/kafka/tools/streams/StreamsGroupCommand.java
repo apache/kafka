@@ -95,9 +95,10 @@ public class StreamsGroupCommand {
     }
 
     public static int execute(String[] args) {
+        StreamsGroupCommandOptions opts = null;
         int exitCode = 0;
         try {
-            StreamsGroupCommandOptions opts = new StreamsGroupCommandOptions(args);
+            opts = new StreamsGroupCommandOptions(args);
             opts.checkArgs();
             // should have exactly one action
             long numberOfActions = Stream.of(
@@ -116,7 +117,14 @@ public class StreamsGroupCommand {
             if (e.getMessage() != null) {
                 System.err.println(e.getMessage());
             }
-        } catch (IllegalArgumentException | OptionException e) {
+        } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage());
+            exitCode = 1;
+        } catch (OptionException e) {
+            // Raised when the value of an option is read, for example if the option is repeated.
+            if (opts != null) {
+                CommandLineUtils.printUsage(opts.parser);
+            }
             System.err.println(e.getMessage());
             exitCode = 1;
         } catch (Throwable e) {

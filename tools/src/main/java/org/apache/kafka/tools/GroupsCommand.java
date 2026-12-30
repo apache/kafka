@@ -54,8 +54,7 @@ public class GroupsCommand {
 
     static int mainNoExit(String... args) {
         try {
-            execute(args);
-            return 0;
+            return execute(args);
         } catch (CommandLineUtils.HelpOrVersionException e) {
             if (e.getMessage() != null) {
                 System.err.println(e.getMessage());
@@ -64,26 +63,33 @@ public class GroupsCommand {
         } catch (CommandLineUtils.UsageException e) {
             System.err.println(e.getMessage());
             return 1;
-        } catch (ExecutionException e) {
-            printException(Objects.requireNonNullElse(e.getCause(), e));
-            return 1;
         } catch (Throwable e) {
-            printException(e);
+            System.err.println(e.getMessage());
+            System.err.println(Utils.stackTrace(e));
             return 1;
         }
     }
 
-    static void execute(String... args) throws Exception {
+    static int execute(String... args) throws Exception {
         GroupsCommandOptions opts = new GroupsCommandOptions(args);
 
         Properties config = opts.commandConfig();
         config.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, opts.bootstrapServer());
 
+        int exitCode = 0;
         try (GroupsService service = new GroupsService(config)) {
             if (opts.hasListOption()) {
                 service.listGroups(opts);
             }
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            printException(Objects.requireNonNullElse(cause, e));
+            exitCode = 1;
+        } catch (Throwable t) {
+            printException(t);
+            exitCode = 1;
         }
+        return exitCode;
     }
 
     public static class GroupsService implements AutoCloseable {

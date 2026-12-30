@@ -70,6 +70,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import joptsimple.OptionException;
 
 public class ShareGroupCommand {
 
@@ -80,8 +81,9 @@ public class ShareGroupCommand {
     }
 
     static int mainNoExit(String[] args) {
+        ShareGroupCommandOptions opts = null;
         try {
-            ShareGroupCommandOptions opts = new ShareGroupCommandOptions(args);
+            opts = new ShareGroupCommandOptions(args);
             opts.checkArgs();
 
             // should have exactly one action
@@ -99,6 +101,13 @@ public class ShareGroupCommand {
             }
             return 0;
         } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage());
+            return 1;
+        } catch (OptionException e) {
+            // Raised when the value of an option is read, for example if the option is repeated.
+            if (opts != null) {
+                CommandLineUtils.printUsage(opts.parser);
+            }
             System.err.println(e.getMessage());
             return 1;
         }
