@@ -19,6 +19,9 @@ org.apache.kafka.common.test.KafkaClusterTestKitTest:
 - testRestartClusterFromSpecificBaseDir
 org.apache.kafka.common.test.KafkaClusterThreadFactoryTest:
 - testGetThreadIds
+org.apache.kafka.common.test.PreboundSocketFactoryManagerTest:
+- testOpenSocketWithNonZeroPortOnFirstStart
+- testReopenSocket
 org.apache.kafka.common.test.TestKitNodeTest:
 - testListenerName
 - testMixedSslSecurityProtocolIsNotSupported

@@ -20,6 +20,7 @@ org.apache.kafka.clients.CreateTopicsRequestWithPolicyTest:
 org.apache.kafka.clients.MetadataVersionIntegrationTest:
 - testBasicMetadataVersionUpgrade
 - testDefaultIsLatestVersion
+- testUpdateMetadataVersion
 - testUpgradeSameVersion
 org.apache.kafka.clients.MetricsDuringTopicCreationDeletionTest:
 - testMetricsDuringTopicCreateDelete
@@ -82,6 +83,8 @@ org.apache.kafka.clients.admin.AlterConfigsIntegrationTest:
 - testAlterConfigsWithConfigProvidersForLongConfig
 - testAlterConfigsWithConfigProvidersForPerBrokerIntConfig
 - testAlterConfigsWithConfigProvidersWithoutAcls
+- testIncrementalAlterConfigs
+- testSetLog4jConfigurations
 org.apache.kafka.clients.admin.AutoTopicCreationTest:
 - testAutoCreateTopicWithDefaultConfig
 - testAutoCreateTopicWithExplicitBrokerConfig
@@ -89,6 +92,7 @@ org.apache.kafka.clients.admin.AutoTopicCreationTest:
 - testAutoCreateTopicWithMixedConfig
 org.apache.kafka.clients.admin.ClientTelemetryTest:
 - testClientInstanceId
+- testClientInstanceIdDeprecated
 - testMetrics
 - testTelemetryApisAreInaccessibleWithoutExporter
 org.apache.kafka.clients.admin.ConcurrentListOffsetsRequestTest:
@@ -127,6 +131,8 @@ org.apache.kafka.clients.admin.DescribeFeaturesTest:
 - testDescribeKRaftVersion
 - testSendRequestToWrongNodeType
 - testUnstableApiVersions
+org.apache.kafka.clients.admin.DescribeMetadataQuorumTest:
+- testDescribeQuorumRequestToBrokers
 org.apache.kafka.clients.admin.DescribeProducersWithBrokerIdTest:
 - testDescribeProducersDefaultRoutesToLeader
 - testDescribeProducersFromFollower

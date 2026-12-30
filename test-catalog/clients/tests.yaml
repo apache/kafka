@@ -354,6 +354,7 @@ org.apache.kafka.clients.admin.KafkaAdminClientTest:
 - testCalcTimeoutMsRemainingAsInt
 - testCallFailWithUnsupportedVersionExceptionDoesNotHaveConcurrentModificationException
 - testClientInstanceId
+- testClientInstanceIdDeprecated
 - testClientInstanceIdInvalidTimeout
 - testClientInstanceIdIsPassedToTheNetworkClient
 - testClientInstanceIdNoTelemetryReporterRegistered
@@ -917,6 +918,7 @@ org.apache.kafka.clients.consumer.KafkaConsumerTest:
 - testClassicConsumerPassesTheClientInstanceIdToTheNetworkClient
 - testClassicProtocolLogsRecommendationToTryConsumerProtocol
 - testClientInstanceId
+- testClientInstanceIdDeprecated
 - testClientInstanceIdInvalidTimeout
 - testClientInstanceIdNoTelemetryReporterRegistered
 - testCloseAfterNullRebalanceListenerSkipsCallbacks
@@ -2628,6 +2630,10 @@ org.apache.kafka.clients.consumer.internals.ShareConsumerImplTest:
 - testAcknowledgementCommitCallbackRegistrationEvent_Null
 - testAcknowledgementsSentWhenFetchCollectorThrows
 - testBackgroundError
+- testClientInstanceId
+- testClientInstanceIdDeprecated
+- testClientInstanceIdInvalidTimeout
+- testClientInstanceIdTelemetryDisabled
 - testCloseWithBackgroundQueueErrorsAfterUnsubscribe
 - testCloseWithInvalidTopicException
 - testCloseWithTopicAuthorizationException
@@ -3248,6 +3254,7 @@ org.apache.kafka.clients.producer.KafkaProducerTest:
 - testBeginTransactionNotAllowedInPreparedTransactionState
 - testCallbackAndInterceptorHandleError
 - testClientInstanceId
+- testClientInstanceIdDeprecated
 - testClientInstanceIdInvalidTimeout
 - testClientInstanceIdIsPassedToTheNetworkClient
 - testClientInstanceIdNoTelemetryReporterRegistered
@@ -5512,6 +5519,7 @@ org.apache.kafka.common.security.authenticator.SaslServerAuthenticatorTest:
 - testSessionExpiresAtTokenExpiry
 - testSessionExpiresAtTokenExpiryDespiteNoReauthIsSet
 - testSessionWontExpireWithLargeExpirationTime
+- testUnexpectedRequestTypeDuringSaslAuthenticate
 - testUnexpectedRequestTypeWithValidRequestHeader
 org.apache.kafka.common.security.kerberos.KerberosNameTest:
 - testInvalidRules
@@ -6119,7 +6127,6 @@ org.apache.kafka.common.telemetry.internals.ClientTelemetryEmitterTest:
 - testShouldEmitMetricSelectorAll
 - testShouldEmitMetricSelectorNone
 org.apache.kafka.common.telemetry.internals.ClientTelemetryReporterTest:
-- testClientInstanceId
 - testComputeStaggeredIntervalMs
 - testConsumerLabels
 - testCreateRequestInvalidState

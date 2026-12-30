@@ -149,6 +149,7 @@ org.apache.kafka.server.BootstrapControllersIntegrationTest:
 - testPutBrokersInBootstrapControllersConfig
 - testPutControllersInBootstrapBrokersConfig
 - testQuotaConfigsIsReadOnlyShouldBeFalse
+- testRegisteredControllerEndpoints
 - testUpdateFeatures
 - testUpdateFeaturesByControllers
 - testUsingBootstrapControllersOnUnsupportedAdminApi
@@ -339,16 +340,12 @@ org.apache.kafka.server.KRaftClusterTest:
 - testCreateClusterAndRestartControllerNode
 - testCreateClusterWithAdvertisedHostAndPortDifferentFromSocketServer
 - testCreateClusterWithAdvertisedPortZero
-- testDescribeQuorumRequestToBrokers
 - testDescribeQuorumRequestToControllers
 - testDirectToControllerCommunicationFailsOnOlderMetadataVersion
-- testIncrementalAlterConfigs
 - testOldBootstrapMetadataFile
 - testReconfigureControllerAuthorizer
 - testReconfigureControllerClientQuotas
-- testRegisteredControllerEndpoints
 - testRemoteLogManagerInstantiation
-- testSetLog4jConfigurations
 - testSingleControllerSingleBrokerCluster
 - testSnapshotCount
 - testStartupWithNonDefaultKControllerDynamicConfiguration
@@ -357,7 +354,6 @@ org.apache.kafka.server.KRaftClusterTest:
 - testUnregisterBroker
 - testUnregisterController
 - testUnregisterControllerError
-- testUpdateMetadataVersion
 org.apache.kafka.server.KRaftTopicCreatorTest:
 - testAuthenticationException
 - testCreateTopicWithMetadataContextPassPrincipal
