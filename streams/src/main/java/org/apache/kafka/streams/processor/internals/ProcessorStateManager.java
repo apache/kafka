@@ -812,16 +812,19 @@ public class ProcessorStateManager implements StateManager {
     }
 
     private StateStoreMetadata findStore(final TopicPartition changelogPartition) {
-        final List<StateStoreMetadata> found = stores.values().stream()
-            .filter(metadata -> changelogPartition.equals(metadata.changelogPartition))
-            .collect(Collectors.toList());
-
-        if (found.size() > 1) {
-            throw new IllegalStateException("Multiple state stores are found for changelog partition " + changelogPartition +
-                ", this should never happen: " + found);
+        // a plain loop, as this runs for every written changelog partition on every commit
+        StateStoreMetadata found = null;
+        for (final StateStoreMetadata metadata : stores.values()) {
+            if (changelogPartition.equals(metadata.changelogPartition)) {
+                if (found != null) {
+                    throw new IllegalStateException("Multiple state stores are found for changelog partition " + changelogPartition +
+                        ", this should never happen: " + List.of(found, metadata));
+                }
+                found = metadata;
+            }
         }
 
-        return found.isEmpty() ? null : found.get(0);
+        return found;
     }
 
     public TopicPartition registeredChangelogPartitionFor(final String storeName) {
