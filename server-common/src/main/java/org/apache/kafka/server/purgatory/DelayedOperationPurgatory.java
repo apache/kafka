@@ -205,6 +205,10 @@ public class DelayedOperationPurgatory<T extends DelayedOperation> {
      * @return the number of completed operations during this process
      */
     public <K extends DelayedOperationKey> int checkAndCompleteAll(Collection<K> keys) {
+        // an operation is watched at most once per key, so there is nothing to deduplicate
+        if (keys.size() == 1)
+            return checkAndComplete(keys.iterator().next());
+
         List<Watchers> watchersOfKeys = new ArrayList<>(keys.size());
         Set<T> operations = new LinkedHashSet<>();
         for (K key : keys) {
