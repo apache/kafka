@@ -290,6 +290,15 @@ public final class FieldSpec {
      */
     String fieldDefault(HeaderGenerator headerGenerator,
                         StructRegistry structRegistry) {
+        String defaultValue = computeFieldDefault(headerGenerator, structRegistry);
+        if (defaultValue.equals("null")) {
+            validateNullDefault();
+        }
+        return defaultValue;
+    }
+
+    private String computeFieldDefault(HeaderGenerator headerGenerator,
+                                       StructRegistry structRegistry) {
         if (type instanceof FieldType.BoolFieldType) {
             if (fieldDefault.isEmpty()) {
                 return "false";
@@ -426,14 +435,12 @@ public final class FieldSpec {
             }
         } else if (type instanceof FieldType.StringFieldType) {
             if (fieldDefault.equals("null")) {
-                validateNullDefault();
                 return "null";
             } else {
                 return "\"" + fieldDefault + "\"";
             }
         } else if (type.isBytes()) {
             if (fieldDefault.equals("null")) {
-                validateNullDefault();
                 return "null";
             } else if (!fieldDefault.isEmpty()) {
                 throw new RuntimeException("Invalid default for bytes field " +
@@ -455,7 +462,6 @@ public final class FieldSpec {
             return "MemoryRecords.EMPTY";
         } else if (type.isStruct()) {
             if (fieldDefault.equals("null")) {
-                validateNullDefault();
                 return "null";
             } else if (!fieldDefault.isEmpty()) {
                 throw new RuntimeException("Invalid default for struct field " +
@@ -465,7 +471,6 @@ public final class FieldSpec {
             return "new " + type + "()";
         } else if (type.isArray()) {
             if (fieldDefault.equals("null")) {
-                validateNullDefault();
                 return "null";
             } else if (!fieldDefault.isEmpty()) {
                 throw new RuntimeException("Invalid default for array field " +
