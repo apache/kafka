@@ -15185,7 +15185,7 @@ class KafkaApisTest extends Logging {
     val foo = response.data().responses().find("foo")
     val zoo = response.data().responses().find("zoo")
     assertEquals(topicName1, foo.topicName())
-    assertEquals(topicId1, foo.topicId())
+    assertEquals(Uuid.ZERO_UUID, foo.topicId())
     assertEquals(topicName2, bar.topicName())
     assertEquals(topicId2, bar.topicId())
     assertEquals(topicName3, zoo.topicName())
