@@ -3237,8 +3237,10 @@ public class SharePartition implements AutoCloseable {
             // The resulting action should be to empty the cachedState altogether
             long lastCachedOffset = cachedState.lastEntry().getValue().lastOffset();
             if (lastOffsetAcknowledged == lastCachedOffset) {
-                startOffset = lastCachedOffset + 1; // The next offset that will be fetched and acquired in the share partition
-                endOffset = lastCachedOffset + 1;
+                // The next offset that will be fetched and acquired in the share partition. The log start offset can
+                // already be ahead of all cached records.
+                startOffset = Math.max(startOffset, lastCachedOffset + 1);
+                endOffset = startOffset;
                 cachedState.clear();
                 deliveryCompleteCount.set(0);
                 // Nothing further to do.
@@ -3328,16 +3330,18 @@ public class SharePartition implements AutoCloseable {
             return false;
         }
         boolean isBatchState = entry.getValue().offsetState() == null;
+        // The start offset is past the batch when the log start offset moved ahead of the records in it.
+        long offset = Math.min(startOffset, entry.getValue().lastOffset());
         boolean isOngoingTransition = isBatchState ?
             entry.getValue().batchHasOngoingStateTransition() :
-            entry.getValue().offsetState().get(startOffset).hasOngoingStateTransition();
+            entry.getValue().offsetState().get(offset).hasOngoingStateTransition();
         if (isOngoingTransition) {
             return false;
         }
 
         RecordState startOffsetState = isBatchState ?
             entry.getValue().batchState() :
-            entry.getValue().offsetState().get(startOffset).state();
+            entry.getValue().offsetState().get(offset).state();
         return isStateTerminal(startOffsetState);
     }
 

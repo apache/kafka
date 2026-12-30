@@ -93,6 +93,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
@@ -7627,6 +7628,33 @@ public class SharePartitionTest {
         assertEquals(EMPTY_MEMBER_ID, sharePartition.cachedState().get(10L).batchMemberId());
         assertEquals(RecordState.AVAILABLE, sharePartition.cachedState().get(10L).batchState());
         assertNull(sharePartition.cachedState().get(10L).batchAcquisitionLockTimeoutTask());
+        assertEquals(0, sharePartition.deliveryCompleteCount());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testLsoMovementPastAcquiredRecordsThenAcquisitionLockTimeout(boolean perOffsetState) throws InterruptedException {
+        SharePartition sharePartition = SharePartitionBuilder.builder()
+            .withDefaultAcquisitionLockTimeoutMs(ACQUISITION_LOCK_TIMEOUT_MS)
+            .withState(SharePartitionState.ACTIVE)
+            .build();
+
+        fetchAcquiredRecords(sharePartition, memoryRecords(2, 5), 5);
+        if (perOffsetState) {
+            sharePartition.acknowledge(MEMBER_ID, List.of(
+                new ShareAcknowledgementBatch(3, 3, List.of(AcknowledgeType.ACCEPT.id)))).join();
+        }
+        sharePartition.updateCacheAndOffsets(20);
+        assertEquals(1, sharePartition.cachedState().size());
+
+        mockTimer.advanceClock(DEFAULT_MAX_WAIT_ACQUISITION_LOCK_TIMEOUT_MS);
+        TestUtils.waitForCondition(() -> sharePartition.cachedState().isEmpty(),
+            DEFAULT_MAX_WAIT_ACQUISITION_LOCK_TIMEOUT_MS,
+            () -> assertionFailedMessage(sharePartition, Map.of()));
+
+        assertEquals(20, sharePartition.startOffset());
+        assertEquals(20, sharePartition.endOffset());
+        assertEquals(20, sharePartition.nextFetchOffset());
         assertEquals(0, sharePartition.deliveryCompleteCount());
     }
 
