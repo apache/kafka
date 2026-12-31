@@ -123,6 +123,9 @@ public class LogCleaner {
             DEAD_THREAD_COUNT_METRIC_NAME
     );
 
+    // The dedupe buffer is a single array. Some JVMs cannot allocate an array of Integer.MAX_VALUE elements.
+    private static final int MAX_DEDUPE_BUFFER_SIZE_PER_THREAD = Integer.MAX_VALUE - 8;
+
     // For compatibility, metrics are defined to be under `kafka.log.LogCleaner` class
     private final KafkaMetricsGroup metricsGroup = new KafkaMetricsGroup("kafka.log", "LogCleaner");
 
@@ -442,6 +445,11 @@ public class LogCleaner {
         return metricsGroup;
     }
 
+    // Visible for testing
+    static int dedupeBufferSizePerThread(long dedupeBufferSize, int numThreads) {
+        return (int) Math.min(dedupeBufferSize / numThreads, MAX_DEDUPE_BUFFER_SIZE_PER_THREAD);
+    }
+
     // Only for testing
     public CleanerConfig currentConfig() {
         return config;
@@ -469,7 +477,7 @@ public class LogCleaner {
 
             cleaner = new Cleaner(
                     threadId,
-                    new SkimpyOffsetMap((int) Math.min(config.dedupeBufferSize / config.numThreads, Integer.MAX_VALUE), config.hashAlgorithm()),
+                    new SkimpyOffsetMap(dedupeBufferSizePerThread(config.dedupeBufferSize, config.numThreads), config.hashAlgorithm()),
                     config.ioBufferSize / config.numThreads / 2,
                     config.maxMessageSize,
                     config.dedupeBufferLoadFactor,
@@ -478,7 +486,7 @@ public class LogCleaner {
                     this::checkDone
             );
 
-            if (config.dedupeBufferSize / config.numThreads > Integer.MAX_VALUE) {
+            if (config.dedupeBufferSize / config.numThreads > MAX_DEDUPE_BUFFER_SIZE_PER_THREAD) {
                 logger.warn("Cannot use more than 2G of cleaner buffer space per cleaner thread, ignoring excess buffer space...");
             }
         }
