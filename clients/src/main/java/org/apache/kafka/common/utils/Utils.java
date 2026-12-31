@@ -615,6 +615,26 @@ public final class Utils {
     }
 
     /**
+     * Splits a colon-separated mapping, such as {@code field:type}, into its parts.
+     * Trailing empty parts are ignored, so {@code a:b:} returns {@code [a, b]}.
+     *
+     * @throws ConfigException if the number of parts is out of range or any part is blank
+     */
+    public static String[] splitMapping(String mapping, String configName, int minParts, int maxParts) {
+        String[] parts = mapping.split(":");
+        if (parts.length < minParts || parts.length > maxParts) {
+            throw new ConfigException(configName, mapping,
+                    String.format("The mapping must have between %d and %d parts", minParts, maxParts));
+        }
+        for (String part : parts) {
+            if (isBlank(part)) {
+                throw new ConfigException(configName, mapping, "Each part of the mapping must not be blank");
+            }
+        }
+        return parts;
+    }
+
+    /**
      * Read a properties file from the given path
      * @param filename The path of the file to read
      * @return the loaded properties
