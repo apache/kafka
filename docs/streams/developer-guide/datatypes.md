@@ -306,7 +306,7 @@ If you need to implement custom Serdes, your best starting point is to take a lo
 
 
 
-# Kafka Streams DSL for Scala Implicit Serdes[](#scala-dsl-serdes "Permalink to this headline")
+# Kafka Streams DSL for Scala Implicit Serdes
 
 When using the [Kafka Streams DSL for Scala](dsl-api.md#kafka-streams-dsl-for-scala) you're not required to configure a default Serdes. In fact, it's not supported. Serdes are instead provided implicitly by default implementations for common primitive datatypes. See the [Implicit Serdes](dsl-api.md#implicit-serdes) and [User-Defined Serdes](dsl-api.md#user-defined-serdes) sections in the DSL API documentation for details
 

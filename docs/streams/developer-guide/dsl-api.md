@@ -925,7 +925,7 @@ Stateful transformations depend on state for processing inputs and producing out
 
 
 
-**Headers-aware state stores ([KIP-1285](https://cwiki.apache.org/confluence/x/4ow8G)):** Set [`dsl.store.format=HEADERS`](config-streams.md#dsl-store-format) to make supported DSL operators use headers-aware state stores. These stores can keep record headers together with the value and timestamp.
+**Headers-aware state stores ([KIP-1285](https://cwiki.apache.org/confluence/x/4ow8G)):** Set [`dsl.store.format=HEADERS`](config-streams.md#dslstoreformat) to make supported DSL operators use headers-aware state stores. These stores can keep record headers together with the value and timestamp.
 
 This config only changes the state store format. It does not define how DSL operators create headers for output records. Current behavior is:
 
@@ -2123,11 +2123,11 @@ There are two exceptions where co-partitioning is not required. For KStream-Glob
 
 
 
-#### KStream-KStream Join {#kstream-kstream-join}
+#### KStream-KStream Join
 
 KStream-KStream joins are always windowed joins, because otherwise the size of the internal state store used to perform the join - e.g., a sliding window or "buffer" - would grow indefinitely.
 
-**Note on headers-aware state stores:** With [`dsl.store.format=HEADERS`](config-streams.md#dsl-store-format), inner stream-stream joins use headers-aware join window stores. Left and outer stream-stream joins also use a separate buffer store for not-yet-matched records, and that buffer is not headers-aware. Records that pass through this buffer lose their headers.
+**Note on headers-aware state stores:** With [`dsl.store.format=HEADERS`](config-streams.md#dslstoreformat), inner stream-stream joins use headers-aware join window stores. Left and outer stream-stream joins also use a separate buffer store for not-yet-matched records, and that buffer is not headers-aware. Records that pass through this buffer lose their headers.
 
 Join output records do not get computed or merged headers. The current forwarding path may carry the headers from the record that triggered the output. For stream-stream joins it's important to highlight that a new input record on one side will produce a join output _for each_ matching record on the other side, and there can be _multiple_ such matching records in a given join window (cf. the row with timestamp 15 in the join semantics table below, for example).
 
@@ -4642,7 +4642,7 @@ If we then receive three additional records (including two out-of-order records)
 
 Detected sessions after having received six input records. Note the two out-of-order data records at t=4 (green) and t=5 (blue), which lead to a merge of sessions and an extension of a session, respectively.
 
-#### Window Final Results {#window-final-results}
+#### Window Final Results
 
 In Kafka Streams, windowed computations update their results continuously. As new data arrives for a window, freshly computed results are emitted downstream. For many applications, this is ideal, since fresh results are always available. Kafka Streams is designed to make programming continuous computations seamless. However, some applications need to take action **only** on the final result of a windowed computation. Common examples of this are sending alerts or delivering results to a system that doesn't support updates.
 
@@ -4675,7 +4675,7 @@ One thing to note is that suppression is just like any other Kafka Streams opera
 
 For more detailed information, see the JavaDoc on the `Suppressed` config object and [KIP-328](https://cwiki.apache.org/confluence/x/sQU0BQ "KIP-328"). 
 
-## Applying processors (Processor API integration) {#applying-processors}
+## Applying processors (Processor API integration)
 
 Beyond the aforementioned  stateless and  stateful transformations, you may also leverage the Processor API from the DSL. There are a number of scenarios where this may be helpful: 
 

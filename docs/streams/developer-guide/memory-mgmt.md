@@ -130,7 +130,7 @@ To avoid reading stale data, you can `flush()` the store before creating the ite
 
 Each instance of RocksDB allocates off-heap memory for a block cache, index and filter blocks, and memtable (write buffer). Critical configs (for RocksDB version 4.1.0) include `block_cache_size`, `write_buffer_size` and `max_write_buffer_number`. These can be specified through the `rocksdb.config.setter` configuration.
 
-### Changelog offset durability and flush frequency {#rocksdb-offset-durability}
+### Changelog offset durability and flush frequency
 
 Since 4.3 ([KIP-1035](https://cwiki.apache.org/confluence/display/KAFKA/KIP-1035%3A+StateStore+managed+changelog+offsets)), Kafka Streams stores each persistent store's changelog offset inside RocksDB rather than in a per-task `.checkpoint` file. Kafka Streams runs RocksDB with the write-ahead log (WAL) disabled — the changelog topic is the durable log of record — so data and the changelog offset become durable on disk only when a memtable is **flushed** to an SST file. A flush happens when the memtable fills `write_buffer_size` (16 MB by default) or when the store is **closed cleanly** (`KafkaStreams#close`). Unlike earlier releases, Kafka Streams no longer force-flushes RocksDB on every commit.
 
@@ -152,7 +152,7 @@ To reduce the likelihood of this for an affected low-traffic store, you can make
 
 This is a trade-off: a smaller write buffer bounds how stale the persisted offset can get, but increases the number of SST files and the compaction load.  So tune only the specific low-traffic stores that need it, and size the buffer to the store's write rate. Note that flushing is **volume-based, not time-based**.  A store that receives only a trickle of writes may still not flush until it is closed, so the most reliable protection is a **clean shutdown**. Register a shutdown hook that calls `KafkaStreams#close`, and ensure it is allowed to complete — on Kubernetes, set the close timeout comfortably below the pod termination grace period (default 30s) so the process is not `SIGKILL`ed mid-close.  Note that the record cache (`statestore.cache.max.bytes`) in front of the store coalesces repeated updates to the same key in place before they are written to RocksDB. So for an update-heavy, small-keyspace workload even fewer bytes reach the memtable per commit, making it fill more slowly.
 
-### Restore performance and write buffer size {#rocksdb-restore-tuning}
+### Restore performance and write buffer size
 
 Flushing also affects **state restoration**, which writes to the store in bulk. A flush happens when the memtable fills, and each flush produces another level-0 (L0) SST file. Restoring a store with large state through a small write buffer therefore produces many L0 files and a lot of compaction work. The restore can then stall on the L0 file count (`level0_slowdown_writes_trigger` / `level0_stop_writes_trigger`) or on the flush queue (`max_write_buffer_number`). A stalled restore takes longer, and its duration is less predictable.
 
@@ -160,7 +160,7 @@ If restore time is a concern for such a store, we recommend increasing `write_bu
 
 Note that this recommendation points the opposite way from the guidance above, because it applies to a different case. Shrink the buffer for a low-traffic store whose memtable rarely fills. Enlarge it for a store that is slow to restore.
 
-### Off-heap memory usage {#rocksdb-off-heap-memory}
+### Off-heap memory usage
 
 Also, we recommend changing RocksDB's default memory allocator, because the default allocator may lead to increased memory consumption. To change the memory allocator to `jemalloc`, you need to set the environment variable `LD_PRELOAD`before you start your Kafka Streams application:
     

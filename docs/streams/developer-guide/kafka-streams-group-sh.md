@@ -90,7 +90,7 @@ Inspecting group's state, members, and lag
       --describe --group my-streams-app --topology
     
 
-### Describing the processing topology {#describe-topology}
+### Describing the processing topology
 
 The `--topology` option prints the processing topology of the group, as recorded by the broker's [topology description plugin](topology-description-plugin.md), in a format that mirrors `Topology#describe()`:
 
@@ -111,7 +111,7 @@ This requires brokers running Apache Kafka 4.4 or newer with the broker configur
 
 See the [Topology Description Plugin](topology-description-plugin.md) documentation for how the feature works and how to troubleshoot it.
 
-## Reset input-topic offsets (preview, then apply) {#reset-offsets}
+## Reset input-topic offsets (preview, then apply)
 
 Ensure all application instances are stopped/inactive. Always preview changes with `--dry-run` before using `--execute`.
     

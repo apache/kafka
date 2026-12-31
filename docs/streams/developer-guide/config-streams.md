@@ -1412,7 +1412,7 @@ Serde for the inner class of a windowed record. Must implement the `Serde` inter
 > 
 > This is discussed in more detail in [Data types and serialization](datatypes.md).
 
-### dsl.store.format {#dsl-store-format}
+### dsl.store.format
 
 > Selects the state store format used by all DSL operators that materialize a state store. Accepted values are `DEFAULT` and `HEADERS` (case-insensitive); the default is `DEFAULT`.
 >
@@ -1824,7 +1824,7 @@ If you call `streamsBuilder.build()` without passing the `Properties` object, op
      // alternatively, you can use
      streamsSettings.put(StreamsConfig.topicPrefix("PARAMETER_NAME"), "topic-value");
  
- #### group.instance.id {#group-instance-id}
+ #### group.instance.id
 
  `group.instance.id` is a consumer configuration that enables static membership. For Kafka Streams, it is configured at the Kafka Streams client level, and the configured value must be unique to each `KafkaStreams` instance. Internally, Kafka Streams appends the 1-based stream thread index to the configured `group.instance.id` to ensure that each stream thread's main consumer uses a unique value. For example, a configured value of `ks-client-A` results in `ks-client-A-1`, `ks-client-A-2`, and so on. Static membership is supported with both `group.protocol=classic` and `group.protocol=streams`. With `group.protocol=streams`, static membership requires clients and brokers running Kafka 4.4 or newer; older brokers reject `group.instance.id` on the streams group heartbeat and the Kafka Streams client shuts down with a fatal error.
 

@@ -37,7 +37,7 @@ The Processor API can be used to implement both **stateless** as well as **state
 
 **Tip**
 
-**Combining the DSL and the Processor API:** You can combine the convenience of the DSL with the power and flexibility of the Processor API as described in the section [Applying processors (Processor API integration)](dsl-api.md#applying-processors).
+**Combining the DSL and the Processor API:** You can combine the convenience of the DSL with the power and flexibility of the Processor API as described in the section [Applying processors (Processor API integration)](dsl-api.md#applying-processors-processor-api-integration).
 
 For a complete list of available API functionality, see the [Streams](/{version}/javadoc/org/apache/kafka/streams/package-summary.html) API docs.
 
@@ -304,7 +304,7 @@ You can query timestamped state stores both with and without a timestamp.
   * For DSL operators, store data is upgraded lazily in the background.
   * No upgrade happens if you provide a custom XxxBytesStoreSupplier, but you can opt-in by implementing the [TimestampedBytesStore](/{version}/javadoc/org/apache/kafka/streams/state/TimestampedBytesStore.html) interface. In this case, the old format is retained, and Streams uses a proxy store that removes/adds timestamps on read/write.
 
-## Headers in State Stores {#headers-in-state-stores}
+## Headers in State Stores
 
 You can materialize Kafka [record headers](</{version}/javadoc/org/apache/kafka/streams/processor/api/Record.html#headers()>) into RocksDB-backed state together with keys and values. Plain persistent key-value stores keep values without an embedded record timestamp; suppliers for timestamped key-value, windowed, or session semantics expose timestamps according to each store type. Use this when downstream processing needs access to record headers from prior input — for example, when an aggregation or join implemented with the Processor API must propagate headers to its output.
 
@@ -314,9 +314,9 @@ Use [`Stores`](/{version}/javadoc/org/apache/kafka/streams/state/Stores.html) me
 
 Key-value and window reads return [ValueTimestampHeaders](</{version}/javadoc/org/apache/kafka/streams/state/ValueTimestampHeaders.html>), which combines the value, its timestamp, and the associated headers. [SessionStoreWithHeaders](</{version}/javadoc/org/apache/kafka/streams/state/SessionStoreWithHeaders.html>) stores session aggregations as [AggregationWithHeaders](</{version}/javadoc/org/apache/kafka/streams/state/AggregationWithHeaders.html>): the aggregated value together with the headers tied to that session.
 
-**Upgrade note:** Rolling bounce, changelog compatibility, lazy on-disk migration, performance trade-offs, and downgrade constraints are covered in the [Kafka Streams upgrade guide](../upgrade-guide.md#kip-1271-headers-aware-stores).
+**Upgrade note:** Rolling bounce, changelog compatibility, lazy on-disk migration, performance trade-offs, and downgrade constraints are covered in the [Kafka Streams upgrade guide](../upgrade-guide.md#header-aware-state-stores-for-the-processor-api-kip-1271).
 
-## Versioned Key-Value State Stores {#versioned-key-value-state-stores}
+## Versioned Key-Value State Stores
 
 Versioned key-value state stores are available since Kafka Streams 3.5. Rather than storing a single record version (value and timestamp) per key, versioned state stores may store multiple record versions per key. This allows versioned state stores to support timestamped retrieval operations to return the latest record (per key) as of a specified timestamp.
 
@@ -349,7 +349,7 @@ A read-only state store materialized the data from its input topic. It also uses
 
 **note:** beware of the partitioning requirements when using read-only state stores for lookups during processing. You might want to make sure the original changelog topic is co-partitioned with the processors reading the read-only statestore.
 
-## Implementing Custom State Stores {#implementing-custom-state-stores}
+## Implementing Custom State Stores
 
 You can use the built-in state store types or implement your own. The primary interface to implement for the store is `org.apache.kafka.streams.processor.StateStore`. Kafka Streams also has a few extended interfaces such as `KeyValueStore` and `VersionedKeyValueStore`.
 
