@@ -190,8 +190,8 @@ public final class MessageTest {
             .setIsolationLevel(version >= 2 ? IsolationLevel.READ_COMMITTED.id() : 0)
             .setTopics(singletonList(
                 new ListOffsetsTopic()
-                    .setTopicId(version >= 13 ? Uuid.randomUuid() : Uuid.ZERO_UUID)
-                    .setName(version < 13 ? "topic" : "")
+                    .setTopicId(version >= 12 ? Uuid.randomUuid() : Uuid.ZERO_UUID)
+                    .setName(version < 12 ? "topic" : "")
                     .setPartitions(singletonList(
                         new ListOffsetsPartition()
                             .setPartitionIndex(0)
@@ -210,8 +210,8 @@ public final class MessageTest {
             .setThrottleTimeMs(version >= 2 ? 1000 : 0)
             .setTopics(singletonList(
                 new ListOffsetsTopicResponse()
-                    .setTopicId(version >= 13 ? Uuid.randomUuid() : Uuid.ZERO_UUID)
-                    .setName(version < 13 ? "topic" : "")
+                    .setTopicId(version >= 12 ? Uuid.randomUuid() : Uuid.ZERO_UUID)
+                    .setName(version < 12 ? "topic" : "")
                     .setPartitions(singletonList(
                         new ListOffsetsPartitionResponse()
                             .setPartitionIndex(0)

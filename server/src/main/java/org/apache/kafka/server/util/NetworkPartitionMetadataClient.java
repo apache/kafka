@@ -22,6 +22,7 @@ import org.apache.kafka.clients.KafkaClient;
 import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.message.ListOffsetsRequestData.ListOffsetsPartition;
 import org.apache.kafka.common.message.ListOffsetsRequestData.ListOffsetsTopic;
 import org.apache.kafka.common.message.ListOffsetsResponseData.ListOffsetsPartitionResponse;
@@ -149,10 +150,14 @@ public class NetworkPartitionMetadataClient implements PartitionMetadataClient {
                 partitionFuturesByLeader.put(tp, future);
             }
 
+            // The request identifies the topics by ID only if every topic has one.
+            Map<String, Uuid> topicIds = topicIdsIfAllKnown(partitionsByLeader);
+            Map<Uuid, String> topicNamesById = new HashMap<>();
+            topicIds.forEach((name, id) -> topicNamesById.put(id, name));
             // Create ListOffsetsRequest for this node
-            ListOffsetsRequest.Builder requestBuilder = createListOffsetsRequest(partitionsByLeader, requestHeaderVersion);
+            ListOffsetsRequest.Builder requestBuilder = createListOffsetsRequest(partitionsByLeader, topicIds, requestHeaderVersion);
             // Create pending request to track this request
-            PendingRequest pendingRequest = new PendingRequest(node, partitionFuturesByLeader, requestBuilder);
+            PendingRequest pendingRequest = new PendingRequest(node, partitionFuturesByLeader, requestBuilder, topicNamesById);
             // Enqueue to send thread
             sendThread.enqueue(pendingRequest);
         });
@@ -196,14 +201,30 @@ public class NetworkPartitionMetadataClient implements PartitionMetadataClient {
         }
     }
 
+    private Map<String, Uuid> topicIdsIfAllKnown(List<TopicPartition> partitions) {
+        Map<String, Uuid> topicIds = new HashMap<>();
+        for (TopicPartition tp : partitions) {
+            Uuid topicId = metadataCache.getTopicId(tp.topic());
+            if (topicId == null || Uuid.ZERO_UUID.equals(topicId)) {
+                return Map.of();
+            }
+            topicIds.put(tp.topic(), topicId);
+        }
+        return topicIds;
+    }
+
     /**
      * Creates a ListOffsetsRequest Builder for the given partitions requesting latest offsets.
      */
-    private ListOffsetsRequest.Builder createListOffsetsRequest(List<TopicPartition> partitions, short requestHeaderVersion) {
+    private ListOffsetsRequest.Builder createListOffsetsRequest(List<TopicPartition> partitions,
+                                                                Map<String, Uuid> topicIds,
+                                                                short requestHeaderVersion) {
         Map<String, ListOffsetsTopic> topicsMap = new HashMap<>();
         partitions.forEach(tp -> {
             if (!topicsMap.containsKey(tp.topic())) {
-                ListOffsetsTopic topic = new ListOffsetsTopic().setName(tp.topic());
+                ListOffsetsTopic topic = new ListOffsetsTopic()
+                    .setName(tp.topic())
+                    .setTopicId(topicIds.getOrDefault(tp.topic(), Uuid.ZERO_UUID));
                 topicsMap.put(tp.topic(), topic);
             }
             ListOffsetsTopic topic = topicsMap.get(tp.topic());
@@ -215,7 +236,7 @@ public class NetworkPartitionMetadataClient implements PartitionMetadataClient {
             );
         });
         // Isolation level will always be READ_UNCOMMITTED when finding the partition end offset.
-        return ListOffsetsRequest.Builder.forConsumer(IsolationLevel.READ_UNCOMMITTED, requestHeaderVersion)
+        return ListOffsetsRequest.Builder.forConsumer(IsolationLevel.READ_UNCOMMITTED, requestHeaderVersion, !topicIds.isEmpty())
             .setTargetTimes(List.copyOf(topicsMap.values()));
     }
 
@@ -238,6 +259,14 @@ public class NetworkPartitionMetadataClient implements PartitionMetadataClient {
 
         for (ListOffsetsTopicResponse topicResponse : response.topics()) {
             String topicName = topicResponse.name();
+            if (topicResponse.topicId() != null && !Uuid.ZERO_UUID.equals(topicResponse.topicId())) {
+                // Resolve the topic ID with the request, as the metadata may no longer have the topic.
+                topicName = pendingRequest.topicNamesById().get(topicResponse.topicId());
+                if (topicName == null) {
+                    log.warn("Ignoring ListOffsets response for topic ID {} which was not in the request", topicResponse.topicId());
+                    continue;
+                }
+            }
             for (ListOffsetsPartitionResponse partitionResponse : topicResponse.partitions()) {
                 TopicPartition tp = new TopicPartition(topicName, partitionResponse.partitionIndex());
                 // Get the corresponding future from the map and complete it.
@@ -318,16 +347,31 @@ public class NetworkPartitionMetadataClient implements PartitionMetadataClient {
     record PendingRequest(Node node,
                           Map<TopicPartition, CompletableFuture<OffsetResponse>> futures,
                           ListOffsetsRequest.Builder requestBuilder,
-                          ExponentialBackoffManager backoffManager) {
+                          ExponentialBackoffManager backoffManager,
+                          Map<Uuid, String> topicNamesById) {
         PendingRequest(Node node,
                       Map<TopicPartition, CompletableFuture<OffsetResponse>> futures,
                       ListOffsetsRequest.Builder requestBuilder) {
+            this(node, futures, requestBuilder, Map.of());
+        }
+
+        PendingRequest(Node node,
+                      Map<TopicPartition, CompletableFuture<OffsetResponse>> futures,
+                      ListOffsetsRequest.Builder requestBuilder,
+                      ExponentialBackoffManager backoffManager) {
+            this(node, futures, requestBuilder, backoffManager, Map.of());
+        }
+
+        PendingRequest(Node node,
+                      Map<TopicPartition, CompletableFuture<OffsetResponse>> futures,
+                      ListOffsetsRequest.Builder requestBuilder,
+                      Map<Uuid, String> topicNamesById) {
             this(node, futures, requestBuilder, new ExponentialBackoffManager(
                 MAX_RETRY_ATTEMPTS,
                 REQUEST_BACKOFF_MS,
                 CommonClientConfigs.RETRY_BACKOFF_EXP_BASE,
                 REQUEST_BACKOFF_MAX_MS,
-                CommonClientConfigs.RETRY_BACKOFF_JITTER));
+                CommonClientConfigs.RETRY_BACKOFF_JITTER), topicNamesById);
         }
     }
 

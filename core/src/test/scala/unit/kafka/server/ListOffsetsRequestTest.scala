@@ -47,7 +47,7 @@ class ListOffsetsRequestTest extends BaseRequestTest {
 
   @Test
   def testListOffsetsErrorCodes(): Unit = {
-    // Use version 12 which supports topic names instead of version 13 which requires topic IDs
+    // Use version 11 which supports topic names instead of version 12 which requires topic IDs
     val targetTimes = List(new ListOffsetsTopic()
       .setName(topic)
       .setPartitions(List(new ListOffsetsPartition()
@@ -58,17 +58,17 @@ class ListOffsetsRequestTest extends BaseRequestTest {
     val consumerRequest = ListOffsetsRequest.Builder
       .forConsumer(IsolationLevel.READ_UNCOMMITTED)
       .setTargetTimes(targetTimes)
-      .build(12.toShort)
+      .build(11.toShort)
 
     val replicaRequest = ListOffsetsRequest.Builder
-      .forReplica(12.toShort, brokers.head.config.brokerId)
+      .forReplica(11.toShort, brokers.head.config.brokerId)
       .setTargetTimes(targetTimes)
-      .build(12.toShort)
+      .build(11.toShort)
 
     val debugReplicaRequest = ListOffsetsRequest.Builder
-      .forReplica(12.toShort, ListOffsetsRequest.DEBUGGING_REPLICA_ID)
+      .forReplica(11.toShort, ListOffsetsRequest.DEBUGGING_REPLICA_ID)
       .setTargetTimes(targetTimes)
-      .build(12.toShort)
+      .build(11.toShort)
 
     // Unknown topic
     val randomBrokerId = brokers.head.config.brokerId
@@ -140,9 +140,9 @@ class ListOffsetsRequestTest extends BaseRequestTest {
   private[this] def sendRequest(serverId: Int,
                                 timestamp: Long,
                                 version: Short): ListOffsetsPartitionResponse = {
-    // For version >= 13, we need to get the actual topic ID
+    // For version >= 12, we need to get the actual topic ID
     val listOffsetsTopic = new ListOffsetsTopic()
-    if (version >= 13) {
+    if (version >= 12) {
       try {
         val topicDescription = createAdminClient().describeTopics(Seq(partition.topic).asJava).allTopicNames.get
         val topicId = topicDescription.get(partition.topic).topicId()
@@ -169,8 +169,8 @@ class ListOffsetsRequestTest extends BaseRequestTest {
     val request = if (version == -1) builder.build() else builder.build(version)
 
     val response = sendRequest(serverId, request)
-    // For version >= 13, response uses topic ID instead of name
-    val topicResponse = if (version >= 13) {
+    // For version >= 12, response uses topic ID instead of name
+    val topicResponse = if (version >= 12) {
       response.topics.asScala.head
     } else {
       response.topics.asScala.find(_.name == topic).get
@@ -298,7 +298,7 @@ class ListOffsetsRequestTest extends BaseRequestTest {
     // Produce some messages
     TestUtils.generateAndProduceMessages(brokers, topic, 10)
 
-    // Test with correct topic ID (version 13)
+    // Test with correct topic ID (version 12)
     val targetTimesWithCorrectId = List(new ListOffsetsTopic()
       .setTopicId(topicId)
       .setPartitions(List(new ListOffsetsPartition()
@@ -306,9 +306,9 @@ class ListOffsetsRequestTest extends BaseRequestTest {
         .setTimestamp(ListOffsetsRequest.LATEST_TIMESTAMP)).asJava)).asJava
 
     val requestWithCorrectId = ListOffsetsRequest.Builder
-      .forReplica(13.toShort, brokers.head.config.brokerId)
+      .forReplica(12.toShort, brokers.head.config.brokerId)
       .setTargetTimes(targetTimesWithCorrectId)
-      .build(13.toShort)
+      .build(12.toShort)
 
     val responseWithCorrectId = sendRequest(leader, requestWithCorrectId)
     assertEquals(1, responseWithCorrectId.topics.size)
@@ -328,7 +328,7 @@ class ListOffsetsRequestTest extends BaseRequestTest {
     // Produce some messages
     TestUtils.generateAndProduceMessages(brokers, topic, 10)
 
-    // Test with incorrect topic ID (version 13)
+    // Test with incorrect topic ID (version 12)
     val randomTopicId = Uuid.randomUuid()
     val targetTimesWithIncorrectId = List(new ListOffsetsTopic()
       .setTopicId(randomTopicId)
@@ -337,9 +337,9 @@ class ListOffsetsRequestTest extends BaseRequestTest {
         .setTimestamp(ListOffsetsRequest.LATEST_TIMESTAMP)).asJava)).asJava
 
     val requestWithIncorrectId = ListOffsetsRequest.Builder
-      .forReplica(13.toShort, brokers.head.config.brokerId)
+      .forReplica(12.toShort, brokers.head.config.brokerId)
       .setTargetTimes(targetTimesWithIncorrectId)
-      .build(13.toShort)
+      .build(12.toShort)
 
     val responseWithIncorrectId = sendRequest(leader, requestWithIncorrectId)
     assertEquals(1, responseWithIncorrectId.topics.size)
@@ -365,7 +365,7 @@ class ListOffsetsRequestTest extends BaseRequestTest {
       if (useTopicId) requestTopic.setTopicId(topicId) else requestTopic.setName(topic)
     }
 
-    val version = if (useTopicId) 13.toShort else 12.toShort
+    val version = if (useTopicId) 12.toShort else 11.toShort
     val request = ListOffsetsRequest.Builder
       .forConsumer(IsolationLevel.READ_UNCOMMITTED, useTopicId)
       .setTargetTimes(List(requestTopic(), requestTopic()).asJava)
@@ -377,31 +377,31 @@ class ListOffsetsRequestTest extends BaseRequestTest {
   }
 
   @Test
-  def testListOffsetsVersion13RequiresTopicId(): Unit = {
+  def testListOffsetsVersion12RequiresTopicId(): Unit = {
     // Create topic
     createTopic(numPartitions = 1, replicationFactor = 2)
 
     // Produce some messages
     TestUtils.generateAndProduceMessages(brokers, topic, 10)
 
-    // Test version 13 with ZERO_UUID - should throw UnsupportedVersionException when building request
+    // Test version 12 with ZERO_UUID - should throw UnsupportedVersionException when building request
     val targetTimesWithZeroUuid = List(new ListOffsetsTopic()
       .setTopicId(Uuid.ZERO_UUID)
       .setPartitions(List(new ListOffsetsPartition()
         .setPartitionIndex(partition.partition)
         .setTimestamp(ListOffsetsRequest.LATEST_TIMESTAMP)).asJava)).asJava
 
-    // Version 13 requires non-zero topic ID, so building the request should throw exception
+    // Version 12 requires non-zero topic ID, so building the request should throw exception
     assertThrows(classOf[org.apache.kafka.common.errors.UnsupportedVersionException], () => {
       ListOffsetsRequest.Builder
-        .forReplica(13.toShort, brokers.head.config.brokerId)
+        .forReplica(12.toShort, brokers.head.config.brokerId)
         .setTargetTimes(targetTimesWithZeroUuid)
-        .build(13.toShort)
+        .build(12.toShort)
     })
   }
 
   @Test
-  def testListOffsetsVersion12UsesTopicName(): Unit = {
+  def testListOffsetsVersion11UsesTopicName(): Unit = {
     // Create topic
     val partitionToLeader = createTopic(numPartitions = 1, replicationFactor = 2)
     val leader = partitionToLeader(partition.partition)
@@ -409,7 +409,7 @@ class ListOffsetsRequestTest extends BaseRequestTest {
     // Produce some messages
     TestUtils.generateAndProduceMessages(brokers, topic, 10)
 
-    // Test version 12 with topic name (no topic ID needed)
+    // Test version 11 with topic name (no topic ID needed)
     val targetTimesWithName = List(new ListOffsetsTopic()
       .setName(topic)
       .setPartitions(List(new ListOffsetsPartition()
@@ -417,9 +417,9 @@ class ListOffsetsRequestTest extends BaseRequestTest {
         .setTimestamp(ListOffsetsRequest.LATEST_TIMESTAMP)).asJava)).asJava
 
     val requestWithName = ListOffsetsRequest.Builder
-      .forReplica(12.toShort, brokers.head.config.brokerId)
+      .forReplica(11.toShort, brokers.head.config.brokerId)
       .setTargetTimes(targetTimesWithName)
-      .build(12.toShort)
+      .build(11.toShort)
 
     val responseWithName = sendRequest(leader, requestWithName)
     assertEquals(1, responseWithName.topics.size)

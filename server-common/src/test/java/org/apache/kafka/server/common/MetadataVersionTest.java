@@ -263,7 +263,7 @@ class MetadataVersionTest {
     @EnumSource(value = MetadataVersion.class)
     public void testListOffsetRequestVersion(MetadataVersion metadataVersion) {
         if (metadataVersion.isAtLeast(IBP_4_5_IV0)) {
-            assertEquals((short) 13, metadataVersion.listOffsetRequestVersion(true));
+            assertEquals((short) 12, metadataVersion.listOffsetRequestVersion(true));
             assertEquals(ApiKeys.LIST_OFFSETS.latestVersion(false), metadataVersion.listOffsetRequestVersion(false));
         } else {
             assertEquals(metadataVersion.listOffsetRequestVersion(true), metadataVersion.listOffsetRequestVersion(false));

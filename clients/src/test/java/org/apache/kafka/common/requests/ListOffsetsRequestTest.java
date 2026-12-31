@@ -66,8 +66,8 @@ public class ListOffsetsRequestTest {
     public void testGetErrorResponse() {
         Uuid topicId = Uuid.randomUuid();
         for (short version = 1; version <= ApiKeys.LIST_OFFSETS.latestVersion(); version++) {
-            // For version >= 13, we need to use topic IDs
-            boolean useTopicIds = version >= 13;
+            // For version >= 12, we need to use topic IDs
+            boolean useTopicIds = version >= 12;
             List<ListOffsetsTopic> topics = Collections.singletonList(
                     new ListOffsetsTopic()
                         .setName("topic")
@@ -145,10 +145,10 @@ public class ListOffsetsRequestTest {
 
         short requestHeaderVersion = ApiKeys.LIST_OFFSETS.requestHeaderVersion(ApiKeys.LIST_OFFSETS.latestVersion());
         ListOffsetsRequest.Builder requestHeaderVersionRequestBuilder = ListOffsetsRequest.Builder
-            .forConsumer(IsolationLevel.READ_UNCOMMITTED, requestHeaderVersion);
+            .forConsumer(IsolationLevel.READ_UNCOMMITTED, requestHeaderVersion, true);
 
         ListOffsetsRequest.Builder requestHeaderVersionReadCommittedRequestBuilder = ListOffsetsRequest.Builder
-            .forConsumer(IsolationLevel.READ_COMMITTED, requestHeaderVersion);
+            .forConsumer(IsolationLevel.READ_COMMITTED, requestHeaderVersion, true);
 
         assertEquals((short) 1, consumerRequestBuilder.oldestAllowedVersion());
         assertEquals((short) 2, requestCommittedRequestBuilder.oldestAllowedVersion());
@@ -176,8 +176,8 @@ public class ListOffsetsRequestTest {
                 .forConsumer(IsolationLevel.READ_COMMITTED, true)
                 .setTargetTimes(topics);
 
-        // Version 13 should succeed with topic IDs
-        ListOffsetsRequest request = builder.build((short) 13);
+        // Version 12 should succeed with topic IDs
+        ListOffsetsRequest request = builder.build((short) 12);
         assertEquals(1, request.data().topics().size());
         assertEquals(topicId, request.data().topics().get(0).topicId());
     }
@@ -196,15 +196,15 @@ public class ListOffsetsRequestTest {
                 .forConsumer(IsolationLevel.READ_COMMITTED, false)
                 .setTargetTimes(topics);
 
-        // Version 12 should succeed with topic names
-        ListOffsetsRequest request = builder.build((short) 12);
+        // Version 11 should succeed with topic names
+        ListOffsetsRequest request = builder.build((short) 11);
         assertEquals(1, request.data().topics().size());
         assertEquals("topic", request.data().topics().get(0).name());
     }
 
     @Test
     public void testBuildVersion12RequiresTopicIds() {
-        // Version 13 without topic ID should throw exception
+        // Version 12 without topic ID should throw exception
         List<ListOffsetsTopic> topics = Collections.singletonList(
                 new ListOffsetsTopic()
                         .setName("topic")
@@ -217,12 +217,12 @@ public class ListOffsetsRequestTest {
                 .forConsumer(IsolationLevel.READ_COMMITTED, true)
                 .setTargetTimes(topics);
 
-        assertThrows(UnsupportedVersionException.class, () -> builder.build((short) 13));
+        assertThrows(UnsupportedVersionException.class, () -> builder.build((short) 12));
     }
 
     @Test
     public void testBuildVersion11RequiresTopicNames() {
-        // Version 12 without topic name should throw exception
+        // Version 11 without topic name should throw exception
         Uuid topicId = Uuid.randomUuid();
         List<ListOffsetsTopic> topics = Collections.singletonList(
                 new ListOffsetsTopic()
@@ -236,16 +236,16 @@ public class ListOffsetsRequestTest {
                 .forConsumer(IsolationLevel.READ_COMMITTED, false)
                 .setTargetTimes(topics);
 
-        assertThrows(UnsupportedVersionException.class, () -> builder.build((short) 12));
+        assertThrows(UnsupportedVersionException.class, () -> builder.build((short) 11));
     }
 
     @Test
     public void testCanUseTopicIdsLimitsMaxVersion() {
-        // When canUseTopicIds is false, maxVersion should be limited to 12
+        // When canUseTopicIds is false, maxVersion should be limited to 11
         ListOffsetsRequest.Builder builder = ListOffsetsRequest.Builder
                 .forConsumer(IsolationLevel.READ_COMMITTED, false);
 
-        assertEquals((short) 12, builder.latestAllowedVersion());
+        assertEquals((short) 11, builder.latestAllowedVersion());
 
         // When canUseTopicIds is true, maxVersion should be the latest
         ListOffsetsRequest.Builder builderWithTopicIds = ListOffsetsRequest.Builder

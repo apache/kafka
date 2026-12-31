@@ -4573,7 +4573,7 @@ class KafkaApisTest extends Logging {
         .setPartitions(util.List.of(partitionResponse))))
     })
 
-    // Version 13: use topic ID
+    // Version 12: use topic ID
     val targetTimes = util.List.of(new ListOffsetsTopic()
       .setName(tp.topic)
       .setTopicId(topicId)
@@ -4582,7 +4582,7 @@ class KafkaApisTest extends Logging {
         .setTimestamp(ListOffsetsRequest.EARLIEST_TIMESTAMP)
         .setCurrentLeaderEpoch(currentLeaderEpoch.get))))
     val listOffsetRequest = ListOffsetsRequest.Builder.forConsumer(isolationLevel, true)
-      .setTargetTimes(targetTimes).build(13.toShort)
+      .setTargetTimes(targetTimes).build(12.toShort)
     val request = buildRequest(listOffsetRequest)
     when(clientRequestQuotaManager.maybeRecordAndGetThrottleTimeMs(any[Request](),
       any[Long])).thenReturn(0)
@@ -4590,7 +4590,7 @@ class KafkaApisTest extends Logging {
     kafkaApis.handleListOffsetRequest(request)
 
     val response = verifyNoThrottling[ListOffsetsResponse](request)
-    // v13 does not return topic name, return topic id instead
+    // v12 does not return topic name, return topic id instead
     assertTrue(response.topics.asScala.exists(_.name == ""), s"Topic ${tp.topic} not found in response. Found: ${response.topics.asScala.map(_.name).mkString(", ")}")
     val topicResponse = response.topics.asScala.find(_.name == "").get
     assertEquals(topicId, topicResponse.topicId)
@@ -4609,7 +4609,7 @@ class KafkaApisTest extends Logging {
 
     // Don't add topic to metadata cache - simulate unknown topic ID
 
-    // Version 13: use unknown topic ID
+    // Version 12: use unknown topic ID
     val targetTimes = util.List.of(new ListOffsetsTopic()
       .setName(tp.topic)
       .setTopicId(unknownTopicId)
@@ -4618,7 +4618,7 @@ class KafkaApisTest extends Logging {
         .setTimestamp(ListOffsetsRequest.EARLIEST_TIMESTAMP)
         .setCurrentLeaderEpoch(currentLeaderEpoch.get))))
     val listOffsetRequest = ListOffsetsRequest.Builder.forConsumer(isolationLevel, true)
-      .setTargetTimes(targetTimes).build(13.toShort)
+      .setTargetTimes(targetTimes).build(12.toShort)
     val request = buildRequest(listOffsetRequest)
     when(clientRequestQuotaManager.maybeRecordAndGetThrottleTimeMs(any[Request](),
       any[Long])).thenReturn(0)
@@ -4633,7 +4633,7 @@ class KafkaApisTest extends Logging {
   }
 
   @Test
-  def testHandleListOffsetRequestVersion12WithTopicName(): Unit = {
+  def testHandleListOffsetRequestVersion11WithTopicName(): Unit = {
     val tp = new TopicPartition("foo", 0)
     val isolationLevel = IsolationLevel.READ_UNCOMMITTED
     val currentLeaderEpoch = Optional.of[Integer](15)
@@ -4664,7 +4664,7 @@ class KafkaApisTest extends Logging {
         .setPartitions(util.List.of(partitionResponse))))
     })
 
-    // Version 12: use topic name
+    // Version 11: use topic name
     val targetTimes = util.List.of(new ListOffsetsTopic()
       .setName(tp.topic)
       .setPartitions(util.List.of(new ListOffsetsPartition()
@@ -4672,7 +4672,7 @@ class KafkaApisTest extends Logging {
         .setTimestamp(ListOffsetsRequest.EARLIEST_TIMESTAMP)
         .setCurrentLeaderEpoch(currentLeaderEpoch.get))))
     val listOffsetRequest = ListOffsetsRequest.Builder.forConsumer(isolationLevel, false)
-      .setTargetTimes(targetTimes).build(12.toShort)
+      .setTargetTimes(targetTimes).build(11.toShort)
     val request = buildRequest(listOffsetRequest)
     when(clientRequestQuotaManager.maybeRecordAndGetThrottleTimeMs(any[Request](),
       any[Long])).thenReturn(0)
