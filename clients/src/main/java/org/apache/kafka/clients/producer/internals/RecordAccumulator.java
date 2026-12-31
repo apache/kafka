@@ -421,7 +421,7 @@ public class RecordAccumulator {
      * @param firstPass whether this is the append's first pass, which is always allowed no matter the deadline.
      * @param deniedMemory whether the pool refused the pass that just ended; it only decides how giving up is
      *                     reported. Only the incremental extension acquire can be refused and still let its
-     *                     pass finish, and it suppresses the pool's own buffer-exhausted metric so the drop is
+     *                     pass finish, and it never records the pool's buffer-exhausted metric, so the drop is
      *                     counted here — exactly once either way. The full path should pass {@code false}:
      *                     {@link BufferPool#allocate} records that metric itself and its refusal ends the append.
      * @throws BufferExhaustedException if the pass that gave up was denied memory

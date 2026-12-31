@@ -19,7 +19,8 @@
   "name": "StreamsGroupDescribeResponse",
   // Version 1 adds TopologyDescription and TopologyDescriptionStatus (KIP-1331),
   // and AssignorName (KIP-1357).
-  "validVersions": "0-1",
+  // Version 2 is the same as version 1 (KIP-1313).
+  "validVersions": "0-2",
   "flexibleVersions": "0+",
   "headerVersions": {
     "0+": "1"

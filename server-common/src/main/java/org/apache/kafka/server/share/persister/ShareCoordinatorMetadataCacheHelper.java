@@ -30,4 +30,6 @@ public interface ShareCoordinatorMetadataCacheHelper {
     List<Node> getClusterNodes();
 
     short requestHeaderVersion();
+
+    short findCoordinatorRequestHeaderVersion();
 }

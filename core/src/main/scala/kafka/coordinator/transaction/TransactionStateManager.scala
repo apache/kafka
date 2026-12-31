@@ -33,6 +33,7 @@ import org.apache.kafka.common.record.internal.{FileRecords, MemoryRecords, Memo
 import org.apache.kafka.common.requests.ProduceResponse.PartitionResponse
 import org.apache.kafka.common.requests.TransactionResult
 import org.apache.kafka.common.utils.{Time, Utils}
+import org.apache.kafka.common.utils.internals.BufferSupplier
 import org.apache.kafka.common.{KafkaException, TopicIdPartition, TopicPartition}
 import org.apache.kafka.coordinator.transaction.{CoordinatorEpochAndTxnMetadata, TransactionConfig, TransactionLog, TransactionMetadata, TransactionState, TransactionStateManagerConfig, TransactionPartitionAndLeaderEpoch, TransactionalIdAndProducerIdEpoch, TransactionalIdCoordinatorEpochAndMetadata, TransactionalIdCoordinatorEpochAndTransitMetadata, TxnMetadataCacheEntry, TxnTransitMetadata}
 import org.apache.kafka.metadata.MetadataCache
@@ -48,6 +49,7 @@ import org.apache.kafka.common.errors.InvalidRegularExpression
 import java.util
 import java.util.Optional
 import scala.jdk.CollectionConverters._
+import scala.util.Using
 import scala.collection.mutable
 
 
@@ -334,11 +336,17 @@ class TransactionStateManager(brokerId: Int,
     filterDurationMs: Long,
     filterTransactionalIdPattern: String
   ): ListTransactionsResponseData = {
-    inReadLock(stateLock, () => {
-      val response = new ListTransactionsResponseData()
-      if (loadingPartitions.nonEmpty) {
+    // Only the outer map needs the lock; the per-partition maps are ConcurrentHashMaps, so they can be iterated without it.
+    val cacheEntriesOpt = inReadLock(stateLock, () => {
+      if (loadingPartitions.nonEmpty) None
+      else Some(transactionMetadataCache.values.toList)
+    })
+
+    val response = new ListTransactionsResponseData()
+    cacheEntriesOpt match {
+      case None =>
         response.setErrorCode(Errors.COORDINATOR_LOAD_IN_PROGRESS.code)
-      } else {
+      case Some(cacheEntries) =>
         val filterStates = mutable.Set.empty[TransactionState]
         filterStateNames.foreach { stateName =>
           TransactionState.fromName(stateName).ifPresentOrElse(
@@ -377,7 +385,7 @@ class TransactionStateManager(brokerId: Int,
               throw new InvalidRegularExpression(String.format("Transaction ID pattern `%s` is not a valid regular expression: %s.", filterTransactionalIdPattern, e.getMessage))
           }
         } else null
-        transactionMetadataCache.foreachEntry { (_, cache) =>
+        cacheEntries.foreach { cache =>
           cache.metadataPerTransactionalId.forEach { (_, txnMetadata) =>
             txnMetadata.inLock(() => {
               if (shouldInclude(txnMetadata, pattern)) {
@@ -392,8 +400,7 @@ class TransactionStateManager(brokerId: Int,
         }
         response.setErrorCode(Errors.NONE.code)
           .setTransactionStates(states)
-      }
-    })
+    }
   }
 
   /**
@@ -508,17 +515,19 @@ class TransactionStateManager(brokerId: Int,
                 s" while loading transaction state from $topicPartition. Ignoring it. " +
                 s"It could be a left over from an aborted upgrade."
             memRecords.batches.forEach { batch =>
-              for (record <- batch.asScala) {
-                require(record.hasKey, "Transaction state log's key should not be null")
-                TransactionLog.read(record.key(), record.value()) match {
-                  case v: TransactionLog.UnknownKeyVersion =>
-                    warn(unknownVersionWarning("key", v.version()))
-                  case v: TransactionLog.UnknownValueVersion =>
-                    warn(unknownVersionWarning("value", v.version()))
-                  case r: TransactionLog.TxnTombstone =>
-                    loadedTransactions.remove(r.transactionId())
-                  case r: TransactionLog.TxnRecord =>
-                    loadedTransactions.put(r.transactionId(), r.metadata())
+              Using.resource(batch.streamingIterator(BufferSupplier.NO_CACHING)) { records =>
+                for (record <- records.asScala) {
+                  require(record.hasKey, "Transaction state log's key should not be null")
+                  TransactionLog.read(record.key(), record.value()) match {
+                    case v: TransactionLog.UnknownKeyVersion =>
+                      warn(unknownVersionWarning("key", v.version()))
+                    case v: TransactionLog.UnknownValueVersion =>
+                      warn(unknownVersionWarning("value", v.version()))
+                    case r: TransactionLog.TxnTombstone =>
+                      loadedTransactions.remove(r.transactionId())
+                    case r: TransactionLog.TxnRecord =>
+                      loadedTransactions.put(r.transactionId(), r.metadata())
+                  }
                 }
               }
               currOffset = batch.nextOffset

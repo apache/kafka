@@ -46,6 +46,7 @@ import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.SecurityUtils;
 import org.apache.kafka.server.common.ControllerRequestCompletionHandler;
+import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.common.NodeToControllerChannelManager;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -80,6 +81,10 @@ public class KRaftTopicCreatorTest {
         ApiKeys.ENVELOPE.requestHeaderVersion(ApiKeys.ENVELOPE.oldestVersion());
     private static final short LATEST_REQUEST_HEADER_VERSION =
         ApiKeys.ENVELOPE.requestHeaderVersion(ApiKeys.ENVELOPE.latestVersion());
+    private static final short OLDEST_CREATE_TOPICS_REQUEST_HEADER_VERSION =
+        MetadataVersion.MINIMUM_VERSION.createTopicsRequestHeaderVersion();
+    private static final short LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION =
+        ApiKeys.CREATE_TOPICS.requestHeaderVersion(ApiKeys.CREATE_TOPICS.latestVersion());
 
     private NodeToControllerChannelManager brokerToController;
     private KRaftTopicCreator kraftTopicCreator;
@@ -303,7 +308,8 @@ public class KRaftTopicCreatorTest {
         CreateTopicsRequest.Builder createTopicsRequest = new CreateTopicsRequest.Builder(
             new CreateTopicsRequestData()
                 .setTopics(topicsCollection)
-                .setTimeoutMs(REQUEST_TIMEOUT)
+                .setTimeoutMs(REQUEST_TIMEOUT),
+            LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION
         );
 
         CompletableFuture<CreateTopicsResponse> responseFuture =
@@ -535,9 +541,45 @@ public class KRaftTopicCreatorTest {
         assertRequestVersion(argumentCaptor.getValue().latestAllowedVersion(), LATEST_REQUEST_HEADER_VERSION);
     }
 
+    @Test
+    public void testInnerRequestVersionFollowsRequestHeaderVersion() {
+        RequestContext requestContext = initializeRequestContextWithUserPrincipal();
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<AbstractRequest.Builder<? extends AbstractRequest>> argumentCaptor =
+            (ArgumentCaptor<AbstractRequest.Builder<? extends AbstractRequest>>) (ArgumentCaptor<?>) ArgumentCaptor.forClass(AbstractRequest.Builder.class);
+
+        kraftTopicCreator.createTopicWithPrincipal(requestContext, createCreateTopicsRequestBuilder("topic", OLDEST_CREATE_TOPICS_REQUEST_HEADER_VERSION));
+        verify(brokerToController).sendRequest(argumentCaptor.capture(), any(ControllerRequestCompletionHandler.class));
+        assertInnerRequestVersion(argumentCaptor.getValue(), OLDEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
+
+        kraftTopicCreator.createTopicWithPrincipal(requestContext, createCreateTopicsRequestBuilder("topic", LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION));
+        verify(brokerToController, times(2)).sendRequest(argumentCaptor.capture(), any(ControllerRequestCompletionHandler.class));
+        assertInnerRequestVersion(argumentCaptor.getValue(), LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
+    }
+
+    @Test
+    public void testInnerRequestVersionWithoutControllerApiVersions() {
+        when(brokerToController.controllerApiVersions()).thenReturn(Optional.empty());
+
+        kraftTopicCreator.createTopicWithPrincipal(initializeRequestContextWithUserPrincipal(), createCreateTopicsRequestBuilder("topic"));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<AbstractRequest.Builder<? extends AbstractRequest>> argumentCaptor =
+            (ArgumentCaptor<AbstractRequest.Builder<? extends AbstractRequest>>) (ArgumentCaptor<?>) ArgumentCaptor.forClass(AbstractRequest.Builder.class);
+        verify(brokerToController).sendRequest(argumentCaptor.capture(), any(ControllerRequestCompletionHandler.class));
+        EnvelopeRequest envelopeRequest = (EnvelopeRequest) argumentCaptor.getValue().build();
+        assertEquals(ApiKeys.CREATE_TOPICS.latestVersion(false), RequestHeader.parse(envelopeRequest.requestData()).apiVersion());
+    }
+
     private static void assertRequestVersion(short requestVersion, short requestHeaderVersion) {
         assertEquals(ApiKeys.ENVELOPE.latestVersionForRequestHeader(requestHeaderVersion), requestVersion);
         assertEquals(requestHeaderVersion, ApiKeys.ENVELOPE.requestHeaderVersion(requestVersion));
+    }
+
+    private static void assertInnerRequestVersion(AbstractRequest.Builder<? extends AbstractRequest> envelopeRequest, short requestHeaderVersion) {
+        RequestHeader innerHeader = RequestHeader.parse(((EnvelopeRequest) envelopeRequest.build()).requestData());
+        assertEquals(ApiKeys.CREATE_TOPICS.latestVersionForRequestHeader(requestHeaderVersion), innerHeader.apiVersion());
+        assertEquals(requestHeaderVersion, innerHeader.headerVersion());
     }
 
     private RequestContext initializeRequestContextWithUserPrincipal() {
@@ -585,6 +627,10 @@ public class KRaftTopicCreatorTest {
     }
 
     private CreateTopicsRequest.Builder createCreateTopicsRequestBuilder(String topicName) {
+        return createCreateTopicsRequestBuilder(topicName, LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
+    }
+
+    private CreateTopicsRequest.Builder createCreateTopicsRequestBuilder(String topicName, short requestHeaderVersion) {
         CreateTopicsRequestData.CreatableTopicCollection topicsCollection =
             new CreateTopicsRequestData.CreatableTopicCollection();
         topicsCollection.add(
@@ -596,7 +642,8 @@ public class KRaftTopicCreatorTest {
         return new CreateTopicsRequest.Builder(
             new CreateTopicsRequestData()
                 .setTopics(topicsCollection)
-                .setTimeoutMs(REQUEST_TIMEOUT)
+                .setTimeoutMs(REQUEST_TIMEOUT),
+            requestHeaderVersion
         );
     }
 }

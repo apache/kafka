@@ -50,6 +50,7 @@ public class RequestContext implements AuthorizableRequestContext {
     public final ClientInformation clientInformation;
     public final boolean fromPrivilegedListener;
     public final Optional<KafkaPrincipalSerde> principalSerde;
+    private final boolean enableUnstableLastVersion;
 
     public RequestContext(RequestHeader header,
                           String connectionId,
@@ -72,14 +73,14 @@ public class RequestContext implements AuthorizableRequestContext {
     }
 
     public RequestContext(RequestHeader header,
-        String connectionId,
-        InetAddress clientAddress,
-        Optional<Integer> clientPort,
-        KafkaPrincipal principal,
-        ListenerName listenerName,
-        SecurityProtocol securityProtocol,
-        ClientInformation clientInformation,
-        boolean fromPrivilegedListener) {
+                          String connectionId,
+                          InetAddress clientAddress,
+                          Optional<Integer> clientPort,
+                          KafkaPrincipal principal,
+                          ListenerName listenerName,
+                          SecurityProtocol securityProtocol,
+                          ClientInformation clientInformation,
+                          boolean fromPrivilegedListener) {
         this(header,
             connectionId,
             clientAddress,
@@ -102,6 +103,46 @@ public class RequestContext implements AuthorizableRequestContext {
                           ClientInformation clientInformation,
                           boolean fromPrivilegedListener,
                           Optional<KafkaPrincipalSerde> principalSerde) {
+        this(header,
+            connectionId,
+            clientAddress,
+            clientPort,
+            principal,
+            listenerName,
+            securityProtocol,
+            clientInformation,
+            fromPrivilegedListener,
+            principalSerde,
+            true);
+    }
+
+    /**
+     * @param header                    the request header
+     * @param connectionId              the ID of the connection on which the request was received
+     * @param clientAddress             the address of the client
+     * @param clientPort                the port of the client, if known
+     * @param principal                 the authenticated principal of the client
+     * @param listenerName              the name of the listener on which the request was received
+     * @param securityProtocol          the security protocol of the listener
+     * @param clientInformation         the software name and version of the client
+     * @param fromPrivilegedListener    whether the request was received on a privileged listener
+     * @param principalSerde            the serde used to serialize the principal when forwarding the request, if any
+     * @param enableUnstableLastVersion whether an unstable last version of {@link ApiVersionsRequest} is enabled.
+     *                                  If false, a request with such a version is treated like any other unsupported
+     *                                  {@link ApiVersionsRequest}, and the range of supported versions returned in
+     *                                  the UNSUPPORTED_VERSION error response does not include it.
+     */
+    public RequestContext(RequestHeader header,
+                          String connectionId,
+                          InetAddress clientAddress,
+                          Optional<Integer> clientPort,
+                          KafkaPrincipal principal,
+                          ListenerName listenerName,
+                          SecurityProtocol securityProtocol,
+                          ClientInformation clientInformation,
+                          boolean fromPrivilegedListener,
+                          Optional<KafkaPrincipalSerde> principalSerde,
+                          boolean enableUnstableLastVersion) {
         this.header = header;
         this.connectionId = connectionId;
         this.clientAddress = clientAddress;
@@ -112,6 +153,7 @@ public class RequestContext implements AuthorizableRequestContext {
         this.clientInformation = clientInformation;
         this.fromPrivilegedListener = fromPrivilegedListener;
         this.principalSerde = principalSerde;
+        this.enableUnstableLastVersion = enableUnstableLastVersion;
     }
 
     /**
@@ -131,8 +173,9 @@ public class RequestContext implements AuthorizableRequestContext {
      */
     public RequestAndSize parseRequest(ByteBuffer buffer) {
         if (isUnsupportedApiVersionsRequest()) {
-            // Unsupported ApiVersion requests are treated as v0 requests and are not parsed
-            ApiVersionsRequest apiVersionsRequest = new ApiVersionsRequest(new ApiVersionsRequestData(), (short) 0, header.apiVersion());
+            // Unsupported ApiVersion requests are treated as FALLBACK_VERSION requests and are not parsed
+            ApiVersionsRequest apiVersionsRequest = new ApiVersionsRequest(new ApiVersionsRequestData(),
+                ApiVersionsRequest.FALLBACK_VERSION, header.apiVersion(), enableUnstableLastVersion);
             return new RequestAndSize(apiVersionsRequest, 0);
         } else if (!header.isApiVersionSupported()) {
             // The request header is only partially parsed for unsupported versions (see RequestHeader#parse),
@@ -184,20 +227,24 @@ public class RequestContext implements AuthorizableRequestContext {
     }
 
     private boolean isUnsupportedApiVersionsRequest() {
-        return header.apiKey() == API_VERSIONS && !header.isApiVersionSupported();
+        // An unstable last version is only supported if unstable versions are enabled.
+        // ApiKeys.isVersionEnabled cannot be used here because it accepts all versions of ApiVersionsRequest.
+        return header.apiKey() == API_VERSIONS &&
+            (!header.isApiVersionSupported() || header.apiVersion() > API_VERSIONS.latestVersion(enableUnstableLastVersion));
     }
 
     /**
      * Returns the API version parsed by the server. This is usually the API version in the original client request.
-     * The only exception is an unsupported {@link ApiVersionsRequest}, whose API version is set to 0 after parsing.
+     * The only exception is an unsupported {@link ApiVersionsRequest}, whose API version is set to
+     * {@link ApiVersionsRequest#FALLBACK_VERSION} after parsing.
      * The response should be sent and serialized using this version.
      * <p>
      * To retrieve the API version in the original client request, use {@link #requestVersion()} instead.
      */
     public short effectiveApiVersion() {
-        // Use v0 when serializing an unhandled ApiVersion response
+        // Use FALLBACK_VERSION when serializing an unhandled ApiVersion response
         if (isUnsupportedApiVersionsRequest())
-            return 0;
+            return ApiVersionsRequest.FALLBACK_VERSION;
         return header.apiVersion();
     }
 

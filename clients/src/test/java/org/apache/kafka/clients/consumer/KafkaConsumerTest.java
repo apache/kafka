@@ -106,7 +106,6 @@ import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.Deserializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.telemetry.internals.ClientTelemetryReporter;
-import org.apache.kafka.common.telemetry.internals.ClientTelemetrySender;
 import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
@@ -191,6 +190,7 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -752,6 +752,48 @@ public class KafkaConsumerTest {
         config.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9999");
         config.put(ConsumerConfig.GROUP_INSTANCE_ID_CONFIG, "instance_id");
         consumer = newConsumer(config, new ByteArrayDeserializer(), new ByteArrayDeserializer());
+    }
+
+    @ParameterizedTest
+    @EnumSource(GroupProtocol.class)
+    public void testRebalanceListenerRegisteredWithoutGroupId(GroupProtocol groupProtocol) {
+        ConsumerMetadata metadata = createMetadata(subscription);
+        MockClient client = new MockClient(time, metadata);
+        initMetadata(client, Map.of(topic, 1));
+
+        consumer = newConsumer(groupProtocol, time, client, subscription, metadata, assignor, false, null, groupInstanceId, false);
+        MockRebalanceListener listener = new MockRebalanceListener();
+        consumer.setRebalanceListener(listener);
+
+        consumer.assign(Set.of(tp0));
+        consumer.seekToBeginning(Set.of(tp0));
+        client.prepareResponse(listOffsetsResponse(Map.of(tp0, 50L)));
+        client.prepareResponse(fetchResponse(tp0, 50L, 5));
+
+        // Without a group.id the consumer can only use manual assignment, and it still fetches records.
+        var records = consumer.poll(Duration.ofMillis(1));
+        assertEquals(5, records.count());
+        assertEquals(55L, consumer.position(tp0));
+
+        consumer.unsubscribe();
+        consumer.close(CloseOptions.timeout(Duration.ZERO));
+        assertEquals(0, listener.assignedCount);
+        assertEquals(0, listener.revokedCount);
+        assertEquals(0, listener.lostCount);
+    }
+
+    @ParameterizedTest
+    @EnumSource(GroupProtocol.class)
+    public void testRebalanceListenerNotInvokedWithManualAssignment(GroupProtocol groupProtocol) {
+        consumer = newConsumer(groupProtocol, groupId);
+        RebalanceListener listener = mock(RebalanceListener.class);
+        consumer.setRebalanceListener(listener);
+
+        consumer.assign(List.of(tp0));
+        consumer.unsubscribe();
+        consumer.close(CloseOptions.timeout(Duration.ZERO));
+
+        verifyNoInteractions(listener);
     }
 
     @ParameterizedTest
@@ -1564,6 +1606,22 @@ public class KafkaConsumerTest {
 
         assertEquals(Set.of(topic), consumer.subscription());
         assertEquals(Set.of(tp0), consumer.assignment());
+    }
+
+    @ParameterizedTest
+    @EnumSource(GroupProtocol.class)
+    public void testSubscribeToPatternWithoutListenerKeepsListenerFromSetter(GroupProtocol groupProtocol) {
+        var metadata = createMetadata(subscription);
+        var client = new MockClient(time, metadata);
+        initMetadata(client, Map.of(topic, 1));
+        consumer = newConsumer(groupProtocol, time, client, subscription, metadata, assignor, true, groupInstanceId);
+
+        var listener = mock(RebalanceListener.class);
+        consumer.setRebalanceListener(listener);
+        consumer.subscribe(Pattern.compile(topic));
+
+        subscription.onPartitionsAssigned(Set.of(tp0));
+        verify(listener).onPartitionsAssigned(any(), any());
     }
 
     // NOTE: the assertion path is specific to the CLASSIC consumer.
@@ -4250,10 +4308,31 @@ public void testPollIdleRatio(GroupProtocol groupProtocol) {
         try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
             mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
 
-            ClientTelemetrySender clientTelemetrySender = mock(ClientTelemetrySender.class);
             Uuid expectedUuid = Uuid.randomUuid();
-            when(clientTelemetryReporter.telemetrySender()).thenReturn(clientTelemetrySender);
-            when(clientTelemetrySender.clientInstanceId(any())).thenReturn(Optional.of(expectedUuid));
+            when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
+
+            consumer = newConsumer(props, new StringDeserializer(), new StringDeserializer());
+            Uuid uuid = consumer.clientInstanceId();
+            assertEquals(expectedUuid, uuid);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(GroupProtocol.class)
+    @SuppressWarnings("removal")
+    public void testClientInstanceIdDeprecated(GroupProtocol groupProtocol) {
+        Properties props = new Properties();
+        props.setProperty(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9999");
+        props.setProperty(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name());
+
+        ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
+        clientTelemetryReporter.configure(any());
+
+        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
+            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
+
+            Uuid expectedUuid = Uuid.randomUuid();
+            when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
 
             consumer = newConsumer(props, new StringDeserializer(), new StringDeserializer());
             Uuid uuid = consumer.clientInstanceId(Duration.ofMillis(0));
@@ -4263,6 +4342,7 @@ public void testPollIdleRatio(GroupProtocol groupProtocol) {
 
     @ParameterizedTest
     @EnumSource(GroupProtocol.class)
+    @SuppressWarnings("removal")
     public void testClientInstanceIdInvalidTimeout(GroupProtocol groupProtocol) {
         Properties props = new Properties();
         props.setProperty(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9999");
@@ -4283,7 +4363,7 @@ public void testPollIdleRatio(GroupProtocol groupProtocol) {
         props.setProperty(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name());
 
         consumer = newConsumer(props, new StringDeserializer(), new StringDeserializer());
-        Exception exception = assertThrows(IllegalStateException.class, () -> consumer.clientInstanceId(Duration.ofMillis(0)));
+        Exception exception = assertThrows(IllegalStateException.class, () -> consumer.clientInstanceId());
         assertEquals("Telemetry is not enabled. Set config `enable.metrics.push` to `true`.", exception.getMessage());
     }
 

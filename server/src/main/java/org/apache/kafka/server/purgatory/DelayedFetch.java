@@ -114,7 +114,7 @@ public class DelayedFetch extends DelayedOperation {
     @SuppressWarnings({"CyclomaticComplexity", "NPathComplexity"})
     @Override
     public boolean tryComplete() {
-        int accumulatedSize = 0;
+        long accumulatedSize = 0;
         for (Map.Entry<TopicIdPartition, FetchPartitionStatus> entry : fetchPartitionStatus.entrySet()) {
             TopicIdPartition topicIdPartition = entry.getKey();
             FetchPartitionStatus fetchStatus = entry.getValue();
