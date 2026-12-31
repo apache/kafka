@@ -316,8 +316,7 @@ public class MockConsumer<K, V> implements Consumer<K, V> {
                 task.run();
         }
 
-        if (wakeup.get()) {
-            wakeup.set(false);
+        if (wakeup.getAndSet(false)) {
             throw new WakeupException();
         }
 
@@ -706,7 +705,7 @@ public class MockConsumer<K, V> implements Consumer<K, V> {
     }
 
     @Override
-    public synchronized void wakeup() {
+    public void wakeup() {
         wakeup.set(true);
     }
 
