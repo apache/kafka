@@ -404,7 +404,7 @@ public class DumpLogSegments {
             while (iterator.hasNext()) {
                 Record record = iterator.next();
                 long previousOffset = lastOffset.get();
-                if (record.offset() != previousOffset + 1) {
+                if (previousOffset != -1 && record.offset() != previousOffset + 1) {
                     Map<Long, Long> nonConsecutivePairsSeq = nonConsecutivePairsForLogFilesMap
                         .computeIfAbsent(file.getAbsolutePath(), k -> new TreeMap<>());
                     nonConsecutivePairsSeq.put(previousOffset, record.offset());
