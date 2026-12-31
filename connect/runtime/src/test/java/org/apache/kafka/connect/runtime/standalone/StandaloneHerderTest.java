@@ -19,6 +19,7 @@ package org.apache.kafka.connect.runtime.standalone;
 import org.apache.kafka.common.config.Config;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.config.ConfigValue;
+import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.connect.connector.Connector;
 import org.apache.kafka.connect.connector.Task;
@@ -64,6 +65,7 @@ import org.apache.kafka.connect.util.Callback;
 import org.apache.kafka.connect.util.ConnectorTaskId;
 import org.apache.kafka.connect.util.FutureCallback;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -89,6 +91,7 @@ import java.util.concurrent.TimeoutException;
 import static org.apache.kafka.connect.runtime.TopicCreationConfig.DEFAULT_TOPIC_CREATION_PREFIX;
 import static org.apache.kafka.connect.runtime.TopicCreationConfig.PARTITIONS_CONFIG;
 import static org.apache.kafka.connect.runtime.TopicCreationConfig.REPLICATION_FACTOR_CONFIG;
+import static org.apache.kafka.test.TestUtils.waitForCondition;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -396,6 +399,25 @@ public class StandaloneHerderTest {
     }
 
     @Test
+    public void testCreateConnectorFailureOnTaskConfigs() {
+        initialize(true);
+        Map<String, String> config = connectorConfig(SourceSink.SOURCE);
+        expectConfigValidation(SourceSink.SOURCE, config);
+
+        mockStartConnector(config, TargetState.STARTED, TargetState.STARTED, null);
+        when(worker.isRunning(CONNECTOR_NAME)).thenReturn(true);
+        when(worker.isSinkConnector(CONNECTOR_NAME)).thenReturn(false);
+        when(worker.isTopicCreationEnabled()).thenReturn(true);
+        ConnectException exception = new ConnectException("Test exception");
+        when(worker.connectorTaskConfigs(CONNECTOR_NAME, new SourceConnectorConfig(plugins, config, true)))
+            .thenThrow(exception);
+
+        herder.putConnectorConfig(CONNECTOR_NAME, config, false, createCallback);
+        ExecutionException e = assertThrows(ExecutionException.class, () -> createCallback.get(WAIT_TIME_MS, TimeUnit.MILLISECONDS));
+        assertSame(exception, e.getCause());
+    }
+
+    @Test
     public void testDestroyConnector() throws Exception {
         initialize(true);
         expectAdd(SourceSink.SOURCE);
@@ -508,6 +530,32 @@ public class StandaloneHerderTest {
         herder.restartConnector(CONNECTOR_NAME, restartCallback);
         ExecutionException e = assertThrows(ExecutionException.class, () -> restartCallback.get(WAIT_TIME_MS, TimeUnit.MILLISECONDS));
         assertEquals(exception, e.getCause());
+    }
+
+    @Test
+    public void testRestartConnectorFailureOnTaskConfigs() throws Exception {
+        initialize(true);
+        expectAdd(SourceSink.SOURCE, false);
+
+        Map<String, String> config = connectorConfig(SourceSink.SOURCE);
+        expectConfigValidation(SourceSink.SOURCE, config);
+
+        mockStartConnector(config, TargetState.STARTED, TargetState.STARTED, null);
+        when(worker.connectorNames()).thenReturn(Set.of(CONNECTOR_NAME));
+
+        herder.putConnectorConfig(CONNECTOR_NAME, config, false, createCallback);
+        Herder.Created<ConnectorInfo> connectorInfo = createCallback.get(WAIT_TIME_MS, TimeUnit.MILLISECONDS);
+        assertEquals(createdInfo(SourceSink.SOURCE), connectorInfo.result());
+
+        ConnectException exception = new ConnectException("Test exception");
+        when(worker.connectorTaskConfigs(CONNECTOR_NAME, new SourceConnectorConfig(plugins, config, true)))
+            .thenThrow(exception);
+
+        FutureCallback<Void> restartCallback = new FutureCallback<>();
+        herder.restartConnector(CONNECTOR_NAME, restartCallback);
+        ExecutionException e = assertThrows(ExecutionException.class, () -> restartCallback.get(WAIT_TIME_MS, TimeUnit.MILLISECONDS));
+        assertSame(exception, e.getCause());
+        verify(worker).stopAndAwaitConnector(eq(CONNECTOR_NAME));
     }
 
     @Test
@@ -1071,6 +1119,33 @@ public class StandaloneHerderTest {
         verify(worker).stop();
         verify(statusBackingStore).put(new TaskStatus(new ConnectorTaskId(CONNECTOR_NAME, 0), AbstractStatus.State.DESTROYED, WORKER_ID, 0));
         verify(statusBackingStore).stop();
+    }
+
+    @Test
+    public void testResumeConnectorFailureOnTaskConfigs() throws Exception {
+        initialize(true);
+        expectAdd(SourceSink.SOURCE);
+
+        Map<String, String> config = connectorConfig(SourceSink.SOURCE);
+        expectConfigValidation(SourceSink.SOURCE, config);
+        expectTargetState(CONNECTOR_NAME, TargetState.PAUSED);
+        expectTargetState(CONNECTOR_NAME, TargetState.STARTED);
+
+        herder.putConnectorConfig(CONNECTOR_NAME, config, false, createCallback);
+        Herder.Created<ConnectorInfo> connectorInfo = createCallback.get(WAIT_TIME_MS, TimeUnit.MILLISECONDS);
+        assertEquals(createdInfo(SourceSink.SOURCE), connectorInfo.result());
+
+        when(worker.connectorTaskConfigs(CONNECTOR_NAME, new SourceConnectorConfig(plugins, config, true)))
+            .thenThrow(new ConnectException("Test exception"));
+
+        // Resuming has no callback, so the failure can only be seen in the log
+        try (LogCaptureAppender logCaptureAppender = LogCaptureAppender.createAndRegister(StandaloneHerder.class)) {
+            herder.pauseConnector(CONNECTOR_NAME);
+            herder.resumeConnector(CONNECTOR_NAME);
+            waitForCondition(
+                () -> logCaptureAppender.getMessages(Level.ERROR).contains("Failed to reconfigure connector's tasks (" + CONNECTOR_NAME + ")"),
+                "The failure to generate task configs was not logged");
+        }
     }
 
     @Test
