@@ -435,9 +435,13 @@ public class LogManager {
                     offlineCurrentTopicPartitions.stream().map(Object::toString).collect(Collectors.joining(",")),
                     offlineFutureTopicPartitions.stream().map(Object::toString).collect(Collectors.joining(",")),
                     dir);
-            for (FileLock lock : dirLocks) {
+            for (Iterator<FileLock> iterator = dirLocks.iterator(); iterator.hasNext(); ) {
+                FileLock lock = iterator.next();
                 if (lock.file().getParent().equals(dir)) {
-                    Utils.swallow(LOG, lock::destroy);
+                    Utils.swallow(LOG, () -> {
+                        lock.destroy();
+                        iterator.remove();
+                    });
                 }
             }
         }
@@ -459,7 +463,7 @@ public class LogManager {
                 logDirFailureChannel.maybeAddOfflineLogDir(dir.getAbsolutePath(), "Disk error while locking directory " + dir, ioe);
                 return Stream.empty();
             }
-        }).collect(Collectors.toList());
+        }).collect(Collectors.toCollection(ArrayList::new));
     }
 
     /**
