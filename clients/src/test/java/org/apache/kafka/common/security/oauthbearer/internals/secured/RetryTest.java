@@ -24,7 +24,11 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.apache.kafka.common.config.SaslConfigs.DEFAULT_SASL_LOGIN_CONNECT_TIMEOUT_MS;
+import static org.apache.kafka.common.config.SaslConfigs.DEFAULT_SASL_LOGIN_RETRY_BACKOFF_MAX_MS;
+import static org.apache.kafka.common.config.SaslConfigs.DEFAULT_SASL_LOGIN_RETRY_BACKOFF_MS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -133,6 +137,44 @@ public class RetryTest extends OAuthBearerTest {
         assertThrows(ExecutionException.class, () -> r.execute(call));
 
         assertEquals(maxWaitMs, time.milliseconds());
+    }
+
+    @Test
+    public void testFullTimeoutExhaustsDefaultRetryWindow() {
+        MockTime time = new MockTime(0, 0, 0);
+        AtomicInteger attempts = new AtomicInteger();
+        Retryable<String> call = () -> {
+            attempts.incrementAndGet();
+            // A full login timeout consumes the entire default retry window.
+            time.sleep(DEFAULT_SASL_LOGIN_CONNECT_TIMEOUT_MS);
+            throw new ExecutionException(new IOException("pretend timeout"));
+        };
+
+        Retry<String> retry = new Retry<>(
+            time,
+            DEFAULT_SASL_LOGIN_RETRY_BACKOFF_MS,
+            DEFAULT_SASL_LOGIN_RETRY_BACKOFF_MAX_MS);
+        assertThrows(ExecutionException.class, () -> retry.execute(call));
+        assertEquals(1, attempts.get());
+    }
+
+    @Test
+    public void testLargerRetryWindowAllowsAttemptAfterTimeout() throws ExecutionException {
+        MockTime time = new MockTime(0, 0, 0);
+        long requestTimeoutMs = DEFAULT_SASL_LOGIN_CONNECT_TIMEOUT_MS;
+        long retryWindowMs = requestTimeoutMs + DEFAULT_SASL_LOGIN_RETRY_BACKOFF_MS + 1;
+        AtomicInteger attempts = new AtomicInteger();
+        Retryable<String> call = () -> {
+            if (attempts.incrementAndGet() == 1) {
+                time.sleep(requestTimeoutMs);
+                throw new ExecutionException(new IOException("pretend timeout"));
+            }
+            return "success!";
+        };
+
+        Retry<String> retry = new Retry<>(time, DEFAULT_SASL_LOGIN_RETRY_BACKOFF_MS, retryWindowMs);
+        assertEquals("success!", retry.execute(call));
+        assertEquals(2, attempts.get());
     }
 
 }
