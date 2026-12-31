@@ -2514,8 +2514,8 @@ public class RequestResponseTest {
                     .setCurrentLeaderEpoch(5);
 
             ListOffsetsTopic topic = new ListOffsetsTopic();
-            // Version 13+ requires topic ID instead of topic name
-            if (version >= 13) {
+            // Version 12+ requires topic ID instead of topic name
+            if (version >= 12) {
                 topic.setTopicId(Uuid.randomUuid());
             } else {
                 topic.setName("test");
@@ -2542,8 +2542,8 @@ public class RequestResponseTest {
                 partition.setLeaderEpoch(27);
             }
             ListOffsetsTopicResponse topicResponse = new ListOffsetsTopicResponse();
-            // Version 13+ uses topic ID instead of topic name
-            if (version >= 13) {
+            // Version 12+ uses topic ID instead of topic name
+            if (version >= 12) {
                 topicResponse.setTopicId(Uuid.randomUuid());
             } else {
                 topicResponse.setName("test");

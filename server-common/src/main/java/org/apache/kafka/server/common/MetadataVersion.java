@@ -363,7 +363,7 @@ public enum MetadataVersion {
     public short listOffsetRequestVersion(boolean unstableApiVersionsEnabled) {
         if (this.isAtLeast(IBP_4_5_IV0)) {
             // Leaders reject unstable versions unless they enable them.
-            return (short) Math.min(13, ApiKeys.LIST_OFFSETS.latestVersion(unstableApiVersionsEnabled));
+            return (short) Math.min(12, ApiKeys.LIST_OFFSETS.latestVersion(unstableApiVersionsEnabled));
         } else if (this.isAtLeast(IBP_4_2_IV1)) {
             return 11;
         } else if (this.isAtLeast(IBP_4_0_IV3)) {

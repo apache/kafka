@@ -6301,7 +6301,7 @@ class ReplicaManagerTest {
         replicaId = ListOffsetsRequest.CONSUMER_REPLICA_ID,
         clientId = "test-client",
         correlationId = 1,
-        version = 13,
+        version = 12,
         buildErrorResponse = buildErrorResponse,
         responseCallback = responseCallback,
         timeoutMs = 0)
@@ -6371,7 +6371,7 @@ class ReplicaManagerTest {
         replicaId = ListOffsetsRequest.CONSUMER_REPLICA_ID,
         clientId = "test-client",
         correlationId = 1,
-        version = 12, // Version 12 uses topic names
+        version = 11, // Version 11 uses topic names
         buildErrorResponse = buildErrorResponse,
         responseCallback = responseCallback,
         timeoutMs = 0)

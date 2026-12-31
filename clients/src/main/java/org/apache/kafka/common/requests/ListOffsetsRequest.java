@@ -55,7 +55,7 @@ public class ListOffsetsRequest extends AbstractRequest {
     /**
      * The latest version which identifies topics by name. Later versions identify topics by ID.
      */
-    public static final short LATEST_VERSION_WITH_TOPIC_NAMES = 12;
+    public static final short LATEST_VERSION_WITH_TOPIC_NAMES = 11;
 
     public static final int CONSUMER_REPLICA_ID = -1;
     public static final int DEBUGGING_REPLICA_ID = -2;
@@ -105,12 +105,13 @@ public class ListOffsetsRequest extends AbstractRequest {
         /**
          * @param isolationLevel       the isolation level
          * @param requestHeaderVersion the latest request header version which may be used
+         * @param canUseTopicIds       whether every topic of the request has a topic ID
          */
-        public static Builder forConsumer(IsolationLevel isolationLevel, short requestHeaderVersion) {
-            return new Builder(minVersionFor(isolationLevel),
-                (short) Math.min(ApiKeys.LIST_OFFSETS.latestVersionForRequestHeader(requestHeaderVersion), LATEST_VERSION_WITH_TOPIC_NAMES),
-                CONSUMER_REPLICA_ID,
-                isolationLevel);
+        public static Builder forConsumer(IsolationLevel isolationLevel, short requestHeaderVersion, boolean canUseTopicIds) {
+            short maxVersion = ApiKeys.LIST_OFFSETS.latestVersionForRequestHeader(requestHeaderVersion);
+            if (!canUseTopicIds)
+                maxVersion = (short) Math.min(maxVersion, LATEST_VERSION_WITH_TOPIC_NAMES);
+            return new Builder(minVersionFor(isolationLevel), maxVersion, CONSUMER_REPLICA_ID, isolationLevel);
         }
 
         private static short minVersionFor(IsolationLevel isolationLevel) {
