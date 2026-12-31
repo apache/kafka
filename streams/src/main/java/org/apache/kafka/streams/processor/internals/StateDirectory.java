@@ -125,6 +125,7 @@ public class StateDirectory implements AutoCloseable {
     private final StreamsConfig config;
     private final Set<TaskId> tasksInLocalState = new ConcurrentSkipListSet<>();
     private final Map<TaskId, Long> taskOffsetSums = new ConcurrentHashMap<>();
+    private final Set<String> warnedLegacyStores = ConcurrentHashMap.newKeySet();
 
     /**
      * Ensures that the state base directory as well as the application's sub-directory are created.
@@ -279,6 +280,11 @@ public class StateDirectory implements AutoCloseable {
                 }
             }
         }
+    }
+
+    // Startup and task assignment can open the same logical store on different threads.
+    public boolean markLegacyStoreWarned(final String storeName) {
+        return warnedLegacyStores.add(storeName);
     }
 
     public boolean hasStartupTasks() {

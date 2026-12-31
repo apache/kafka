@@ -45,6 +45,7 @@ public class LegacyCheckpointingStateStore<S extends StateStore, K, V> extends W
     private final boolean eosEnabled;
     private final Set<TopicPartition> changelogPartitions;
     private final TaskId taskId;
+    private final StateDirectory stateDirectory;
     private final OffsetCheckpoint checkpointFile;
     private final String logPrefix;
 
@@ -201,6 +202,7 @@ public class LegacyCheckpointingStateStore<S extends StateStore, K, V> extends W
         this.eosEnabled = eosEnabled;
         this.changelogPartitions = changelogPartitions;
         this.taskId = taskId;
+        this.stateDirectory = stateDirectory;
         this.checkpointFile = new OffsetCheckpoint(checkpointFileFor(stateDirectory, taskId, this));
         this.logPrefix = logPrefix;
     }
@@ -230,6 +232,11 @@ public class LegacyCheckpointingStateStore<S extends StateStore, K, V> extends W
             }
         } catch (final IOException e) {
             throw new ProcessorStateException(String.format("%sError deleting checkpoint file when creating StateStore '%s'", logPrefix, name()), e);
+        }
+
+        if (stateDirectory.markLegacyStoreWarned(name())) {
+            log.warn("{}Persistent state store '{}' does not manage its own offsets. Legacy checkpointing is deprecated. " +
+                "Update the store to manage its own offsets as described in KIP-1035.", logPrefix, name());
         }
     }
 
