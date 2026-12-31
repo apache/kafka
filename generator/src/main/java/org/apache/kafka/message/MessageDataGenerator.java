@@ -855,12 +855,16 @@ public final class MessageDataGenerator implements MessageClassGenerator {
                                         buffer.printf("_writable.writeByteArray(_stringBytes);%n");
                                     } else if (field.type().isBytes()) {
                                         headerGenerator.addImport(MessageGenerator.BYTE_UTILS_CLASS);
-                                        buffer.printf("_writable.writeUnsignedVarint(this.%s.length + " +
-                                                "ByteUtils.sizeOfUnsignedVarint(this.%s.length + 1));%n",
-                                            field.camelCaseName(), field.camelCaseName());
-                                        buffer.printf("_writable.writeUnsignedVarint(this.%s.length + 1);%n",
+                                        String lengthExpression = String.format(
+                                            field.zeroCopy() ? "this.%s.remaining()" : "this.%s.length",
                                             field.camelCaseName());
-                                        buffer.printf("_writable.writeByteArray(this.%s);%n",
+                                        buffer.printf("_writable.writeUnsignedVarint(%s + " +
+                                                "ByteUtils.sizeOfUnsignedVarint(%s + 1));%n",
+                                            lengthExpression, lengthExpression);
+                                        buffer.printf("_writable.writeUnsignedVarint(%s + 1);%n",
+                                            lengthExpression);
+                                        buffer.printf("_writable.%s(this.%s);%n",
+                                            field.zeroCopy() ? "writeByteBuffer" : "writeByteArray",
                                             field.camelCaseName());
                                     } else if (field.type().isArray()) {
                                         headerGenerator.addImport(MessageGenerator.BYTE_UTILS_CLASS);

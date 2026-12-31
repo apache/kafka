@@ -311,6 +311,28 @@ public class SimpleExampleMessageTest {
     }
 
     @Test
+    public void testTaggedZeroCopyByteBuffer() {
+        testRoundTrip(new SimpleExampleMessageData(), message -> {
+            assertEquals(ByteUtils.EMPTY_BUF, message.taggedZeroCopyByteBuffer());
+            assertEquals(ByteUtils.EMPTY_BUF, message.nullableTaggedZeroCopyByteBuffer());
+        }, (short) 2);
+
+        // Use a buffer that needs a length prefix of more than one byte.
+        byte[] bytes = new byte[300];
+        Arrays.fill(bytes, (byte) 7);
+        testRoundTrip(new SimpleExampleMessageData().
+                setTaggedZeroCopyByteBuffer(ByteBuffer.wrap(bytes)).
+                setNullableTaggedZeroCopyByteBuffer(ByteBuffer.wrap(new byte[] {1, 2, 3})),
+            message -> {
+                assertEquals(ByteBuffer.wrap(bytes), message.taggedZeroCopyByteBuffer());
+                assertEquals(ByteBuffer.wrap(new byte[] {1, 2, 3}), message.nullableTaggedZeroCopyByteBuffer());
+            }, (short) 2);
+
+        testRoundTrip(new SimpleExampleMessageData().setNullableTaggedZeroCopyByteBuffer(null),
+            message -> assertNull(message.nullableTaggedZeroCopyByteBuffer()), (short) 2);
+    }
+
+    @Test
     public void testCommonStruct() {
         SimpleExampleMessageData message = new SimpleExampleMessageData();
         message.setMyCommonStruct(new SimpleExampleMessageData.TestCommonStruct()
@@ -400,6 +422,8 @@ public class SimpleExampleMessageTest {
                 "myStruct=MyStruct(structId=0, arrayInStruct=[]), " +
                 "myTaggedStruct=TaggedStruct(structId=''), " +
                 "taggedLongFlexibleVersionSubset=0, " +
+                "taggedZeroCopyByteBuffer=java.nio.HeapByteBuffer[pos=0 lim=0 cap=0], " +
+                "nullableTaggedZeroCopyByteBuffer=java.nio.HeapByteBuffer[pos=0 lim=0 cap=0], " +
                 "myCommonStruct=TestCommonStruct(foo=123, bar=123), " +
                 "myOtherCommonStruct=TestCommonStruct(foo=123, bar=123), " +
                 "myUint16=65535, " +
