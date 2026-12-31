@@ -27,6 +27,9 @@ import org.apache.kafka.common.config.ConfigDef.Width;
 import org.apache.kafka.common.config.types.Password;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.Arrays;
@@ -44,6 +47,7 @@ import static java.util.Collections.singletonList;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -353,6 +357,101 @@ public class ConfigDefTest {
             ConfigValue expectedConfig = expected.get(name);
             assertEquals(expectedConfig, config);
         }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Type.class, names = {"BOOLEAN", "SHORT", "INT", "LONG", "DOUBLE", "CLASS"})
+    public void testValidateSkipsValidatorWhenParsingFails(Type type) {
+        ConfigDef def = new ConfigDef().define("a", type, ConfigDef.NO_DEFAULT_VALUE,
+                (name, value) -> assertNotNull(value), Importance.HIGH, "docs");
+        String expectedError = assertThrows(ConfigException.class,
+                () -> ConfigDef.parseType("a", "invalid", type)).getMessage();
+
+        List<ConfigValue> configs = def.validate(Map.of("a", "invalid"));
+
+        assertEquals(1, configs.size());
+        assertNull(configs.get(0).value());
+        assertEquals(singletonList(expectedError), configs.get(0).errorMessages());
+    }
+
+    @Test
+    public void testValidateDependentsWhenParentCannotBeParsed() {
+        ConfigDef def = new ConfigDef()
+                .define("a", Type.INT, ConfigDef.NO_DEFAULT_VALUE, (name, value) -> assertNotNull(value),
+                        Importance.HIGH, "docs", "group", 1, Width.SHORT, "a", singletonList("b"), null)
+                .define("b", Type.INT, ConfigDef.NO_DEFAULT_VALUE, Range.between(0, 10),
+                        Importance.HIGH, "docs", "group", 2, Width.SHORT, "b", Collections.emptyList(), new IntegerRecommender(true));
+
+        Map<String, ConfigValue> configs = def.validateAll(Map.of("a", "invalid", "b", "5"));
+
+        assertNull(configs.get("a").value());
+        assertEquals(singletonList("Invalid value invalid for configuration a: Not a number of type INT"),
+                configs.get("a").errorMessages());
+        assertEquals(5, configs.get("b").value());
+        assertTrue(configs.get("b").errorMessages().isEmpty());
+        assertEquals(Arrays.asList(4, 5), configs.get("b").recommendedValues());
+        assertTrue(configs.get("b").visible());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testValidateInvokesValidatorForParsedValuesAndDefaults(boolean useDefault) {
+        List<Object> validatedValues = new LinkedList<>();
+        ConfigDef def = new ConfigDef().define("a", Type.BOOLEAN, true,
+                (name, value) -> validatedValues.add(value), Importance.HIGH, "docs");
+        validatedValues.clear();
+
+        ConfigValue config = def.validateAll(useDefault ? Collections.emptyMap() : Map.of("a", "false")).get("a");
+
+        assertEquals(singletonList(useDefault), validatedValues);
+        assertEquals(useDefault, config.value());
+        assertTrue(config.errorMessages().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testValidateInvokesValidatorForNullValuesAndDefaults(boolean explicitNull) {
+        List<Object> validatedValues = new LinkedList<>();
+        ConfigDef def = new ConfigDef().define("a", Type.STRING, null,
+                (name, value) -> validatedValues.add(value), Importance.HIGH, "docs");
+        validatedValues.clear();
+        Map<String, String> props = new HashMap<>();
+        if (explicitNull) {
+            props.put("a", null);
+        }
+
+        ConfigValue config = def.validateAll(props).get("a");
+
+        assertEquals(singletonList(null), validatedValues);
+        assertNull(config.value());
+        assertTrue(config.errorMessages().isEmpty());
+    }
+
+    @Test
+    public void testValidateInvokesValidatorForMissingRequiredValue() {
+        List<Object> validatedValues = new LinkedList<>();
+        ConfigDef def = new ConfigDef().define("a", Type.STRING, ConfigDef.NO_DEFAULT_VALUE,
+                (name, value) -> {
+                    validatedValues.add(value);
+                    throw new ConfigException("Custom validation failed");
+                }, Importance.HIGH, "docs");
+
+        ConfigValue config = def.validateAll(Collections.emptyMap()).get("a");
+
+        assertEquals(singletonList(null), validatedValues);
+        assertNull(config.value());
+        assertEquals(Arrays.asList("Missing required configuration \"a\" which has no default value.",
+                "Custom validation failed"), config.errorMessages());
+    }
+
+    @Test
+    public void testValidateReportsValidatorErrorForParsedValue() {
+        ConfigDef def = new ConfigDef().define("a", Type.INT, 5, Range.between(0, 10), Importance.HIGH, "docs");
+
+        ConfigValue config = def.validateAll(Map.of("a", "20")).get("a");
+
+        assertEquals(20, config.value());
+        assertEquals(singletonList("Invalid value 20 for configuration a: Value must be no more than 10"), config.errorMessages());
     }
 
     @Test
