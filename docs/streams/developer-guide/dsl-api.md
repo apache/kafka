@@ -5647,11 +5647,11 @@ For more detailed information, see the JavaDoc on the `Suppressed` config object
 
 # Using timestamp-based semantics for table processors
 
-By default, tables in Kafka Streams use offset-based semantics. When multiple records arrive for the same key, the one with the largest record offset is considered the latest record for the key, and is the record that appears in aggregation and join results computed on the table. This is true even in the event of [out-of-order data](/{version}/streams/core-concepts/#out-of-order-handling). The record with the largest offset is considered to be the latest record for the key, even if this record does not have the largest timestamp.
+By default, tables in Kafka Streams use offset-based semantics. When multiple records arrive for the same key, the one with the largest record offset is considered the latest record for the key, and is the record that appears in aggregation and join results computed on the table. This is true even in the event of [out-of-order data](../core-concepts.md#out-of-order-handling). The record with the largest offset is considered to be the latest record for the key, even if this record does not have the largest timestamp.
 
 An alternative to offset-based semantics is timestamp-based semantics. With timestamp-based semantics, the record with the largest timestamp is considered the latest record, even if there is another record with a larger offset (and smaller timestamp). If there is no out-of-order data (per key), then offset-based semantics and timestamp-based semantics are equivalent; the difference only appears when there is out-of-order data.
 
-Starting with Kafka Streams 3.5, Kafka Streams supports timestamp-based semantics through the use of [versioned state stores](/{version}/streams/developer-guide/processor-api/#versioned-key-value-state-stores). When a table is materialized with a versioned state store, it is a versioned table and will result in different processor semantics in the presence of out-of-order data.
+Starting with Kafka Streams 3.5, Kafka Streams supports timestamp-based semantics through the use of [versioned state stores](processor-api.md#versioned-key-value-state-stores). When a table is materialized with a versioned state store, it is a versioned table and will result in different processor semantics in the presence of out-of-order data.
 
   * When performing a stream-table join, stream-side records will join with the latest-by-timestamp table record which has a timestamp less than or equal to the stream record's timestamp. This is in contrast to joining a stream to an unversioned table, in which case the latest-by-offset table record will be joined, even if the stream-side record is out-of-order and has a lower timestamp.
   * Aggregations computed on the table will include the latest-by-timestamp record for each key, instead of the latest-by-offset record. Out-of-order updates (per key) will not trigger a new aggregation result. This is true for `count` and `reduce` operations as well, in addition to `aggregate` operations.
@@ -5676,7 +5676,7 @@ The results of certain processors should not be materialized with versioned stor
 
 
 
-For more on versioned stores and how to start using them in your application, see [here](/{version}/streams/developer-guide/processor-api/#versioned-key-value-state-stores).
+For more on versioned stores and how to start using them in your application, see [here](processor-api.md#versioned-key-value-state-stores).
 
 # Writing streams back to Kafka
 
@@ -5755,7 +5755,7 @@ Kafka Streams comes with a `test-utils` module to help you test your application
 > **⚠️ DEPRECATION NOTICE**: The Kafka Streams DSL for Scala library (`kafka-streams-scala`) is
 > **deprecated as of Kafka 4.3** and will be **removed in Kafka 5.0**.
 >
-> **See the [migration guide](/{version}/streams/developer-guide/scala-migration)** for instructions
+> **See the [migration guide](scala-migration.md)** for instructions
 > and code examples showing how to migrate from the Scala wrapper to the Java API.
 
 The Kafka Streams DSL Java APIs are based on the Builder design pattern, which allows users to incrementally build the target functionality using lower level compositional fluent APIs. These APIs can be called from Scala, but there are several issues:

@@ -45,7 +45,7 @@ Note
 
 You should not use the auto-create topic feature on the brokers to create user topics, because:
 
-  * Auto-creation of topics may be disabled in your Kafka cluster (see `auto.create.topics.enable` in the [Kafka broker configuration](/{version}/configuration/broker-configs#brokerconfigs_auto.create.topics.enable)).
+  * Auto-creation of topics may be disabled in your Kafka cluster (see `auto.create.topics.enable` in the [Kafka broker configuration](../../configuration/broker-configs.md#brokerconfigs_auto.create.topics.enable)).
   * Auto-creation automatically applies the default topic settings such as the replication factor. These default settings might not be what you want for certain output topics.
 
 

@@ -86,11 +86,11 @@ To use the share consumer, add the following Maven dependency to your project:
 
 # Streams API
 
-The [Streams](/{version}/streams/) API allows transforming streams of data from input topics to output topics. 
+The [Streams](../streams/_index.md) API allows transforming streams of data from input topics to output topics. 
 
 Examples of using this library are shown in the [javadocs](/{version}/javadoc/index.html?org/apache/kafka/streams/KafkaStreams.html "Kafka 4.4 Javadoc"). 
 
-Additional documentation on using the Streams API is available [here](/{version}/streams/). 
+Additional documentation on using the Streams API is available [here](../streams/_index.md). 
 
 To use Kafka Streams, add the following Maven dependency to your project: 
 
@@ -102,13 +102,13 @@ To use Kafka Streams, add the following Maven dependency to your project:
 </dependency>
 ```
 
-When using Scala you may optionally include the `kafka-streams-scala` library. Additional documentation on using the Kafka Streams DSL for Scala is available [in the developer guide](/{version}/streams/developer-guide/dsl-api/#kafka-streams-dsl-for-scala). 
+When using Scala you may optionally include the `kafka-streams-scala` library. Additional documentation on using the Kafka Streams DSL for Scala is available [in the developer guide](../streams/developer-guide/dsl-api.md#kafka-streams-dsl-for-scala). 
 
 To use Kafka Streams DSL for Scala 2.13, add the following Maven dependency to your project: 
 
 > **⚠️ DEPRECATION NOTICE**: The `kafka-streams-scala` library is deprecated as of Kafka 4.3
 > and will be removed in Kafka 5.0. Please migrate to using the Java Streams API directly from Scala.
-> See the [migration guide](/{version}/streams/developer-guide/scala-migration) for details.
+> See the [migration guide](../streams/developer-guide/scala-migration.md) for details.
 
 ```xml
 <dependency>

@@ -128,7 +128,7 @@ The security boundary of a group, whether it is a consumer, share, or streams gr
 
 #### Static Membership
 
-A consumer or a Streams application can set `group.instance.id` to become a [static member](/{version}/design/design/#static-membership). It then keeps its assignment when it restarts within the session timeout, without triggering a rebalance.
+A consumer or a Streams application can set `group.instance.id` to become a [static member](../design/design.md#static-membership). It then keeps its assignment when it restarts within the session timeout, without triggering a rebalance.
 
 The instance id identifies a member, but it is not a credential. It is chosen by the client, it is not tied to a principal, and it is visible to any principal with `DESCRIBE` on the group. What happens when a new member joins with an instance id that is already in use depends on the protocol:
 
@@ -143,7 +143,7 @@ Both rules exist to handle restarts and misconfigured instance ids. They are not
 
 #### Group Size
 
-The number of members in a group is not limited by default, except in share groups, where the default limit is 200. The right limit depends on the clients and on the hardware, so there is no default that suits every cluster. Administrators should set one with [`group.max.size`](/{version}/configuration/broker-configs#brokerconfigs_group.max.size) for the classic protocol, [`group.consumer.max.size`](/{version}/configuration/broker-configs#brokerconfigs_group.consumer.max.size) for the consumer protocol, and [`group.streams.max.size`](/{version}/configuration/broker-configs#brokerconfigs_group.streams.max.size) for the streams protocol.
+The number of members in a group is not limited by default, except in share groups, where the default limit is 200. The right limit depends on the clients and on the hardware, so there is no default that suits every cluster. Administrators should set one with [`group.max.size`](../configuration/broker-configs.md#brokerconfigs_group.max.size) for the classic protocol, [`group.consumer.max.size`](../configuration/broker-configs.md#brokerconfigs_group.consumer.max.size) for the consumer protocol, and [`group.streams.max.size`](../configuration/broker-configs.md#brokerconfigs_group.streams.max.size) for the streams protocol.
 
 ## Encryption in Transit
 

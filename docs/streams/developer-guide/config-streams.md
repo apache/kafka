@@ -173,7 +173,7 @@ None
 
 ### bootstrap.servers
 
-> (Required) The Kafka bootstrap servers. This is the same [setting](/{version}/configuration/producer-configs/) that is used by the underlying producer and consumer clients to connect to the Kafka cluster. Example: `"kafka-broker1:9092,kafka-broker2:9092"`.
+> (Required) The Kafka bootstrap servers. This is the same [setting](../../configuration/producer-configs.md) that is used by the underlying producer and consumer clients to connect to the Kafka cluster. Example: `"kafka-broker1:9092,kafka-broker2:9092"`.
 
 ## Recommended configuration parameters for resiliency
 
@@ -286,7 +286,7 @@ Increasing the replication factor to 3 ensures that the internal Kafka Streams t
 
 ### min.insync.replicas
 
-The minimum number of in-sync replicas available for replication if the producer is configured with `acks="all"` (see [topic configs](/{version}/configuration/topic-configs/#topicconfigs_min.insync.replicas)). 
+The minimum number of in-sync replicas available for replication if the producer is configured with `acks="all"` (see [topic configs](../../configuration/topic-configs.md#topicconfigs_min.insync.replicas)). 
 
 ### num.standby.replicas
 
@@ -1157,7 +1157,7 @@ Medium
 </td>  
 <td>
 
-Controls whether the Kafka Streams client sends topology descriptions to the broker when requested. When set to `false`, the client will not prepare or push topology descriptions. See [Topology Description Plugin](/{version}/streams/developer-guide/topology-description-plugin/).
+Controls whether the Kafka Streams client sends topology descriptions to the broker when requested. When set to `false`, the client will not prepare or push topology descriptions. See [Topology Description Plugin](topology-description-plugin.md).
 </td>  
 <td>
 
@@ -1425,7 +1425,7 @@ Serde for the inner class of a windowed record. Must implement the `Serde` inter
 >
 > See [KIP-1271](https://cwiki.apache.org/confluence/x/QIM8G) for migration procedures, changelog compatibility, restore behavior, and per-record overhead.
 >
-> **Current limitations**: `dsl.store.format=HEADERS` changes the state store format. It does not define how DSL operators create headers for output records. Some operators write empty headers to their materialized stores, and the buffer store used by left/outer stream-stream joins for not-yet-matched records is not headers-aware. See [Stateful transformations](/{version}/streams/developer-guide/dsl-api.html#stateful-transformations) and the [Streams upgrade guide](/{version}/streams/upgrade-guide.html#current-limitations) for details.
+> **Current limitations**: `dsl.store.format=HEADERS` changes the state store format. It does not define how DSL operators create headers for output records. Some operators write empty headers to their materialized stores, and the buffer store used by left/outer stream-stream joins for not-yet-matched records is not headers-aware. See [Stateful transformations](dsl-api.md#stateful-transformations) and the [Streams upgrade guide](../upgrade-guide.md#current-limitations) for details.
 
 ### ensure.explicit.internal.resource.naming
 
@@ -1507,7 +1507,7 @@ Serde for the inner class of a windowed record. Must implement the `Serde` inter
 
 > The maximum number of warmup replicas (extra standbys beyond the configured `num.standby.replicas`) that can be assigned at once for the purpose of keeping the task available on one instance while it is warming up on another instance it has been reassigned to. Used to throttle how much extra broker traffic and cluster state can be used for high availability. Increasing this will allow Streams to warm up more tasks at once, speeding up the time for the reassigned warmups to restore sufficient state for them to be transitioned to active tasks. Must be at least 1. 
 > 
-> Note that one warmup replica corresponds to one [Stream Task](/{version}/streams/architecture/#stream-partitions-and-tasks). Furthermore, note that each warmup task can only be promoted to an active task during a rebalance (normally during a so-called probing rebalance, which occur at a frequency specified by the `probing.rebalance.interval.ms` config). This means that the maximum rate at which active tasks can be migrated from one Kafka Streams instance to another instance can be determined by (`max.warmup.replicas` / `probing.rebalance.interval.ms`). 
+> Note that one warmup replica corresponds to one [Stream Task](../architecture.md#stream-partitions-and-tasks). Furthermore, note that each warmup task can only be promoted to an active task during a rebalance (normally during a so-called probing rebalance, which occur at a frequency specified by the `probing.rebalance.interval.ms` config). This means that the maximum rate at which active tasks can be migrated from one Kafka Streams instance to another instance can be determined by (`max.warmup.replicas` / `probing.rebalance.interval.ms`). 
 
 ### num.standby.replicas
 
@@ -1730,7 +1730,7 @@ Serde for the inner class of a windowed record. Must implement the `Serde` inter
 
 > Controls whether the Kafka Streams client sends topology descriptions to the broker when requested. When set to `false`, the client will not prepare or push topology descriptions. Enabled by default.
 
-This configuration only has an effect for streams groups (`group.protocol=streams`) on clusters where the broker configuration `group.streams.topology.description.plugin.class` is set; otherwise, the broker never requests topology descriptions. See [Topology Description Plugin](/{version}/streams/developer-guide/topology-description-plugin/) for details.
+This configuration only has an effect for streams groups (`group.protocol=streams`) on clusters where the broker configuration `group.streams.topology.description.plugin.class` is set; otherwise, the broker never requests topology descriptions. See [Topology Description Plugin](topology-description-plugin.md) for details.
  
  #### topology.optimization
 
@@ -1830,7 +1830,7 @@ If you call `streamsBuilder.build()` without passing the `Properties` object, op
 
  #### Default Values
  
- Kafka Streams uses different default values for some of the underlying client configs, which are summarized below. For detailed descriptions of these configs, see [Producer Configs](/{version}/configuration/producer-configs/) and [Consumer Configs](/{version}/configuration/consumer-configs/).  
+ Kafka Streams uses different default values for some of the underlying client configs, which are summarized below. For detailed descriptions of these configs, see [Producer Configs](../../configuration/producer-configs.md) and [Consumer Configs](../../configuration/consumer-configs.md).  
    
  <table>  
  <tr>  
@@ -2168,7 +2168,7 @@ Admin
 
 > The consumer auto commit. To guarantee at-least-once processing semantics and turn off auto commits, Kafka Streams overrides this consumer config value to `false`. Consumers will only commit explicitly via _commitSync_ calls when the Kafka Streams library or a user decides to commit the current processing state.
  
- [Previous](/{version}/streams/developer-guide/write-streams-app/) [Next](/{version}/streams/developer-guide/dsl-api/)
+ [Previous](write-streams-app.md) [Next](dsl-api.md)
  
    * [Documentation](/documentation)
    * [Kafka Streams](/documentation/streams)
