@@ -206,6 +206,9 @@ org.apache.kafka.server.ClientMetricsManagerTest:
 - testUpdateSubscriptionWithInvalidMetricsProperties
 - testUpdateSubscriptionWithNullProperties
 - testUpdateSubscriptionWithPropertiesDeletion
+org.apache.kafka.server.ControlledShutdownIntegrationTest:
+- testLeadershipMovedBeforeShutdownCompletes
+- testLeadershipMovedOnlyAfterSessionTimeoutWhenControlledShutdownDisabled
 org.apache.kafka.server.CordonedLogDirsIntegrationTest:
 - testAlterPartitionWithCordonedLogDirs
 - testAlterReplicaWithCordonedLogDirs
