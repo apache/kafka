@@ -179,7 +179,7 @@ public class SingleFieldPath {
             if (current.schema().field(pathSegment) == null) {
                 return null;
             }
-            Object subValue = current.get(pathSegment);
+            Object subValue = withDefault ? current.get(pathSegment) : current.getWithoutDefault(pathSegment);
             current = requireStructOrNull(subValue, "nested field access");
             if (current == null) return null;
         }
