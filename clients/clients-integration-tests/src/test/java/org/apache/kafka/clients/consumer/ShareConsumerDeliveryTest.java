@@ -407,6 +407,29 @@ public class ShareConsumerDeliveryTest extends ShareConsumerTestBase {
     }
 
     @ClusterTest
+    public void testReadCommittedWithMoreAbortedRecordsThanMaxRecordLocks() throws InterruptedException {
+        alterShareAutoOffsetReset("group1", "earliest");
+        alterShareIsolationLevel("group1", "read_committed");
+        alterSharePartitionMaxRecordLocks("group1", "100");
+        try (Producer<byte[], byte[]> transactionalProducer = createProducer("T1");
+             ShareConsumer<byte[], byte[]> shareConsumer = createShareConsumer("group1")) {
+            transactionalProducer.initTransactions();
+            transactionalProducer.beginTransaction();
+            for (int i = 0; i < 200; i++) {
+                transactionalProducer.send(new ProducerRecord<>(tp.topic(), tp.partition(), null, null, "aborted".getBytes()));
+            }
+            transactionalProducer.flush();
+            transactionalProducer.abortTransaction();
+            produceCommittedTransaction(transactionalProducer, "committed");
+
+            shareConsumer.subscribe(Set.of(tp.topic()));
+            ConsumerRecords<byte[], byte[]> records = waitedPoll(shareConsumer, 2500L, 1);
+            assertEquals(1, records.count());
+            assertEquals("committed", new String(records.iterator().next().value()));
+        }
+    }
+
+    @ClusterTest
     public void testReadUncommittedIsolationLevel() {
         alterShareAutoOffsetReset("group1", "earliest");
         alterShareIsolationLevel("group1", "read_uncommitted");

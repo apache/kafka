@@ -9746,6 +9746,93 @@ public class SharePartitionTest {
     }
 
     @Test
+    public void testAbortedRecordsDoNotExhaustMaxInFlightRecords() {
+        SharePartition sharePartition = SharePartitionBuilder.builder()
+            .withState(SharePartitionState.ACTIVE)
+            .withMaxInflightRecords(10)
+            .build();
+
+        // The aborted records (0-9) use all of the max in-flight records, the abort marker (10) is not acquired.
+        ByteBuffer buffer = ByteBuffer.allocate(1024);
+        newTransactionalRecords(buffer, ControlRecordType.ABORT, 10, 1, 0);
+        buffer.flip();
+        FetchPartitionData fetchPartitionData = fetchPartitionData(MemoryRecords.readableRecords(buffer),
+            List.of(new FetchResponseData.AbortedTransaction().setFirstOffset(0).setProducerId(1)));
+
+        ShareAcquiredRecords shareAcquiredRecords = sharePartition.acquire(
+            MEMBER_ID, ShareAcquireMode.BATCH_OPTIMIZED, BATCH_SIZE, MAX_FETCH_RECORDS, 0, fetchPartitionData, FetchIsolation.TXN_COMMITTED);
+
+        // There is nothing to acknowledge, so the start offset must already be past the aborted records.
+        assertEquals(0, shareAcquiredRecords.count());
+        assertTrue(sharePartition.cachedState().isEmpty());
+        assertEquals(10, sharePartition.startOffset());
+        assertEquals(10, sharePartition.nextFetchOffset());
+        assertEquals(0, sharePartition.deliveryCompleteCount());
+        assertTrue(sharePartition.canAcquireRecords());
+    }
+
+    @Test
+    public void testAcquireAbortedRecordsWhenStartOffsetIsInGap() throws InterruptedException {
+        SharePartition sharePartition = SharePartitionBuilder.builder()
+            .withState(SharePartitionState.ACTIVE)
+            .withDefaultAcquisitionLockTimeoutMs(ACQUISITION_LOCK_TIMEOUT_MS)
+            .build();
+
+        // Track the batch (0-9) per offset, then move the log start offset past it while it still has acquired records.
+        fetchAcquiredRecords(sharePartition, memoryRecords(10), 10);
+        sharePartition.acknowledge(MEMBER_ID, List.of(new ShareAcknowledgementBatch(5, 5, List.of(AcknowledgeType.ACCEPT.id)))).join();
+        sharePartition.updateCacheAndOffsets(25);
+        // There is no later batch yet.
+        assertFalse(sharePartition.canMoveStartOffset());
+
+        // The log has no records from 25 to 29. The aborted records (30-39) are followed by the abort marker (40).
+        ByteBuffer buffer = ByteBuffer.allocate(1024);
+        newTransactionalRecords(buffer, ControlRecordType.ABORT, 10, 1, 30);
+        buffer.flip();
+        FetchPartitionData fetchPartitionData = fetchPartitionData(MemoryRecords.readableRecords(buffer),
+            List.of(new FetchResponseData.AbortedTransaction().setFirstOffset(30).setProducerId(1)));
+
+        ShareAcquiredRecords shareAcquiredRecords = sharePartition.acquire(
+            MEMBER_ID, ShareAcquireMode.BATCH_OPTIMIZED, BATCH_SIZE, MAX_FETCH_RECORDS, 25, fetchPartitionData, FetchIsolation.TXN_COMMITTED);
+
+        assertEquals(1, shareAcquiredRecords.count());
+        assertEquals(40, shareAcquiredRecords.acquiredRecords().get(0).firstOffset());
+        assertEquals(25, sharePartition.startOffset());
+
+        // The start offset moves past the gap once the old batch has no more acquired records.
+        sharePartition.acknowledge(MEMBER_ID, List.of(new ShareAcknowledgementBatch(40, 40, List.of(AcknowledgeType.ACCEPT.id)))).join();
+        mockTimer.advanceClock(DEFAULT_MAX_WAIT_ACQUISITION_LOCK_TIMEOUT_MS);
+        TestUtils.waitForCondition(() -> sharePartition.startOffset() == 41,
+            DEFAULT_MAX_WAIT_ACQUISITION_LOCK_TIMEOUT_MS,
+            () -> "Start offset did not move past the gap: " + sharePartition.startOffset());
+        assertTrue(sharePartition.cachedState().isEmpty());
+        assertEquals(0, sharePartition.deliveryCompleteCount());
+    }
+
+    @Test
+    public void testAcquireAbortedRecordsWhenStartOffsetIsInsideBatch() {
+        SharePartition sharePartition = SharePartitionBuilder.builder()
+            .withState(SharePartitionState.ACTIVE)
+            .build();
+        sharePartition.updateCacheAndOffsets(5);
+
+        // The aborted records (0-9) are followed by the abort marker (10).
+        ByteBuffer buffer = ByteBuffer.allocate(1024);
+        newTransactionalRecords(buffer, ControlRecordType.ABORT, 10, 1, 0);
+        buffer.flip();
+        FetchPartitionData fetchPartitionData = fetchPartitionData(MemoryRecords.readableRecords(buffer),
+            List.of(new FetchResponseData.AbortedTransaction().setFirstOffset(0).setProducerId(1)));
+
+        ShareAcquiredRecords shareAcquiredRecords = sharePartition.acquire(
+            MEMBER_ID, ShareAcquireMode.BATCH_OPTIMIZED, BATCH_SIZE, MAX_FETCH_RECORDS, 5, fetchPartitionData, FetchIsolation.TXN_COMMITTED);
+
+        assertEquals(1, shareAcquiredRecords.count());
+        assertEquals(10, shareAcquiredRecords.acquiredRecords().get(0).firstOffset());
+        assertEquals(10, sharePartition.startOffset());
+        assertEquals(0, sharePartition.deliveryCompleteCount());
+    }
+
+    @Test
     public void testFetchLockReleasedByDifferentId() {
         SharePartition sharePartition = SharePartitionBuilder.builder()
             .withState(SharePartitionState.ACTIVE)
