@@ -143,6 +143,10 @@ public class SchemaProjector {
             Object retValue = project(source.valueSchema(), value, target.valueSchema());
             retMap.put(retKey, retValue);
         }
+        // Different source keys can project to the same value, e.g. when promoting INT32 to FLOAT32.
+        if (retMap.size() != map.size()) {
+            throw new SchemaProjectorException("Multiple source keys project to the same map key.");
+        }
         return retMap;
     }
 
