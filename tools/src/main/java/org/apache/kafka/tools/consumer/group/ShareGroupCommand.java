@@ -134,7 +134,7 @@ public class ShareGroupCommand {
             } else if (opts.options.has(opts.deleteOffsetsOpt)) {
                 shareGroupService.deleteOffsets();
             }
-        } catch (IllegalArgumentException | TerseException e) {
+        } catch (IllegalArgumentException | OptionException | TerseException e) {
             throw e;
         } catch (Throwable e) {
             // A failed request is only reported. It does not change the exit code.

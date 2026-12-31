@@ -1636,7 +1636,7 @@ public class DumpLogSegmentsTest {
     }
 
     private String runDumpLogSegments(String[] args) {
-        return captureStandardOut(() -> DumpLogSegments.mainNoExit(args));
+        return captureStandardOut(() -> assertEquals(0, DumpLogSegments.mainNoExit(args)));
     }
 
     private Optional<Long> optionalLong(String value) {

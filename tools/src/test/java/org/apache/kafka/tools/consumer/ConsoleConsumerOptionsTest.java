@@ -19,6 +19,7 @@ package org.apache.kafka.tools.consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
 import org.apache.kafka.common.utils.internals.Exit;
+import org.apache.kafka.server.util.CommandLineUtils;
 import org.apache.kafka.test.MockDeserializer;
 import org.apache.kafka.tools.ToolsTestUtils;
 
@@ -918,5 +919,22 @@ public class ConsoleConsumerOptionsTest {
         Properties consumerProperties = config.consumerProps();
 
         assertEquals("consumer-1", consumerProperties.getProperty(ConsumerConfig.CLIENT_ID_CONFIG));
+    }
+
+    @Test
+    public void shouldPrintUsageOnceForConflictingFormatterProperties() {
+        String[] args = new String[]{
+            "--bootstrap-server", "localhost:9092",
+            "--topic", "test",
+            "--property", "print.key=true",
+            "--formatter-property", "print.value=false"
+        };
+
+        String err = ToolsTestUtils.captureStandardErr(() -> {
+            CommandLineUtils.UsageException e =
+                assertThrows(CommandLineUtils.UsageException.class, () -> new ConsoleConsumerOptions(args));
+            assertEquals("Options --property and --formatter-property cannot be specified together.", e.getMessage());
+        });
+        assertEquals(1, err.lines().filter(line -> line.startsWith("--version")).count(), err);
     }
 }

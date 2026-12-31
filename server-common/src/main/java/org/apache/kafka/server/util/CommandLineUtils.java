@@ -49,12 +49,13 @@ public class CommandLineUtils {
     }
 
     /**
-     * Check and print help message if there is no options or `--help` option
-     * from command line, if `--version` is specified on the command line
-     * print version information and exit.
+     * Print the usage if `--help` is specified or if there are no arguments, or print the
+     * version if `--version` is specified. In all these cases, throw instead of returning.
      *
      * @param commandOpts Acceptable options for a command
-     * @param message     Message to display on successful check
+     * @param message     Message of the exception that is thrown after printing the usage
+     * @throws HelpOrVersionException if `--help` or `--version` is specified
+     * @throws UsageException         if there are no arguments
      */
     public static void maybePrintHelpOrVersion(CommandDefaultOptions commandOpts, String message) {
         if (commandOpts.options.has(commandOpts.helpOpt)) {

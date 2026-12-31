@@ -157,7 +157,7 @@ public class ConsumerGroupCommand {
             } else if (opts.options.has(opts.deleteOffsetsOpt)) {
                 consumerGroupService.deleteOffsets();
             }
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | OptionException e) {
             throw e;
         } catch (Throwable e) {
             // A failed request is only reported. It does not change the exit code.

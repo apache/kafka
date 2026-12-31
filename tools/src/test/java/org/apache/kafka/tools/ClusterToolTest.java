@@ -331,4 +331,26 @@ public class ClusterToolTest {
         ClusterTool.unregisterCommand(new PrintStream(stream), adminClient, 0);
         assertEquals("The target cluster does not support the broker unregistration API.\n", stream.toString());
     }
+
+    @Test
+    public void testHelpReturnsZero() {
+        String out = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, ClusterTool.mainNoExit("--help")));
+        assertTrue(out.contains("usage: kafka-cluster"), out);
+    }
+
+    @Test
+    public void testInvalidCommandReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ClusterTool.mainNoExit("unknown-command")));
+        // The parser justifies the error message, so the number of spaces between words varies.
+        assertTrue(err.replaceAll("\\s+", " ").contains("kafka-cluster: error: invalid choice: 'unknown-command'"), err);
+    }
+
+    @Test
+    public void testConflictingConfigOptionsReturnOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ClusterTool.mainNoExit(
+            "cluster-id", "--bootstrap-server", "localhost:9092", "--config", "a", "--command-config", "b")));
+        // The parser justifies the error message, so the number of spaces between words varies.
+        assertTrue(err.replaceAll("\\s+", " ").contains("--config and --command-config cannot be specified together."), err);
+        assertFalse(err.contains("ArgumentParserException"), err);
+    }
 }

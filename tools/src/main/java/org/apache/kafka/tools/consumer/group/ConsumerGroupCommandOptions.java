@@ -116,7 +116,11 @@ public class ConsumerGroupCommandOptions extends CommandDefaultOptions {
 
     public static ConsumerGroupCommandOptions fromArgs(String[] args) {
         ConsumerGroupCommandOptions opts = new ConsumerGroupCommandOptions(args);
-        opts.checkArgs();
+        try {
+            opts.checkArgs();
+        } catch (OptionException e) {
+            CommandLineUtils.printUsageAndThrow(opts.parser, e.getMessage());
+        }
         return opts;
     }
 

@@ -28,6 +28,7 @@ import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.server.util.CommandLineUtils;
 
 import net.sourceforge.argparse4j.ArgumentParsers;
+import net.sourceforge.argparse4j.helper.HelpScreenException;
 import net.sourceforge.argparse4j.inf.ArgumentParser;
 import net.sourceforge.argparse4j.inf.ArgumentParserException;
 import net.sourceforge.argparse4j.inf.MutuallyExclusiveGroup;
@@ -58,11 +59,11 @@ public class ClusterTool {
         try {
             execute(args);
             return 0;
-        } catch (CommandLineUtils.HelpOrVersionException e) {
-            if (e.getMessage() != null) {
-                System.err.println(e.getMessage());
-            }
+        } catch (HelpScreenException e) {
             return 0;
+        } catch (ArgumentParserException e) {
+            e.getParser().handleError(e);
+            return 1;
         } catch (TerseException e) {
             System.err.println(e.getMessage());
             return 1;
@@ -121,7 +122,7 @@ public class ClusterTool {
                 .action(storeTrue())
                 .help("Whether to include fenced brokers when listing broker endpoints");
 
-        Namespace namespace = parser.parseArgsOrFail(args);
+        Namespace namespace = parser.parseArgs(args);
         String command = namespace.getString("command");
         String configFile = namespace.getString("config");
         String commandConfigFile = namespace.getString("command_config");

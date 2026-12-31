@@ -1436,6 +1436,14 @@ public class ShareGroupCommandTest {
     }
 
     @Test
+    public void testRepeatedOptionWhileRunningPrintsUsageAndReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ShareGroupCommand.mainNoExit(
+            new String[]{"--bootstrap-server", "localhost:1", "--bootstrap-server", "localhost:2", "--list"})));
+        assertTrue(err.contains("Found multiple arguments for option bootstrap-server"), err);
+        assertTrue(err.contains("--version"), err);
+    }
+
+    @Test
     public void testCommandFailureIsReportedAndReturnsZero() {
         String out = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, ShareGroupCommand.mainNoExit(
             new String[]{"--bootstrap-server", "localhost:9092", "--command-config", "/no/such/file", "--list"})));

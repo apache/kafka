@@ -271,6 +271,9 @@ public final class ConsoleShareConsumerOptions extends CommandDefaultOptions {
 
             formatter.configure(formatterConfigs);
 
+        } catch (CommandLineUtils.UsageException e) {
+            // The usage has already been printed.
+            throw e;
         } catch (Exception e) {
             CommandLineUtils.printUsageAndThrow(parser, e.getMessage());
         }

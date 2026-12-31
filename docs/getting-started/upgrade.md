@@ -47,6 +47,7 @@ type: docs
   * Altering SCRAM credentials now fails with `UNACCEPTABLE_CREDENTIAL` when the salt is longer than 1024 bytes, or when the salted password is not the digest length of the mechanism (32 bytes for `SCRAM-SHA-256` and 64 bytes for `SCRAM-SHA-512`). Credentials set from a password, for example with `kafka-configs.sh` or `Admin#alterUserScramCredentials`, are not affected, because the client generates the salt and the salted password.
   * The `Authorizer#aclCount` method is deprecated and will be removed in Kafka 5.0. Custom authorizers should implement `Monitorable` to register their own metrics instead. `StandardAuthorizer` no longer overrides this method, so `StandardAuthorizer#aclCount` now returns `-1`. For further details, please refer to [KIP-1342](https://cwiki.apache.org/confluence/x/i5QmGQ).
   * `kafka-delete-records.sh` now exits with status 1 if it fails to delete records for any partition ([KAFKA-21816](https://issues.apache.org/jira/browse/KAFKA-21816)). Previously, it printed the error but exited with status 0.
+  * Most command-line tools now exit with status 0 when `--help` is specified ([KAFKA-20078](https://issues.apache.org/jira/browse/KAFKA-20078)). Previously, they exited with status 1. In addition, `kafka-consumer-groups.sh` and `kafka-share-groups.sh` now exit with status 1 if an option such as `--timeout` has an invalid value or is repeated. Previously, they printed the error but exited with status 0.
 
 ## Upgrading to 4.4.0
 

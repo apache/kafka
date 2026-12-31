@@ -91,6 +91,22 @@ public class ConsumerGroupCommandTest {
     }
 
     @Test
+    public void testRepeatedOptionInArgumentCheckPrintsUsageAndReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ConsumerGroupCommand.mainNoExit(
+            new String[]{"--bootstrap-server", DUMMY_BOOTSTRAP_SERVERS, "--describe", "--group", "g", "--state", "a", "--state", "b"})));
+        assertTrue(err.contains("Found multiple arguments for option state"), err);
+        assertTrue(err.contains("--version"), err);
+    }
+
+    @Test
+    public void testRepeatedOptionWhileRunningPrintsUsageAndReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ConsumerGroupCommand.mainNoExit(
+            new String[]{"--bootstrap-server", "localhost:1", "--bootstrap-server", "localhost:2", "--list"})));
+        assertTrue(err.contains("Found multiple arguments for option bootstrap-server"), err);
+        assertTrue(err.contains("--version"), err);
+    }
+
+    @Test
     public void testCommandFailureIsReportedAndReturnsZero() {
         String out = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, ConsumerGroupCommand.mainNoExit(
             new String[]{"--bootstrap-server", DUMMY_BOOTSTRAP_SERVERS, "--command-config", "/no/such/file", "--list"})));
