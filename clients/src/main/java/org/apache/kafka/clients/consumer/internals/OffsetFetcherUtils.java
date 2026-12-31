@@ -102,12 +102,10 @@ class OffsetFetcherUtils {
      * Callback for the response of the list offset call.
      *
      * @param listOffsetsResponse The response from the server.
-     * @return {@link OffsetFetcherUtils.ListOffsetResult} extracted from the response, containing the fetched offsets
-     * and partitions to retry.
-     */
-    /**
      * @param topicNamesById The names of the topics which the request identified by ID. The response is resolved
      *                       with them instead of the metadata, which may no longer have the topics.
+     * @return {@link OffsetFetcherUtils.ListOffsetResult} extracted from the response, containing the fetched offsets
+     * and partitions to retry.
      */
     OffsetFetcherUtils.ListOffsetResult handleListOffsetResponse(ListOffsetsResponse listOffsetsResponse,
                                                                  Map<Uuid, String> topicNamesById) {
