@@ -284,9 +284,9 @@ public final class MessageGenerator {
         }
 
         // Validation pass: every schema (including the header schemas) is parsed now, so validate the
-        // header-version mappings before generating anything, so a bad schema fails the build without
-        // leaving partially generated output behind.
-        checkHeaderVersions(parsedSpecs, requestHeader, responseHeader);
+        // field versions and header-version mappings before generating anything, so a bad schema fails
+        // the build without leaving partially generated output behind.
+        checkVersions(parsedSpecs, requestHeader, responseHeader);
 
         // Generate pass.
         for (ParsedSpec parsedSpec : parsedSpecs) {
@@ -318,11 +318,12 @@ public final class MessageGenerator {
         System.out.printf("MessageGenerator: processed %d Kafka message JSON file(s).%n", numProcessed);
     }
 
-    private static void checkHeaderVersions(List<ParsedSpec> parsedSpecs,
-                                            MessageSpec requestHeader,
-                                            MessageSpec responseHeader) {
+    private static void checkVersions(List<ParsedSpec> parsedSpecs,
+                                      MessageSpec requestHeader,
+                                      MessageSpec responseHeader) {
         for (ParsedSpec parsedSpec : parsedSpecs) {
             try {
+                parsedSpec.spec.checkFieldVersions();
                 parsedSpec.spec.checkHeaderVersions(requestHeader, responseHeader);
             } catch (Exception e) {
                 throw new RuntimeException("Exception while processing " + parsedSpec.path.toString(), e);

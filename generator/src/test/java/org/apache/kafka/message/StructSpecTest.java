@@ -68,4 +68,59 @@ public class StructSpecTest {
                     "  ]",
                     "}")), MessageSpec.class)).getCause().getMessage());
     }
+
+    @Test
+    public void testFieldVersionsMustOverlapValidVersions() {
+        assertEquals("In FooRequest, field field2 has versions 3+, but the valid versions of FooRequest are 1-2.",
+            assertThrows(RuntimeException.class,
+                () -> MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                    "{",
+                    "  \"type\": \"request\",",
+                    "  \"name\": \"FooRequest\",",
+                    "  \"validVersions\": \"1-2\",",
+                    "  \"flexibleVersions\": \"0+\",",
+                    "  \"headerVersions\": { \"0+\": \"2\" },",
+                    "  \"fields\": [",
+                    "    { \"name\": \"field1\", \"type\": \"int32\", \"versions\": \"0+\" },",
+                    "    { \"name\": \"field2\", \"type\": \"int32\", \"versions\": \"3+\" }",
+                    "  ]",
+                    "}")), MessageSpec.class).checkFieldVersions()).getMessage());
+    }
+
+    @Test
+    public void testNestedFieldVersionsMustOverlapParentVersions() {
+        assertEquals("In field1, field field2 has versions 0, but the valid versions of field1 are 1-2.",
+            assertThrows(RuntimeException.class,
+                () -> MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                    "{",
+                    "  \"type\": \"request\",",
+                    "  \"name\": \"FooRequest\",",
+                    "  \"validVersions\": \"0-2\",",
+                    "  \"flexibleVersions\": \"0+\",",
+                    "  \"headerVersions\": { \"0+\": \"2\" },",
+                    "  \"fields\": [",
+                    "    { \"name\": \"field1\", \"type\": \"[]Bar\", \"versions\": \"1+\", \"fields\": [",
+                    "      { \"name\": \"field2\", \"type\": \"int32\", \"versions\": \"0\" }",
+                    "    ]}",
+                    "  ]",
+                    "}")), MessageSpec.class).checkFieldVersions()).getMessage());
+    }
+
+    @Test
+    public void testCommonStructFieldVersionsMustOverlapValidVersions() {
+        assertEquals("In Bar, field field2 has versions 3+, but the valid versions of Bar are 0-2.",
+            assertThrows(RuntimeException.class,
+                () -> MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                    "{",
+                    "  \"type\": \"request\",",
+                    "  \"name\": \"FooRequest\",",
+                    "  \"validVersions\": \"0-2\",",
+                    "  \"flexibleVersions\": \"0+\",",
+                    "  \"headerVersions\": { \"0+\": \"2\" },",
+                    "  \"fields\": [",
+                    "    { \"name\": \"field1\", \"type\": \"Bar\", \"versions\": \"0+\" }",
+                    "  ],",
+                    "  \"commonStructs\": [ { \"name\": \"Bar\", \"versions\": \"0+\", \"fields\": [ { \"name\": \"field2\", \"type\": \"int32\", \"versions\": \"3+\" } ] } ]",
+                    "}")), MessageSpec.class).checkFieldVersions()).getMessage());
+    }
 }
