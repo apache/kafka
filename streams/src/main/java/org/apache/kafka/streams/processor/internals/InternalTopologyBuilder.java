@@ -1241,8 +1241,13 @@ public class InternalTopologyBuilder {
         return Collections.unmodifiableMap(topicGroups);
     }
 
-    public Map<String, List<String>> nodeToSourceTopics() {
-        return Collections.unmodifiableMap(nodeToSourceTopics);
+    /**
+     * Returns the full topic names for each source node, including the prefix for internal topics.
+     */
+    public synchronized Map<String, List<String>> nodeToSourceTopics() {
+        final Map<String, List<String>> fullSourceTopics = new HashMap<>();
+        nodeToSourceTopics.forEach((node, topics) -> fullSourceTopics.put(node, maybeDecorateInternalSourceTopics(topics)));
+        return Collections.unmodifiableMap(fullSourceTopics);
     }
 
     private RepartitionTopicConfig buildRepartitionTopicConfig(final String internalTopic,

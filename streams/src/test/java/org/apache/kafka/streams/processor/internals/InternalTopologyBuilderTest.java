@@ -991,6 +991,26 @@ public class InternalTopologyBuilderTest {
     }
 
     @Test
+    public void shouldPreserveInternalTopicPrefixWhenUpdatingRegexSourceTopics() {
+        builder.setApplicationId("app");
+        builder.addInternalTopic("repartition", InternalTopicProperties.empty());
+        builder.addSource(null, "internal-source", null, null, null, "repartition");
+        builder.addSource(null, "regex-source", null, null, null, Pattern.compile("external-.*"));
+        builder.addProcessor("merge", new MockApiProcessorSupplier<>(), "internal-source", "regex-source");
+
+        final Set<String> initialTopics = Set.of("app-repartition", "external-one");
+        builder.addSubscribedTopicsFromMetadata(initialTopics, "");
+        final ProcessorTopology topology = builder.buildSubtopology(0);
+        assertEquals(initialTopics, topology.sourceTopics());
+
+        final Set<String> updatedTopics = Set.of("app-repartition", "external-one", "external-two");
+        builder.addSubscribedTopicsFromMetadata(updatedTopics, "");
+        topology.updateSourceTopics(builder.nodeToSourceTopics());
+
+        assertEquals(updatedTopics, topology.sourceTopics());
+    }
+
+    @Test
     public void shouldSetCorrectSourceNodesWithRegexUpdatedTopics() {
         builder.addSource(null, "source-1", null, null, null, "topic-foo");
         builder.addSource(null, "source-2", null, null, null, Pattern.compile("topic-[A-C]"));
