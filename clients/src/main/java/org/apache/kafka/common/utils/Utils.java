@@ -608,6 +608,11 @@ public final class Utils {
             String[] attrvals = mapStr.split(elementSeparator);
             for (String attrval : attrvals) {
                 String[] array = attrval.split(keyValueSeparator, 2);
+                if (array.length != 2) {
+                    throw new IllegalArgumentException(
+                        "Invalid key-value pair: " + attrval
+                            + ". Expected format: key" + keyValueSeparator + "value");
+                }
                 map.put(array[0], array[1]);
             }
         }
