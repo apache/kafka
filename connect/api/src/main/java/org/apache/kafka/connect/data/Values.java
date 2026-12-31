@@ -1054,31 +1054,39 @@ public class Values {
             return null;
         }
 
-        private static SchemaAndValue parseAsTemporal(String token) {
-            if (token == null) {
+        private static SchemaAndValue parseAsTemporal(String original) {
+            if (original == null) {
                 return null;
             }
             // If the colons were escaped, we'll see the escape chars and need to remove them
-            token = token.replace("\\:", ":");
+            String token = original.replace("\\:", ":");
             int tokenLength = token.length();
+            Schema schema;
+            String pattern;
             if (tokenLength == ISO_8601_TIME_LENGTH) {
-                return parseAsTemporalType(token, Time.SCHEMA, ISO_8601_TIME_FORMAT_PATTERN);
+                schema = Time.SCHEMA;
+                pattern = ISO_8601_TIME_FORMAT_PATTERN;
             } else if (tokenLength == ISO_8601_TIMESTAMP_LENGTH) {
-                return parseAsTemporalType(token, Timestamp.SCHEMA, ISO_8601_TIMESTAMP_FORMAT_PATTERN);
+                schema = Timestamp.SCHEMA;
+                pattern = ISO_8601_TIMESTAMP_FORMAT_PATTERN;
             } else if (tokenLength == ISO_8601_DATE_LENGTH) {
-                return parseAsTemporalType(token, Date.SCHEMA, ISO_8601_DATE_FORMAT_PATTERN);
+                schema = Date.SCHEMA;
+                pattern = ISO_8601_DATE_FORMAT_PATTERN;
             } else {
                 return null;
             }
-        }
 
-        private static SchemaAndValue parseAsTemporalType(String token, Schema schema, String pattern) {
             ParsePosition pos = new ParsePosition(0);
             java.util.Date result = new SimpleDateFormat(pattern).parse(token, pos);
-            if (pos.getIndex() != 0) {
-                return new SchemaAndValue(schema, result);
+            if (result == null) {
+                return null;
             }
-            return null;
+            // A prefix match must retain the whole string. Retrying as a number could
+            // turn a partially parsed time into just its hour before the first colon.
+            if (pos.getIndex() != tokenLength) {
+                return new SchemaAndValue(Schema.STRING_SCHEMA, original);
+            }
+            return new SchemaAndValue(schema, result);
         }
     }
 
