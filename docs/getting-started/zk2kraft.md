@@ -129,7 +129,7 @@ This section documents differences in behavior between KRaft mode and ZooKeeper 
   
   Note that the entity-type must be specified as `broker-loggers`, even though we are changing a controller's log level rather than a broker's log level. 
 
-* When changing the log level of a combined node, which has both broker and controller roles, either --bootstrap-servers or --bootstrap-controllers may be used. Combined nodes have only a single set of log levels; there are not different log levels for the broker and controller parts of the process. 
+* When changing the log level of a combined node, which has both broker and controller roles, either `--bootstrap-server` or `--bootstrap-controller` may be used. Combined nodes have only a single set of log levels; there are not different log levels for the broker and controller parts of the process.
 
 
 
@@ -232,5 +232,4 @@ This document catalogs the functional and operational differences between ZooKee
   Note: If migrating from ZooKeeper mode, ensure policy JARs are moved from brokers to controllers.
 
 * **Custom implementations of`KafkaPrincipalBuilder`**: In KRaft mode, custom implementations of `KafkaPrincipalBuilder` must also implement `KafkaPrincipalSerde`; otherwise brokers will not be able to forward requests to the controller. 
-
 
