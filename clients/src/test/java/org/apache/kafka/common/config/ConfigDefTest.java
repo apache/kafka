@@ -47,7 +47,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 public class ConfigDefTest {
 
@@ -415,12 +414,7 @@ public class ConfigDefTest {
         Set<String> names = configDef.names();
         assertEquals(Set.of("a", "b"), names);
         // should be unmodifiable
-        try {
-            names.add("new");
-            fail();
-        } catch (UnsupportedOperationException e) {
-            // expected
-        }
+        assertThrows(UnsupportedOperationException.class, () -> names.add("new"));
     }
 
     @Test
@@ -616,7 +610,10 @@ public class ConfigDefTest {
 
     @Test
     public void testConvertValueToStringDouble() {
-        assertEquals("3.125", ConfigDef.convertToString(3.125, Type.DOUBLE));
+        assertEquals("3.125", ConfigDef.convertToString(3.125d, Type.DOUBLE));
+        assertEquals("1.7976931348623157E308", ConfigDef.convertToString(Double.MAX_VALUE, Type.DOUBLE));
+        assertEquals("1.024E8",  ConfigDef.convertToString(102400000d, Type.DOUBLE));
+        assertEquals("-1.024E8",  ConfigDef.convertToString(-102400000d, Type.DOUBLE));
         assertNull(ConfigDef.convertToString(null, Type.DOUBLE));
     }
 
@@ -654,6 +651,12 @@ public class ConfigDefTest {
         assertEquals("org.apache.kafka.common.config.ConfigDefTest$NestedClass", actual);
         // Additionally validate that we can look up this class by this name
         assertEquals(NestedClass.class, Class.forName(actual));
+    }
+
+    @Test
+    public void testConvertValueToStringNullType() {
+        assertEquals("foobar", ConfigDef.convertToString("foobar", null));
+        assertNull(ConfigDef.convertToString(null, null));
     }
 
     @Test

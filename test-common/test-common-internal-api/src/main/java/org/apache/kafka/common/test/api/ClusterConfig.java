@@ -47,7 +47,6 @@ public class ClusterConfig {
     private final int brokers;
     private final int controllers;
     private final int disksPerBroker;
-    private final boolean autoStart;
     private final SecurityProtocol brokerSecurityProtocol;
     private final ListenerName brokerListenerName;
     private final SecurityProtocol controllerSecurityProtocol;
@@ -59,13 +58,15 @@ public class ClusterConfig {
     private final List<String> tags;
     private final Map<Integer, Map<String, String>> perServerProperties;
     private final Map<Feature, Short> features;
+    private final boolean standalone;
 
     @SuppressWarnings("checkstyle:ParameterNumber")
-    private ClusterConfig(Set<Type> types, int brokers, int controllers, int disksPerBroker, boolean autoStart,
+    private ClusterConfig(Set<Type> types, int brokers, int controllers, int disksPerBroker,
                   SecurityProtocol brokerSecurityProtocol, ListenerName brokerListenerName,
                   SecurityProtocol controllerSecurityProtocol, ListenerName controllerListenerName, File trustStoreFile,
                   MetadataVersion metadataVersion, Map<String, String> serverProperties,
-                  Map<Integer, Map<String, String>> perServerProperties, List<String> tags, Map<Feature, Short> features) {
+                  Map<Integer, Map<String, String>> perServerProperties, List<String> tags, Map<Feature, Short> features,
+                  boolean standalone) {
         // do fail fast. the following values are invalid for kraft modes.
         if (brokers < 0) throw new IllegalArgumentException("Number of brokers must be greater or equal to zero.");
         if (controllers < 0) throw new IllegalArgumentException("Number of controller must be greater or equal to zero.");
@@ -75,7 +76,6 @@ public class ClusterConfig {
         this.brokers = brokers;
         this.controllers = controllers;
         this.disksPerBroker = disksPerBroker;
-        this.autoStart = autoStart;
         this.brokerSecurityProtocol = Objects.requireNonNull(brokerSecurityProtocol);
         this.brokerListenerName = Objects.requireNonNull(brokerListenerName);
         this.controllerSecurityProtocol = Objects.requireNonNull(controllerSecurityProtocol);
@@ -86,6 +86,7 @@ public class ClusterConfig {
         this.perServerProperties = Objects.requireNonNull(perServerProperties);
         this.tags = Objects.requireNonNull(tags);
         this.features = Objects.requireNonNull(features);
+        this.standalone = standalone;
     }
 
     public Set<Type> clusterTypes() {
@@ -102,10 +103,6 @@ public class ClusterConfig {
 
     public int numDisksPerBroker() {
         return disksPerBroker;
-    }
-
-    public boolean isAutoStart() {
-        return autoStart;
     }
 
     public Map<String, String> serverProperties() {
@@ -136,6 +133,10 @@ public class ClusterConfig {
         return metadataVersion;
     }
 
+    public boolean standalone() {
+        return standalone;
+    }
+
     public Map<Integer, Map<String, String>> perServerOverrideProperties() {
         return perServerProperties;
     }
@@ -164,7 +165,6 @@ public class ClusterConfig {
                 .setBrokers(1)
                 .setControllers(1)
                 .setDisksPerBroker(1)
-                .setAutoStart(true)
                 .setBrokerSecurityProtocol(DEFAULT_BROKER_SECURITY_PROTOCOL)
                 .setBrokerListenerName(ListenerName.normalised(DEFAULT_BROKER_LISTENER_NAME))
                 .setControllerSecurityProtocol(DEFAULT_CONTROLLER_SECURITY_PROTOCOL)
@@ -182,7 +182,6 @@ public class ClusterConfig {
                 .setBrokers(clusterConfig.brokers)
                 .setControllers(clusterConfig.controllers)
                 .setDisksPerBroker(clusterConfig.disksPerBroker)
-                .setAutoStart(clusterConfig.autoStart)
                 .setBrokerSecurityProtocol(clusterConfig.brokerSecurityProtocol)
                 .setBrokerListenerName(clusterConfig.brokerListenerName)
                 .setControllerSecurityProtocol(clusterConfig.controllerSecurityProtocol)
@@ -192,7 +191,8 @@ public class ClusterConfig {
                 .setServerProperties(clusterConfig.serverProperties)
                 .setPerServerProperties(clusterConfig.perServerProperties)
                 .setTags(clusterConfig.tags)
-                .setFeatures(clusterConfig.features);
+                .setFeatures(clusterConfig.features)
+                .setStandalone(clusterConfig.standalone);
     }
 
     public static class Builder {
@@ -200,7 +200,6 @@ public class ClusterConfig {
         private int brokers;
         private int controllers;
         private int disksPerBroker;
-        private boolean autoStart;
         private SecurityProtocol brokerSecurityProtocol;
         private ListenerName brokerListenerName;
         private SecurityProtocol controllerSecurityProtocol;
@@ -211,6 +210,7 @@ public class ClusterConfig {
         private Map<Integer, Map<String, String>> perServerProperties = Map.of();
         private List<String> tags = List.of();
         private Map<Feature, Short> features = Map.of();
+        private boolean standalone = false;
 
         private Builder() {}
 
@@ -231,11 +231,6 @@ public class ClusterConfig {
 
         public Builder setDisksPerBroker(int disksPerBroker) {
             this.disksPerBroker = disksPerBroker;
-            return this;
-        }
-
-        public Builder setAutoStart(boolean autoStart) {
-            this.autoStart = autoStart;
             return this;
         }
 
@@ -291,10 +286,15 @@ public class ClusterConfig {
             return this;
         }
 
+        public Builder setStandalone(boolean standalone) {
+            this.standalone = standalone;
+            return this;
+        }
+
         public ClusterConfig build() {
-            return new ClusterConfig(types, brokers, controllers, disksPerBroker, autoStart,
+            return new ClusterConfig(types, brokers, controllers, disksPerBroker,
                     brokerSecurityProtocol, brokerListenerName, controllerSecurityProtocol, controllerListenerName,
-                    trustStoreFile, metadataVersion, serverProperties, perServerProperties, tags, features);
+                    trustStoreFile, metadataVersion, serverProperties, perServerProperties, tags, features, standalone);
         }
     }
 }

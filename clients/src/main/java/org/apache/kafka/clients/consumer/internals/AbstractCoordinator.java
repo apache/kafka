@@ -20,6 +20,8 @@ import org.apache.kafka.clients.ClientResponse;
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.GroupRebalanceConfig;
 import org.apache.kafka.clients.consumer.CloseOptions;
+import org.apache.kafka.clients.consumer.internals.metrics.AbstractConsumerMetricsManager;
+import org.apache.kafka.clients.consumer.internals.metrics.MetricsLedger;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.errors.AuthenticationException;
@@ -67,11 +69,11 @@ import org.apache.kafka.common.requests.SyncGroupRequest;
 import org.apache.kafka.common.requests.SyncGroupResponse;
 import org.apache.kafka.common.telemetry.internals.ClientTelemetryProvider;
 import org.apache.kafka.common.telemetry.internals.ClientTelemetryReporter;
-import org.apache.kafka.common.utils.ExponentialBackoff;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Timer;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.ExponentialBackoff;
+import org.apache.kafka.common.utils.internals.LogContext;
 
 import org.slf4j.Logger;
 
@@ -151,6 +153,13 @@ public abstract class AbstractCoordinator implements Closeable {
     private BaseHeartbeatThread heartbeatThread = null;
     private RequestFuture<ByteBuffer> joinFuture = null;
     private RequestFuture<Void> findCoordinatorFuture = null;
+    // Number of discovered coordinators whose connection failed or dropped since the coordinator last returned a
+    // response. It persists across calls to ensureCoordinatorReady and is shared with the heartbeat thread, so that
+    // the backoff between lookups keeps growing while lookups find a coordinator that cannot be connected to.
+    private long failedCoordinatorConnections = 0;
+    // Earliest time at which ensureCoordinatorReady and the heartbeat thread may send the next coordinator lookup.
+    // Other callers of lookupCoordinator, such as async offset commits, are not held back.
+    private long coordinatorLookupNotBeforeMs = 0;
     private volatile RuntimeException fatalFindCoordinatorException = null;
     private Generation generation = Generation.NO_GENERATION;
     private long lastRebalanceStartMs = -1L;
@@ -292,6 +301,20 @@ public abstract class AbstractCoordinator implements Closeable {
                 fatalFindCoordinatorException = null;
                 throw fatalException;
             }
+
+            // Repeated failed connections to the coordinators that lookups found may hold back the next lookup. The
+            // network is polled while it is held back, so that a wakeup is raised and other responses are handled. A
+            // lookup that another caller already sent is still awaited and cleared, also once it has completed, so that
+            // its result is handled and it is not reused later.
+            final long backoffRemainingMs = findCoordinatorFuture == null
+                ? coordinatorLookupBackoffRemainingMs(timer.currentTimeMs())
+                : 0;
+            if (backoffRemainingMs > 0) {
+                client.poll(time.timer(Math.min(backoffRemainingMs, timer.remainingMs())), null, disableWakeup);
+                timer.update();
+                continue;
+            }
+
             final RequestFuture<Void> future = lookupCoordinator();
             client.poll(future, timer, disableWakeup);
 
@@ -306,7 +329,7 @@ public abstract class AbstractCoordinator implements Closeable {
                 if (future.isRetriable()) {
                     log.debug("Coordinator discovery failed, refreshing metadata", future.exception());
                     timer.sleep(retryBackoff.backoff(attempts++));
-                    client.awaitMetadataUpdate(timer);
+                    client.awaitMetadataUpdate(timer, disableWakeup);
                 } else {
                     fatalException = future.exception();
                     log.info("FindCoordinator request hit fatal exception", fatalException);
@@ -315,6 +338,7 @@ public abstract class AbstractCoordinator implements Closeable {
                 // we found the coordinator, but the connection has failed, so mark
                 // it dead and backoff before retrying discovery
                 markCoordinatorUnknown("coordinator unavailable");
+                onCoordinatorConnectionFailed(timer.currentTimeMs());
                 timer.sleep(retryBackoff.backoff(attempts++));
             }
 
@@ -342,6 +366,38 @@ public abstract class AbstractCoordinator implements Closeable {
 
     private synchronized void clearFindCoordinatorFuture() {
         findCoordinatorFuture = null;
+    }
+
+    /**
+     * Counts a failed or dropped connection to a coordinator that a lookup found. The first one since the coordinator
+     * last returned a response does not hold back the next lookup. Every further one holds it back by a backoff that
+     * starts at {@code retry.backoff.ms} and grows exponentially with jitter up to {@code retry.backoff.max.ms}, until
+     * the coordinator returns a response.
+     */
+    private synchronized void onCoordinatorConnectionFailed(final long currentTimeMs) {
+        failedCoordinatorConnections++;
+        if (failedCoordinatorConnections == 1) {
+            return;
+        }
+        final long backoffMs = retryBackoff.backoff(failedCoordinatorConnections - 2);
+        // With jitter, a further failure while the lookup is held back could otherwise end the backoff earlier
+        coordinatorLookupNotBeforeMs = Math.max(coordinatorLookupNotBeforeMs, currentTimeMs + backoffMs);
+        log.debug("Will look up the group coordinator again in {} ms after {} consecutive failed coordinator " +
+            "connections", coordinatorLookupNotBeforeMs - currentTimeMs, failedCoordinatorConnections);
+    }
+
+    /**
+     * @return how long repeated failed connections to the coordinators that lookups found still hold back the next
+     *         coordinator lookup of {@link #ensureCoordinatorReady(Timer)} and the heartbeat thread, or 0
+     */
+    // Visible for testing
+    synchronized long coordinatorLookupBackoffRemainingMs(final long currentTimeMs) {
+        return Math.max(0, coordinatorLookupNotBeforeMs - currentTimeMs);
+    }
+
+    private synchronized void resetCoordinatorLookupBackoff() {
+        failedCoordinatorConnections = 0;
+        coordinatorLookupNotBeforeMs = 0;
     }
 
     /**
@@ -932,12 +988,8 @@ public abstract class AbstractCoordinator implements Closeable {
             Errors error = Errors.forCode(coordinatorData.errorCode());
             if (error == Errors.NONE) {
                 synchronized (AbstractCoordinator.this) {
-                    // use MAX_VALUE - node.id as the coordinator id to allow separate connections
-                    // for the coordinator in the underlying network client layer
-                    int coordinatorConnectionId = Integer.MAX_VALUE - coordinatorData.nodeId();
-
-                    AbstractCoordinator.this.coordinator = new Node(
-                            coordinatorConnectionId,
+                    AbstractCoordinator.this.coordinator = new GroupCoordinatorNode(
+                            coordinatorData.nodeId(),
                             coordinatorData.host(),
                             coordinatorData.port());
                     log.info("Discovered group coordinator {}", coordinator);
@@ -1021,6 +1073,8 @@ public abstract class AbstractCoordinator implements Closeable {
             }
 
             lastTimeOfConnectionMs = time.milliseconds();
+            if (isDisconnected)
+                onCoordinatorConnectionFailed(lastTimeOfConnectionMs);
         } else {
             long durationOfOngoingDisconnect = time.milliseconds() - lastTimeOfConnectionMs;
             if (durationOfOngoingDisconnect > rebalanceConfig.rebalanceTimeoutMs)
@@ -1313,6 +1367,8 @@ public abstract class AbstractCoordinator implements Closeable {
         @Override
         @SuppressWarnings("unchecked")
         public void onSuccess(ClientResponse clientResponse, RequestFuture<T> future) {
+            // Any response shows that the coordinator is reachable, even an error that leads to a new lookup
+            resetCoordinatorLookupBackoff();
             try {
                 this.response = clientResponse;
                 R responseObj = (R) clientResponse.responseBody();
@@ -1330,14 +1386,6 @@ public abstract class AbstractCoordinator implements Closeable {
         }
     }
 
-    protected final Meter createMeter(Metrics metrics, String groupName, String baseName, String descriptiveName) {
-        return new Meter(new WindowedCount(),
-                metrics.metricName(baseName + "-rate", groupName,
-                        String.format("The number of %s per second", descriptiveName)),
-                metrics.metricName(baseName + "-total", groupName,
-                        String.format("The total number of %s", descriptiveName)));
-    }
-
     /**
      * Visible for testing.
      */
@@ -1345,7 +1393,22 @@ public abstract class AbstractCoordinator implements Closeable {
         return heartbeatThread;
     }
 
-    private class GroupCoordinatorMetrics {
+    protected class AbstractCoordinatorMetrics extends AbstractConsumerMetricsManager {
+
+        protected AbstractCoordinatorMetrics(MetricsLedger metrics) {
+            super(metrics);
+        }
+
+        protected final Meter createMeter(String groupName, String baseName, String descriptiveName) {
+            return new Meter(new WindowedCount(),
+                metrics.metricName(baseName + "-rate", groupName,
+                    String.format("The number of %s per second", descriptiveName)),
+                metrics.metricName(baseName + "-total", groupName,
+                    String.format("The total number of %s", descriptiveName)));
+        }
+    }
+
+    private class GroupCoordinatorMetrics extends AbstractCoordinatorMetrics {
         public final String metricGrpName;
 
         public final Sensor heartbeatSensor;
@@ -1355,13 +1418,18 @@ public abstract class AbstractCoordinator implements Closeable {
         public final Sensor failedRebalanceSensor;
 
         public GroupCoordinatorMetrics(Metrics metrics, String metricGrpPrefix) {
+            this(new MetricsLedger(metrics), metricGrpPrefix);
+        }
+
+        private GroupCoordinatorMetrics(MetricsLedger metrics, String metricGrpPrefix) {
+            super(metrics);
             this.metricGrpName = metricGrpPrefix + "-coordinator-metrics";
 
             this.heartbeatSensor = metrics.sensor("heartbeat-latency");
             this.heartbeatSensor.add(metrics.metricName("heartbeat-response-time-max",
                 this.metricGrpName,
                 "The max time taken to receive a response to a heartbeat request"), new Max());
-            this.heartbeatSensor.add(createMeter(metrics, metricGrpName, "heartbeat", "heartbeats"));
+            this.heartbeatSensor.add(createMeter(metricGrpName, "heartbeat", "heartbeats"));
 
             this.joinSensor = metrics.sensor("join-latency");
             this.joinSensor.add(metrics.metricName("join-time-avg",
@@ -1370,7 +1438,7 @@ public abstract class AbstractCoordinator implements Closeable {
             this.joinSensor.add(metrics.metricName("join-time-max",
                 this.metricGrpName,
                 "The max time taken for a group rejoin"), new Max());
-            this.joinSensor.add(createMeter(metrics, metricGrpName, "join", "group joins"));
+            this.joinSensor.add(createMeter(metricGrpName, "join", "group joins"));
 
             this.syncSensor = metrics.sensor("sync-latency");
             this.syncSensor.add(metrics.metricName("sync-time-avg",
@@ -1379,7 +1447,7 @@ public abstract class AbstractCoordinator implements Closeable {
             this.syncSensor.add(metrics.metricName("sync-time-max",
                 this.metricGrpName,
                 "The max time taken for a group sync"), new Max());
-            this.syncSensor.add(createMeter(metrics, metricGrpName, "sync", "group syncs"));
+            this.syncSensor.add(createMeter(metricGrpName, "sync", "group syncs"));
 
             this.successfulRebalanceSensor = metrics.sensor("rebalance-latency");
             this.successfulRebalanceSensor.add(metrics.metricName("rebalance-latency-avg",
@@ -1430,7 +1498,7 @@ public abstract class AbstractCoordinator implements Closeable {
                     // if no rebalance is ever triggered, we just return -1.
                     return -1d;
                 else
-                    return TimeUnit.SECONDS.convert(now - lastRebalanceEndMs, TimeUnit.MILLISECONDS);
+                    return TimeUnit.MILLISECONDS.toSeconds(now - lastRebalanceEndMs);
             };
             metrics.addMetric(metrics.metricName("last-rebalance-seconds-ago",
                 this.metricGrpName,
@@ -1442,7 +1510,7 @@ public abstract class AbstractCoordinator implements Closeable {
                     // if no heartbeat is ever triggered, just return -1.
                     return -1d;
                 else
-                    return TimeUnit.SECONDS.convert(now - heartbeat.lastHeartbeatSend(), TimeUnit.MILLISECONDS);
+                    return TimeUnit.MILLISECONDS.toSeconds(now - heartbeat.lastHeartbeatSend());
             };
             metrics.addMetric(metrics.metricName("last-heartbeat-seconds-ago",
                 this.metricGrpName,
@@ -1505,7 +1573,7 @@ public abstract class AbstractCoordinator implements Closeable {
                                 // clear the future so that after the backoff, if the hb still sees coordinator unknown in
                                 // the next iteration it will try to re-discover the coordinator in case the main thread cannot
                                 clearFindCoordinatorFuture();
-                            } else {
+                            } else if (coordinatorLookupBackoffRemainingMs(now) == 0) {
                                 lookupCoordinator();
                             }
                             // backoff properly
@@ -1561,6 +1629,7 @@ public abstract class AbstractCoordinator implements Closeable {
             } catch (AuthenticationException e) {
                 log.error("An authentication error occurred in the heartbeat thread", e);
                 setFailureCause(e);
+                requestRejoin("authentication error in heartbeat thread");
             } catch (GroupAuthorizationException e) {
                 log.error("A group authorization error occurred in the heartbeat thread", e);
                 setFailureCause(e);

@@ -18,12 +18,14 @@ package org.apache.kafka.clients.producer;
 
 import org.apache.kafka.common.Cluster;
 import org.apache.kafka.common.PartitionInfo;
+import org.apache.kafka.common.annotation.InterfaceAudience;
 import org.apache.kafka.common.utils.Utils;
 
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -33,7 +35,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * to distribute the writes to all partitions equally. This
  * is the behaviour regardless of record key hash. 
  *
+ * The counter for each topic starts from a random value, so producers that
+ * start at the same time do not send to the same partitions in lockstep.
  */
+@InterfaceAudience.Public
 public class RoundRobinPartitioner implements Partitioner {
     private final ConcurrentMap<String, AtomicInteger> topicCounterMap = new ConcurrentHashMap<>();
 
@@ -64,9 +69,10 @@ public class RoundRobinPartitioner implements Partitioner {
     }
 
     private int nextValue(String topic) {
-        AtomicInteger counter = topicCounterMap.computeIfAbsent(topic, k -> new AtomicInteger(0));
+        AtomicInteger counter = topicCounterMap.computeIfAbsent(topic, k -> new AtomicInteger(ThreadLocalRandom.current().nextInt()));
         return counter.getAndIncrement();
     }
 
+    @Override
     public void close() {}
 }

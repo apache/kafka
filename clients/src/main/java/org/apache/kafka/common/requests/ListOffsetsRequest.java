@@ -51,6 +51,11 @@ public class ListOffsetsRequest extends AbstractRequest {
 
     public static final long EARLIEST_PENDING_UPLOAD_TIMESTAMP = -6L;
 
+    /**
+     * The latest version which identifies topics by name. Later versions identify topics by ID.
+     */
+    public static final short LATEST_VERSION_WITH_TOPIC_NAMES = 12;
+
     public static final int CONSUMER_REPLICA_ID = -1;
     public static final int DEBUGGING_REPLICA_ID = -2;
 
@@ -60,36 +65,30 @@ public class ListOffsetsRequest extends AbstractRequest {
     public static class Builder extends AbstractRequest.Builder<ListOffsetsRequest> {
         private final ListOffsetsRequestData data;
 
-        public static Builder forConsumer(boolean requireTimestamp,
-                                          IsolationLevel isolationLevel) {
-            return forConsumer(requireTimestamp, isolationLevel, false, false, false, false, false);
+        public static Builder forConsumer(IsolationLevel isolationLevel) {
+            return forConsumer(isolationLevel, false, false, false, false);
         }
 
-        public static Builder forConsumer(boolean requireTimestamp,
-                                          IsolationLevel isolationLevel,
-                                          boolean canUseTopicIds) {
-            return forConsumer(requireTimestamp, isolationLevel, false, false, false, false, canUseTopicIds);
+        public static Builder forConsumer(IsolationLevel isolationLevel, boolean canUseTopicIds) {
+            return forConsumer(isolationLevel, false, false, false, false, canUseTopicIds);
         }
 
-        public static Builder forConsumer(boolean requireTimestamp,
-                                          IsolationLevel isolationLevel,
+        public static Builder forConsumer(IsolationLevel isolationLevel,
                                           boolean requireMaxTimestamp,
                                           boolean requireEarliestLocalTimestamp,
                                           boolean requireTieredStorageTimestamp,
                                           boolean requireEarliestPendingUploadTimestamp) {
-            return forConsumer(requireTimestamp, isolationLevel, requireMaxTimestamp,
-                    requireEarliestLocalTimestamp, requireTieredStorageTimestamp,
-                    requireEarliestPendingUploadTimestamp, false);
+            return forConsumer(isolationLevel, requireMaxTimestamp, requireEarliestLocalTimestamp,
+                    requireTieredStorageTimestamp, requireEarliestPendingUploadTimestamp, false);
         }
 
-        public static Builder forConsumer(boolean requireTimestamp,
-                                          IsolationLevel isolationLevel,
+        public static Builder forConsumer(IsolationLevel isolationLevel,
                                           boolean requireMaxTimestamp,
                                           boolean requireEarliestLocalTimestamp,
                                           boolean requireTieredStorageTimestamp,
                                           boolean requireEarliestPendingUploadTimestamp,
                                           boolean canUseTopicIds) {
-            short minVersion = ApiKeys.LIST_OFFSETS.oldestVersion();
+            short minVersion = minVersionFor(isolationLevel);
             if (requireEarliestPendingUploadTimestamp)
                 minVersion = 11;
             else if (requireTieredStorageTimestamp)
@@ -98,14 +97,23 @@ public class ListOffsetsRequest extends AbstractRequest {
                 minVersion = 8;
             else if (requireMaxTimestamp)
                 minVersion = 7;
-            else if (isolationLevel == IsolationLevel.READ_COMMITTED)
-                minVersion = 2;
-            else if (requireTimestamp)
-                minVersion = 1;
-
-            // When canUseTopicIds is false, limit maxVersion to 11 to use name-based protocol
-            short maxVersion = canUseTopicIds ? ApiKeys.LIST_OFFSETS.latestVersion() : (short) 11;
+            short maxVersion = canUseTopicIds ? ApiKeys.LIST_OFFSETS.latestVersion() : LATEST_VERSION_WITH_TOPIC_NAMES;
             return new Builder(minVersion, maxVersion, CONSUMER_REPLICA_ID, isolationLevel);
+        }
+
+        /**
+         * @param isolationLevel       the isolation level
+         * @param requestHeaderVersion the latest request header version which may be used
+         */
+        public static Builder forConsumer(IsolationLevel isolationLevel, short requestHeaderVersion) {
+            return new Builder(minVersionFor(isolationLevel),
+                (short) Math.min(ApiKeys.LIST_OFFSETS.latestVersionForRequestHeader(requestHeaderVersion), LATEST_VERSION_WITH_TOPIC_NAMES),
+                CONSUMER_REPLICA_ID,
+                isolationLevel);
+        }
+
+        private static short minVersionFor(IsolationLevel isolationLevel) {
+            return isolationLevel == IsolationLevel.READ_COMMITTED ? 2 : ApiKeys.LIST_OFFSETS.oldestVersion();
         }
 
         public static Builder forReplica(short allowedVersion, int replicaId) {
@@ -134,17 +142,17 @@ public class ListOffsetsRequest extends AbstractRequest {
 
         @Override
         public ListOffsetsRequest build(short version) {
-            if (version >= 12) {
+            if (version > LATEST_VERSION_WITH_TOPIC_NAMES) {
                 data.topics().forEach(topic -> {
                     if (topic.topicId() == null || topic.topicId().equals(Uuid.ZERO_UUID)) {
-                        throw new UnsupportedVersionException("The broker offset commit api version " +
+                        throw new UnsupportedVersionException("The broker list offsets api version " +
                                 version + " does require usage of topic ids.");
                     }
                 });
             } else {
                 data.topics().forEach(topic -> {
                     if (topic.name() == null || topic.name().isEmpty()) {
-                        throw new UnsupportedVersionException("The broker offset commit api version " +
+                        throw new UnsupportedVersionException("The broker list offsets api version " +
                                 version + " does require usage of topic names.");
                     }
                 });

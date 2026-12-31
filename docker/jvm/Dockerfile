@@ -16,14 +16,14 @@
 # limitations under the License.
 ###############################################################################
 
-FROM eclipse-temurin:21-jre-alpine AS build-jsa
+ARG base_image=docker.io/library/eclipse-temurin:25-jre-alpine
+
+FROM ${base_image} AS build-jsa
 
 USER root
 
 # Get kafka from https://archive.apache.org/dist/kafka and pass the url through build arguments
-ARG kafka_url
-
-ENV KAFKA_URL=$kafka_url
+ARG kafka_url=""
 
 COPY jsa_launch /etc/kafka/docker/jsa_launch
 COPY server.properties /etc/kafka/docker/server.properties
@@ -31,25 +31,28 @@ COPY server.properties /etc/kafka/docker/server.properties
 COPY *kafka.tgz kafka.tgz
 
 RUN set -eux ; \
+    command -v java >/dev/null || { echo "base_image must carry a JRE (java not found on PATH)" >&2; exit 1; } ; \
     apk update ; \
     apk upgrade ; \
-    apk add --no-cache bash; \
-    if [ -n "$KAFKA_URL" ]; then \
-        apk add --no-cache wget gcompat gpg gpg-agent procps; \
-        wget -nv -O kafka.tgz "$KAFKA_URL"; \
-        wget -nv -O kafka.tgz.asc "$KAFKA_URL.asc"; \
+    apk add --no-cache bash procps-ng; \
+    mkdir opt/kafka; \
+    if [ -n "$kafka_url" ]; then \
+        apk add --no-cache wget gcompat gpg gpg-agent; \
+        wget -nv -O kafka.tgz "$kafka_url"; \
+        wget -nv -O kafka.tgz.asc "$kafka_url.asc"; \
         wget -nv -O KEYS https://downloads.apache.org/kafka/KEYS; \
+        tar xfz kafka.tgz -C opt/kafka --strip-components 1; \
         gpg --import KEYS; \
         gpg --batch --verify kafka.tgz.asc kafka.tgz; \
-    fi; \
-    mkdir opt/kafka; \
-    tar xfz kafka.tgz -C opt/kafka --strip-components 1;
+    else \
+        tar xfz kafka.tgz -C opt/kafka --strip-components 1; \
+    fi;
 
 # Generate jsa files using dynamic CDS for kafka server start command and kafka storage format command
 RUN /etc/kafka/docker/jsa_launch
 
 
-FROM eclipse-temurin:21-jre-alpine
+FROM ${base_image}
 
 # exposed ports
 EXPOSE 9092
@@ -57,10 +60,8 @@ EXPOSE 9092
 USER root
 
 # Get kafka from https://archive.apache.org/dist/kafka and pass the url through build arguments
-ARG kafka_url
+ARG kafka_url=""
 ARG build_date
-
-ENV KAFKA_URL=$kafka_url
 
 COPY *kafka.tgz kafka.tgz
 
@@ -74,11 +75,11 @@ RUN mkdir opt/kafka; \
     set -eux ; \
     apk update ; \
     apk upgrade ; \
-    apk add --no-cache bash; \
-    if [ -n "$KAFKA_URL" ]; then \
-        apk add --no-cache wget gcompat gpg gpg-agent procps; \
-        wget -nv -O kafka.tgz "$KAFKA_URL"; \
-        wget -nv -O kafka.tgz.asc "$KAFKA_URL.asc"; \
+    apk add --no-cache bash procps-ng; \
+    if [ -n "$kafka_url" ]; then \
+        apk add --no-cache wget gcompat gpg gpg-agent; \
+        wget -nv -O kafka.tgz "$kafka_url"; \
+        wget -nv -O kafka.tgz.asc "$kafka_url.asc"; \
         tar xfz kafka.tgz -C /opt/kafka --strip-components 1; \
         wget -nv -O KEYS https://downloads.apache.org/kafka/KEYS; \
         gpg --import KEYS; \

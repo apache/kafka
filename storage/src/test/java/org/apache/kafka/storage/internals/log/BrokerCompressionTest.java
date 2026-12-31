@@ -19,10 +19,10 @@ package org.apache.kafka.storage.internals.log;
 
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.config.TopicConfig;
-import org.apache.kafka.common.record.CompressionType;
-import org.apache.kafka.common.record.MemoryRecords;
-import org.apache.kafka.common.record.RecordBatch;
-import org.apache.kafka.common.record.SimpleRecord;
+import org.apache.kafka.common.record.internal.CompressionType;
+import org.apache.kafka.common.record.internal.MemoryRecords;
+import org.apache.kafka.common.record.internal.RecordBatch;
+import org.apache.kafka.common.record.internal.SimpleRecord;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.coordinator.transaction.TransactionLogConfig;
 import org.apache.kafka.server.record.BrokerCompressionType;
@@ -64,21 +64,22 @@ public class BrokerCompressionTest {
         Compression messageCompression = Compression.of(messageCompressionType).build();
 
         /* Configure broker-side compression */
-        try (UnifiedLog log = UnifiedLog.create(
-            logDir,
-            new LogConfig(Map.of(TopicConfig.COMPRESSION_TYPE_CONFIG, brokerCompressionType.name)),
-            0L,
-            0L,
-            time.scheduler,
-            new BrokerTopicStats(),
-            time,
-            5 * 60 * 1000,
-            new ProducerStateManagerConfig(TransactionLogConfig.PRODUCER_ID_EXPIRATION_MS_DEFAULT, false),
-            TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
-            new LogDirFailureChannel(10),
-            true,
-            Optional.empty()
-        )) {
+        try (BrokerTopicStats brokerTopicStats = new BrokerTopicStats();
+             UnifiedLog log = UnifiedLog.create(
+                logDir,
+                new LogConfig(Map.of(TopicConfig.COMPRESSION_TYPE_CONFIG, brokerCompressionType.name)),
+                0L,
+                0L,
+                time.scheduler,
+                brokerTopicStats,
+                time,
+                5 * 60 * 1000,
+                new ProducerStateManagerConfig(TransactionLogConfig.PRODUCER_ID_EXPIRATION_MS_DEFAULT, false),
+                TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
+                new LogDirFailureChannel(10),
+                true,
+                Optional.empty()
+            )) {
             /* Append two messages */
             log.appendAsLeader(
                     MemoryRecords.withRecords(messageCompression, 0,

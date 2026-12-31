@@ -20,8 +20,13 @@
   // Version 0 is the initial version (KIP-932).
   //
   // Version 1 introduces Lag (KIP-1226).
-  "validVersions": "0-1",
+  //
+  // Version 2 is the same as version 1 (KIP-1313).
+  "validVersions": "0-2",
   "flexibleVersions": "0+",
+  "headerVersions": {
+    "0+": "1"
+  },
   // Supported errors:
   // - GROUP_AUTHORIZATION_FAILED (version 0+)
   // - TOPIC_AUTHORIZATION_FAILED (version 0+)
@@ -51,7 +56,7 @@
             "about": "The share-partition start offset." },
           { "name": "LeaderEpoch", "type": "int32", "versions": "0+",
             "about": "The leader epoch of the partition." },
-          { "name": "Lag", "type": "int64", "versions": "1+", "ignorable": "true", "default": -1,
+          { "name": "Lag", "type": "int64", "versions": "1+", "ignorable": true, "default": -1,
             "about": "The share-partition lag." },
           { "name": "ErrorCode", "type": "int16", "versions": "0+",
             "about": "The partition-level error code, or 0 if there was no error." },

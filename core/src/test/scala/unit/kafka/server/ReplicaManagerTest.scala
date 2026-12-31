@@ -20,12 +20,11 @@ package kafka.server
 import com.yammer.metrics.core.{Gauge, Meter, Timer}
 import kafka.cluster.PartitionTest.MockPartitionListener
 import kafka.cluster.Partition
-import kafka.log.LogManager
 import org.apache.kafka.server.log.remote.quota.RLMQuotaManagerConfig.INACTIVE_SENSOR_EXPIRATION_TIME_SECONDS
 import org.apache.kafka.server.log.remote.quota.RLMQuotaMetrics
-import kafka.server.QuotaFactory.{QuotaManagers, UNBOUNDED_QUOTA}
+import org.apache.kafka.server.quota.QuotaFactory
+import org.apache.kafka.server.quota.QuotaFactory.{QuotaManagers, UNBOUNDED_QUOTA}
 import kafka.server.epoch.util.MockBlockingSender
-import kafka.server.metadata.KRaftMetadataCache
 import kafka.server.share.{DelayedShareFetch, SharePartition}
 import kafka.utils.TestUtils.waitUntilTrue
 import kafka.utils.TestUtils
@@ -46,28 +45,36 @@ import org.apache.kafka.common.metrics.Monitorable
 import org.apache.kafka.common.metrics.PluginMetrics
 import org.apache.kafka.common.network.ListenerName
 import org.apache.kafka.common.protocol.{ApiKeys, Errors}
-import org.apache.kafka.common.record._
+import org.apache.kafka.common.record.internal._
 import org.apache.kafka.common.replica.ClientMetadata.DefaultClientMetadata
 import org.apache.kafka.common.replica.ReplicaView.DefaultReplicaView
 import org.apache.kafka.common.replica.{ClientMetadata, PartitionView, ReplicaSelector, ReplicaView}
 import org.apache.kafka.common.requests.FetchRequest.PartitionData
+import org.apache.kafka.server.share.LogReader
+import org.apache.kafka.server.share.PartitionMetadataProvider
 import org.apache.kafka.common.requests.ProduceResponse.PartitionResponse
 import org.apache.kafka.common.requests._
 import org.apache.kafka.common.security.auth.KafkaPrincipal
-import org.apache.kafka.common.utils.{LogContext, Time, Utils}
+import org.apache.kafka.common.utils.{Time, Utils}
+import org.apache.kafka.common.utils.internals.LogContext
 import org.apache.kafka.coordinator.transaction.{AddPartitionsToTxnConfig, TransactionLogConfig}
 import org.apache.kafka.image._
+import org.apache.kafka.metadata.KRaftMetadataCache
 import org.apache.kafka.metadata.LeaderConstants.NO_LEADER
 import org.apache.kafka.metadata.{LeaderRecoveryState, MetadataCache, PartitionRegistration}
 import org.apache.kafka.metadata.properties.{MetaProperties, MetaPropertiesEnsemble, MetaPropertiesVersion, PropertiesUtils}
+import org.apache.kafka.raft.KRaftConfigs
+import org.apache.kafka.server.LogAppendResult.LogAppendSummary
 import org.apache.kafka.server.common.{DirectoryEventHandler, KRaftVersion, MetadataVersion, OffsetAndEpoch, RequestLocal, StopPartition, TransactionVersion}
-import org.apache.kafka.server.config.{KRaftConfigs, ReplicationConfigs, ServerLogConfigs}
+import org.apache.kafka.server.config.{ReplicationConfigs, ServerLogConfigs}
 import org.apache.kafka.server.log.remote.TopicPartitionLog
 import org.apache.kafka.server.log.remote.storage._
 import org.apache.kafka.server.metrics.{KafkaMetricsGroup, KafkaYammerMetrics}
 import org.apache.kafka.server.network.BrokerEndPoint
-import org.apache.kafka.server.PartitionFetchState
-import org.apache.kafka.server.purgatory.{DelayedDeleteRecords, DelayedOperationPurgatory, DelayedRemoteFetch, DelayedRemoteListOffsets}
+import org.apache.kafka.server.purgatory.{DelayedDeleteRecords, DelayedFetch, DelayedOperationPurgatory, DelayedProduce, DelayedRemoteFetch, DelayedRemoteListOffsets}
+import org.apache.kafka.server.quota.{ReplicaQuota, ReplicationQuotaManager}
+import org.apache.kafka.server.{HostedPartition, PartitionFetchState, ReplicaManager => JReplicaManager}
+import org.apache.kafka.server.partition.AlterPartitionManager
 import org.apache.kafka.server.share.SharePartitionKey
 import org.apache.kafka.server.share.fetch.{DelayedShareFetchGroupKey, DelayedShareFetchKey, ShareFetch}
 import org.apache.kafka.server.share.metrics.ShareGroupMetrics
@@ -75,11 +82,12 @@ import org.apache.kafka.server.storage.log.{FetchIsolation, FetchParams, FetchPa
 import org.apache.kafka.server.transaction.AddPartitionsToTxnManager
 import org.apache.kafka.server.transaction.AddPartitionsToTxnManager.TransactionSupportedOperation
 import org.apache.kafka.server.transaction.AddPartitionsToTxnManager.TransactionSupportedOperation.{ADD_PARTITION, GENERIC_ERROR_SUPPORTED}
+import org.apache.kafka.server.util.ServerTestUtils
 import org.apache.kafka.server.util.timer.{MockTimer, SystemTimer}
 import org.apache.kafka.server.util.{MockScheduler, MockTime, Scheduler}
 import org.apache.kafka.storage.internals.checkpoint.LazyOffsetCheckpoints
 import org.apache.kafka.storage.internals.epoch.LeaderEpochFileCache
-import org.apache.kafka.storage.internals.log.{AppendOrigin, CleanerConfig, FetchDataInfo, LocalLog, LogAppendInfo, LogConfig, LogDirFailureChannel, LogLoader, LogOffsetMetadata, LogOffsetSnapshot, LogOffsetsListener, LogReadResult, LogSegments, ProducerStateManager, ProducerStateManagerConfig, RemoteLogReadResult, RemoteStorageFetchInfo, UnifiedLog, VerificationGuard}
+import org.apache.kafka.storage.internals.log.{AppendOrigin, CleanerConfig, FetchDataInfo, LocalLog, LogAppendInfo, LogConfig, LogDirFailureChannel, LogLoader, LogManager, LogOffsetMetadata, LogOffsetSnapshot, LogOffsetsListener, LogReadResult, LogSegments, ProducerStateManager, ProducerStateManagerConfig, RemoteLogReadResult, RemoteStorageFetchInfo, UnifiedLog, VerificationGuard}
 import org.apache.kafka.storage.log.metrics.BrokerTopicStats
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.{AfterAll, AfterEach, BeforeEach, Test}
@@ -89,7 +97,7 @@ import org.mockito.ArgumentMatchers._
 import org.mockito.Mockito._
 import org.mockito.invocation.InvocationOnMock
 import org.mockito.stubbing.Answer
-import org.mockito.{ArgumentCaptor, ArgumentMatchers}
+import org.mockito.{ArgumentCaptor, ArgumentMatchers, Mockito}
 
 import java.io.{ByteArrayInputStream, File}
 import java.net.InetAddress
@@ -107,7 +115,7 @@ import scala.jdk.OptionConverters.{RichOption, RichOptional}
 object ReplicaManagerTest {
   @AfterAll
   def tearDownClass(): Unit = {
-    TestUtils.clearYammerMetrics()
+    ServerTestUtils.clearYammerMetrics()
   }
 }
 
@@ -261,8 +269,8 @@ class ReplicaManagerTest {
       logDirFailureChannel = new LogDirFailureChannel(config.logDirs.size),
       alterPartitionManager = alterPartitionManager)
     try {
-      def callback(responseStatus: Map[TopicIdPartition, PartitionResponse]): Unit = {
-        assert(responseStatus.values.head.error == Errors.INVALID_REQUIRED_ACKS)
+      def callback(responseStatus: util.Map[TopicIdPartition, PartitionResponse]): Unit = {
+        assert(responseStatus.values().iterator().next().error == Errors.INVALID_REQUIRED_ACKS)
       }
       rm.appendRecords(
         timeout = 0,
@@ -326,7 +334,8 @@ class ReplicaManagerTest {
       partition.createLogIfNotExists(isNew = true, isFutureReplica = true,
         new LazyOffsetCheckpoints(rm.highWatermarkCheckpoints.asJava), None)
 
-      // this method should use hw of future log to create log dir fetcher. Otherwise, it causes offset mismatch error
+      // this method should use the initial fetch offset of the future log to create the log dir
+      // fetcher. Otherwise, it causes offset mismatch error
       rm.maybeAddLogDirFetchers(Set(partition), new LazyOffsetCheckpoints(rm.highWatermarkCheckpoints.asJava), _ => None)
       rm.replicaAlterLogDirsManager.fetcherThreadMap.values.foreach(t => t.fetchState(topicPartition).foreach(s => assertEquals(0L, s.fetchOffset)))
       // make sure alter log dir thread has processed the data
@@ -334,6 +343,67 @@ class ReplicaManagerTest {
       assertEquals(Set.empty, rm.replicaAlterLogDirsManager.failedPartitions.partitions())
       // the future log becomes the current log, so the partition state should get removed
       rm.replicaAlterLogDirsManager.fetcherThreadMap.values.foreach(t => assertEquals(None, t.fetchState(topicPartition)))
+    } finally {
+      rm.shutdown(checkpointHW = false)
+    }
+  }
+
+  @Test
+  def testMaybeAddLogDirFetchersWhenFutureLogIsAheadOfHighWatermark(): Unit = {
+    val dir1 = TestUtils.tempDir()
+    val dir2 = TestUtils.tempDir()
+    val props = TestUtils.createBrokerConfig(0)
+    props.put("log.dirs", dir1.getAbsolutePath + "," + dir2.getAbsolutePath)
+    val config = KafkaConfig.fromProps(props)
+    val logManager = TestUtils.createLogManager(config.logDirs.asScala.map(new File(_)), new LogConfig(new Properties()))
+    mockGetAliveBrokerFunctions(metadataCache, Seq(new Node(0, "host0", 0)))
+    when(metadataCache.metadataVersion()).thenReturn(MetadataVersion.MINIMUM_VERSION)
+    val rm = new ReplicaManager(
+      metrics = metrics,
+      config = config,
+      time = time,
+      scheduler = new MockScheduler(time),
+      logManager = logManager,
+      quotaManagers = quotaManager,
+      metadataCache = metadataCache,
+      logDirFailureChannel = new LogDirFailureChannel(config.logDirs.size),
+      alterPartitionManager = alterPartitionManager)
+
+    try {
+      val delta = topicsCreateDelta(0, isStartIdLeader = true, partitions = List(0), topicName = topic, topicId = topicIds(topic))
+      val image = imageFromTopics(delta.apply())
+      rm.applyDelta(delta, image)
+      val partition = rm.getPartitionOrException(topicPartition)
+      val leaderEpoch = partition.getLeaderEpoch
+
+      // Append one record per batch, so that the future log can be at a batch boundary below the log
+      // end offset of the current replica. Fetches are batch aligned, so a future log in the middle
+      // of a batch is not a state the fetcher can be in.
+      appendRecords(rm, topicPartition, MemoryRecords.withRecords(Compression.NONE, new SimpleRecord("first message".getBytes())))
+      appendRecords(rm, topicPartition, MemoryRecords.withRecords(Compression.NONE, new SimpleRecord("second message".getBytes())))
+      logManager.maybeUpdatePreferredLogDir(topicPartition, dir2.getAbsolutePath)
+
+      partition.createLogIfNotExists(isNew = true, isFutureReplica = true,
+        new LazyOffsetCheckpoints(rm.highWatermarkCheckpoints.asJava), None)
+
+      // Simulate a future log which has already replicated a record that is not committed on the
+      // current replica yet, so that its log end offset is ahead of its high watermark.
+      partition.appendRecordsToFollowerOrFutureReplica(
+        MemoryRecords.withRecords(0L, Compression.NONE, leaderEpoch, new SimpleRecord("first message".getBytes())),
+        isFuture = true, leaderEpoch)
+      val futureLog = partition.futureLocalLogOrException
+      assertTrue(futureLog.logEndOffset > futureLog.highWatermark)
+      assertTrue(futureLog.latestEpoch.isPresent)
+
+      // The fetcher has to start from the log end offset of the future log. Starting from its high
+      // watermark makes the first fetch fail with an offset mismatch in
+      // ReplicaAlterLogDirsThread.processPartitionData, which marks the partition as failed.
+      rm.maybeAddLogDirFetchers(Set(partition), new LazyOffsetCheckpoints(rm.highWatermarkCheckpoints.asJava), _ => None)
+      // The fetcher must start from the future log's end offset, not its high watermark.
+      rm.replicaAlterLogDirsManager.fetcherThreadMap.values.foreach(t =>
+        t.fetchState(topicPartition).foreach(s => assertEquals(futureLog.logEndOffset, s.fetchOffset)))
+      rm.replicaAlterLogDirsManager.fetcherThreadMap.values.foreach(t => t.doWork())
+      assertEquals(Set.empty, rm.replicaAlterLogDirsManager.failedPartitions.partitions())
     } finally {
       rm.shutdown(checkpointHW = false)
     }
@@ -378,7 +448,7 @@ class ReplicaManagerTest {
           new LazyOffsetCheckpoints(rm.highWatermarkCheckpoints.asJava), None)
       } else {
         val mockLog = mock(classOf[UnifiedLog])
-        when(spyLogManager.getLog(topicPartition, isFuture = true)).thenReturn(Option.apply(mockLog))
+        when(spyLogManager.getLog(topicPartition, true)).thenReturn(Optional.of(mockLog))
         when(mockLog.topicId).thenReturn(Optional.of(topicId))
         when(mockLog.parentDir).thenReturn(dir2.getAbsolutePath)
       }
@@ -451,7 +521,7 @@ class ReplicaManagerTest {
   @Test
   def checkRemoveMetricsCountMatchRegisterCount(): Unit = {
     val mockLogMgr = mock(classOf[LogManager])
-    doReturn(Seq.empty, Seq.empty).when(mockLogMgr).liveLogDirs
+    doReturn(util.List.of, util.List.of).when(mockLogMgr).liveLogDirs
 
     val mockMetricsGroupCtor = mockConstruction(classOf[KafkaMetricsGroup])
     try {
@@ -472,9 +542,9 @@ class ReplicaManagerTest {
       // Use the second instance of metrics group that is constructed. The first instance is constructed by
       // ReplicaManager constructor > BrokerTopicStats > BrokerTopicMetrics.
       val mockMetricsGroup = mockMetricsGroupCtor.constructed.get(1)
-      ReplicaManager.GaugeMetricNames.foreach(metricName => verify(mockMetricsGroup).newGauge(ArgumentMatchers.eq(metricName), any()))
-      ReplicaManager.MeterMetricNames.foreach(metricName => verify(mockMetricsGroup).newMeter(ArgumentMatchers.eq(metricName), anyString(), any(classOf[TimeUnit])))
-      ReplicaManager.MetricNames.foreach(verify(mockMetricsGroup).removeMetric(_))
+      JReplicaManager.GAUGE_METRIC_NAMES.asScala.foreach(metricName => verify(mockMetricsGroup).newGauge(ArgumentMatchers.eq(metricName), any()))
+      JReplicaManager.METER_METRIC_NAMES.asScala.foreach(metricName => verify(mockMetricsGroup).newMeter(ArgumentMatchers.eq(metricName), anyString(), any(classOf[TimeUnit])))
+      JReplicaManager.ALL_METRIC_NAMES.asScala.foreach(verify(mockMetricsGroup).removeMetric(_))
 
       // assert that we have verified all invocations on
       verifyNoMoreInteractions(mockMetricsGroup)
@@ -501,11 +571,11 @@ class ReplicaManagerTest {
       replicaManager.applyDelta(leaderDelta, leaderImage)
 
       val partition = replicaManager.getPartitionOrException(new TopicPartition(topic, 0))
-      assertEquals(1, replicaManager.logManager.liveLogDirs.filterNot(_ == partition.log.get.dir.getParentFile).size)
+      assertEquals(1, replicaManager.logManager.liveLogDirs.asScala.filterNot(_ == partition.log.get.dir.getParentFile).size)
 
       val previousReplicaFolder = partition.log.get.dir.getParentFile
       // find the live and different folder
-      val newReplicaFolder = replicaManager.logManager.liveLogDirs.filterNot(_ == partition.log.get.dir.getParentFile).head
+      val newReplicaFolder = replicaManager.logManager.liveLogDirs.asScala.filterNot(_ == partition.log.get.dir.getParentFile).head
       assertEquals(0, replicaManager.replicaAlterLogDirsManager.fetcherThreadMap.size)
       replicaManager.alterReplicaLogDirs(Map(topicPartition -> newReplicaFolder.getAbsolutePath))
       // make sure the future log is created
@@ -699,7 +769,7 @@ class ReplicaManagerTest {
       // Start a transaction
       val producerId = 234L
       val epoch = 5.toShort
-      val sequence = 9
+      val sequence = 0
       val records = MemoryRecords.withTransactionalRecords(Compression.NONE, producerId, epoch, sequence,
         new SimpleRecord(time.milliseconds(), s"message $sequence".getBytes))
       handleProduceAppend(replicaManager, new TopicPartition(topic, 0), records, transactionalId = transactionalId).onFire { response =>
@@ -905,7 +975,7 @@ class ReplicaManagerTest {
 
       assertEquals(Errors.NONE, fetchData.error)
       assertEquals(OptionalLong.of(numRecords + 1), fetchData.lastStableOffset)
-      assertEquals(numRecords + 1, fetchData.records.records.asScala.size)
+      assertEquals(numRecords + 1, org.apache.kafka.test.TestUtils.records(fetchData.records).size())
       assertTrue(fetchData.abortedTransactions.isPresent)
       assertEquals(1, fetchData.abortedTransactions.get.size)
 
@@ -1231,7 +1301,7 @@ class ReplicaManagerTest {
       val localLog = replicaManager.localLog(topicPartition)
       assertTrue(localLog.isDefined, "Log should be created for follower after applyDelta")
       val hostedPartition = replicaManager.getPartition(topicPartition)
-      assertTrue(hostedPartition.isInstanceOf[HostedPartition.Online])
+      assertTrue(hostedPartition.isInstanceOf[HostedPartition.Online[Partition]])
 
       // Make local partition a follower - because epoch increased by more than 1, truncation should
       // trigger even though leader does not change
@@ -1864,7 +1934,7 @@ class ReplicaManagerTest {
     val tp0 = new TopicPartition(topic, 0)
     val producerId = 24L
     val producerEpoch = 0.toShort
-    val sequence = 6
+    val sequence = 0
     val addPartitionsToTxnManager = mock(classOf[AddPartitionsToTxnManager])
     val brokerList = Seq[Integer](0, 1).asJava
 
@@ -2066,7 +2136,7 @@ class ReplicaManagerTest {
     val producerId        = 24L
     val producerEpoch     = 5.toShort
     val lowerProducerEpoch= 4.toShort
-    val sequence          = 6
+    val sequence          = 0
     val addPartitionsToTxnManager = mock(classOf[AddPartitionsToTxnManager])
     val brokerList = Seq[Integer](0, 1).asJava
 
@@ -2276,7 +2346,7 @@ class ReplicaManagerTest {
     val tp0 = new TopicPartition(topic, 0)
     val producerId = 24L
     val producerEpoch = 0.toShort
-    val sequence = 6
+    val sequence = 0
     val addPartitionsToTxnManager = mock(classOf[AddPartitionsToTxnManager])
     val brokerList = Seq[Integer](0, 1).asJava
 
@@ -2459,8 +2529,8 @@ class ReplicaManagerTest {
     numOfRecords: Int
   ): AtomicReference[PartitionResponse] = {
     val produceResult = new AtomicReference[PartitionResponse]()
-    def callback(response: Map[TopicIdPartition, PartitionResponse]): Unit = {
-      produceResult.set(response(topicPartition))
+    def callback(response: util.Map[TopicIdPartition, PartitionResponse]): Unit = {
+      produceResult.set(response.get(topicPartition))
     }
 
     val records = MemoryRecords.withRecords(
@@ -2560,15 +2630,15 @@ class ReplicaManagerTest {
     // Expect to call LogManager.truncateTo exactly once
     val topicPartitionObj = new TopicPartition(topic, topicPartition)
     val mockLogMgr: LogManager = mock(classOf[LogManager])
-    when(mockLogMgr.liveLogDirs).thenReturn(config.logDirs.asScala.map(new File(_).getAbsoluteFile))
+    when(mockLogMgr.liveLogDirs).thenReturn(config.logDirs.asScala.map(new File(_).getAbsoluteFile).asJava)
     when(mockLogMgr.getOrCreateLog(ArgumentMatchers.eq(topicPartitionObj), ArgumentMatchers.eq(false), ArgumentMatchers.eq(false), any(), any())).thenReturn(mockLog)
-    when(mockLogMgr.getLog(topicPartitionObj, isFuture = false)).thenReturn(Some(mockLog))
-    when(mockLogMgr.getLog(topicPartitionObj, isFuture = true)).thenReturn(None)
+    when(mockLogMgr.getLog(topicPartitionObj, false)).thenReturn(Optional.of(mockLog))
+    when(mockLogMgr.getLog(topicPartitionObj, true)).thenReturn(Optional.empty)
     val allLogs = new ConcurrentHashMap[TopicPartition, UnifiedLog]()
     allLogs.put(topicPartitionObj, mockLog)
-    when(mockLogMgr.allLogs).thenReturn(allLogs.values.asScala)
+    when(mockLogMgr.allLogs).thenReturn(util.Set.copyOf(allLogs.values))
     when(mockLogMgr.isLogDirOnline(anyString)).thenReturn(true)
-    when(mockLogMgr.directoryId(anyString)).thenReturn(None)
+    when(mockLogMgr.directoryId(anyString)).thenReturn(Optional.empty)
 
     val aliveBrokerIds = Seq[Integer](followerBrokerId, leaderBrokerId)
     val aliveBrokers = aliveBrokerIds.map(brokerId => new Node(brokerId, s"host$brokerId", brokerId))
@@ -2706,10 +2776,10 @@ class ReplicaManagerTest {
                             transactionVersion: Short = TransactionVersion.TV_UNKNOWN): CallbackResult[PartitionResponse] = {
     val result = new CallbackResult[PartitionResponse]()
     val topicIdPartition = new TopicIdPartition(topicId, partition)
-    def appendCallback(responses: Map[TopicIdPartition, PartitionResponse]): Unit = {
+    def appendCallback(responses: util.Map[TopicIdPartition, PartitionResponse]): Unit = {
       val response = responses.get(topicIdPartition)
-      assertTrue(response.isDefined)
-      result.fire(response.get)
+      assertNotNull(response)
+      result.fire(response)
     }
 
     replicaManager.appendRecords(
@@ -3553,6 +3623,8 @@ class ReplicaManagerTest {
       replicaManager.applyDelta(leaderDelta, leaderMetadataImage)
 
       val mockLog = replicaManager.getPartitionOrException(tp0).log.get
+      // becoming the leader reads logStartOffset, so re-arm the stub that makes the 1st fetch hit OffsetOutOfRangeException
+      when(mockLog.logStartOffset).thenReturn(endOffset).thenReturn(startOffset)
       when(mockLog.endOffsetForEpoch(anyInt())).thenReturn(Optional.of(new OffsetAndEpoch(1, 1)))
       when(mockLog.read(anyLong(), anyInt(), any(), anyBoolean())).thenReturn(new FetchDataInfo(
         new LogOffsetMetadata(0L, 0L, 0),
@@ -4013,9 +4085,33 @@ class ReplicaManagerTest {
     val replicaManager = createReplicaManager()
     try {
       val tp = new TopicPartition(topic, 0)
-      val dir = replicaManager.logManager.liveLogDirs.head.getAbsolutePath
+      val dir = replicaManager.logManager.liveLogDirs.iterator.next.getAbsolutePath
       val errors = replicaManager.alterReplicaLogDirs(Map(tp -> dir))
       assertEquals(Errors.REPLICA_NOT_AVAILABLE, errors(tp))
+    } finally {
+      replicaManager.shutdown(checkpointHW = false)
+    }
+  }
+
+  @Test
+  def testAlterReplicaLogDirsToCordonedDir(): Unit = {
+    val config = KafkaConfig.fromProps(TestUtils.createBrokerConfig(1))
+    val logMgr = Mockito.spy(TestUtils.createLogManager(config.logDirs.asScala.map(new File(_))))
+    when(logMgr.cordonedLogDirs()).thenReturn(config.logDirs.asScala.toSet.asJava)
+    val replicaManager = new ReplicaManager(
+      metrics = metrics,
+      config = config,
+      time = time,
+      scheduler = new MockScheduler(time),
+      logManager = logMgr,
+      quotaManagers = quotaManager,
+      metadataCache = new KRaftMetadataCache(config.brokerId, () => KRaftVersion.KRAFT_VERSION_0),
+      logDirFailureChannel = new LogDirFailureChannel(config.logDirs.size),
+      alterPartitionManager = alterPartitionManager)
+    try {
+      val tp = new TopicPartition(topic, 0)
+      val errors = replicaManager.alterReplicaLogDirs(Map(tp -> config.logDirs.get(0)))
+      assertEquals(Errors.INVALID_REPLICA_ASSIGNMENT, errors(tp))
     } finally {
       replicaManager.shutdown(checkpointHW = false)
     }
@@ -4030,7 +4126,7 @@ class ReplicaManagerTest {
       val leaderImage = imageFromTopics(leaderDelta.apply())
       replicaManager.applyDelta(leaderDelta, leaderImage)
 
-      assertTrue(replicaManager.getPartition(topicPartition).isInstanceOf[HostedPartition.Online])
+      assertTrue(replicaManager.getPartition(topicPartition).isInstanceOf[HostedPartition.Online[Partition]])
       assertFalse(replicaManager.localLog(topicPartition).isEmpty)
       val id = topicIds(topicPartition.topic)
       val log = replicaManager.localLog(topicPartition).get
@@ -4134,12 +4230,12 @@ class ReplicaManagerTest {
 
       val hostedPartition = replicaManager.getPartition(topicPartition)
       assertEquals(
-        classOf[HostedPartition.Offline],
+        classOf[HostedPartition.Offline[Partition]],
         hostedPartition.getClass
       )
       assertEquals(
         topicId,
-        hostedPartition.asInstanceOf[HostedPartition.Offline].partition.flatMap(p => p.topicId).get
+        hostedPartition.asInstanceOf[HostedPartition.Offline[Partition]].partition.toScala.flatMap(p => p.topicId).get
       )
     } finally {
       replicaManager.shutdown(checkpointHW = false)
@@ -4266,7 +4362,7 @@ class ReplicaManagerTest {
       assertEquals(bar1, barPart.topicPartition)
 
       val mockLog = mock(classOf[UnifiedLog])
-      when(replicaManager.logManager.getLog(bar1)).thenReturn(Some(mockLog))
+      when(replicaManager.logManager.getLog(bar1)).thenReturn(Optional.of(mockLog))
       when(mockLog.topicId).thenReturn(Optional.of(BAR_UUID))
       replicaManager.markPartitionOffline(bar1)
 
@@ -4285,7 +4381,7 @@ class ReplicaManagerTest {
 
     val replicaManager = setupReplicaManagerWithMockedPurgatories(new MockTimer(time), localId, setupLogDirMetaProperties = true, directoryEventHandler = directoryEventHandler)
     try {
-      val directoryIds = replicaManager.logManager.directoryIdsSet.toList
+      val directoryIds = replicaManager.logManager.directoryIds.values.asScala.toList
       assertEquals(directoryIds.size, 2)
       val leaderTopicsDelta: TopicsDelta = topicsCreateDelta(localId, true, partitions = List(0), directoryIds = directoryIds)
       val (partition: Partition, isNewWhenCreatedForFirstTime: Boolean) = replicaManager.getOrCreatePartition(topicPartition0.topicPartition(), leaderTopicsDelta, FOO_UUID).get
@@ -4333,7 +4429,7 @@ class ReplicaManagerTest {
     try {
 
       // Test applying delta as leader
-      val directoryIds = replicaManager.logManager.directoryIdsSet.toList
+      val directoryIds = replicaManager.logManager.directoryIds.values.asScala.toList
       // Make the local replica the leader
       val leaderTopicsDelta = topicsCreateDelta(localId, true, partitions = List(0), directoryIds = directoryIds)
       val leaderMetadataImage = imageFromTopics(leaderTopicsDelta.apply())
@@ -4453,6 +4549,10 @@ class ReplicaManagerTest {
     }
   }
 
+  def getOnlinePartition(hostedPartition: HostedPartition[Partition]): Partition = {
+    hostedPartition.asInstanceOf[HostedPartition.Online[Partition]].partition()
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = Array(true, false))
   def testDeltaFromLeaderToFollower(enableRemoteStorage: Boolean): Unit = {
@@ -4471,7 +4571,7 @@ class ReplicaManagerTest {
       replicaManager.applyDelta(leaderTopicsDelta, leaderMetadataImage)
 
       // Check the state of that partition and fetcher
-      val HostedPartition.Online(leaderPartition) = replicaManager.getPartition(topicPartition)
+      val leaderPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertTrue(leaderPartition.isLeader)
       assertEquals(Set(localId, otherId), leaderPartition.inSyncReplicaIds)
       assertEquals(0, leaderPartition.getLeaderEpoch)
@@ -4503,7 +4603,7 @@ class ReplicaManagerTest {
       assertEquals(Errors.NOT_LEADER_OR_FOLLOWER, followerResponse.get.error)
 
       // Check the state of that partition and fetcher
-      val HostedPartition.Online(followerPartition) = replicaManager.getPartition(topicPartition)
+      val followerPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertFalse(followerPartition.isLeader)
       assertEquals(1, followerPartition.getLeaderEpoch)
 
@@ -4512,7 +4612,7 @@ class ReplicaManagerTest {
       }
 
       val fetcher = replicaManager.replicaFetcherManager.getFetcher(topicPartition)
-      val otherEndpoint = ClusterImageTest.IMAGE1.broker(otherId).listeners().get("PLAINTEXT")
+      val otherEndpoint = ClusterImageFixtures.IMAGE1.broker(otherId).listeners().get("PLAINTEXT")
       assertEquals(Some(new BrokerEndPoint(otherId, otherEndpoint.host(), otherEndpoint.port())), fetcher.map(_.leader.brokerEndPoint()))
     } finally {
       replicaManager.shutdown(checkpointHW = false)
@@ -4535,7 +4635,7 @@ class ReplicaManagerTest {
       replicaManager.applyDelta(followerTopicsDelta, followerMetadataImage)
 
       // Check the state of that partition and fetcher
-      val HostedPartition.Online(followerPartition) = replicaManager.getPartition(topicPartition)
+      val followerPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertFalse(followerPartition.isLeader)
       assertEquals(0, followerPartition.getLeaderEpoch)
 
@@ -4545,7 +4645,7 @@ class ReplicaManagerTest {
       }
 
       val fetcher = replicaManager.replicaFetcherManager.getFetcher(topicPartition)
-      val otherEndpoint = ClusterImageTest.IMAGE1.broker(otherId).listeners().get("PLAINTEXT")
+      val otherEndpoint = ClusterImageFixtures.IMAGE1.broker(otherId).listeners().get("PLAINTEXT")
       assertEquals(Some(new BrokerEndPoint(otherId, otherEndpoint.host(), otherEndpoint.port())), fetcher.map(_.leader.brokerEndPoint()))
 
       // Append on a follower should fail
@@ -4570,7 +4670,7 @@ class ReplicaManagerTest {
       )
       assertEquals(Errors.NONE, leaderResponse.get.error)
 
-      val HostedPartition.Online(leaderPartition) = replicaManager.getPartition(topicPartition)
+      val leaderPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertTrue(leaderPartition.isLeader)
       assertEquals(Set(localId, otherId), leaderPartition.inSyncReplicaIds)
       assertEquals(1, leaderPartition.getLeaderEpoch)
@@ -4599,7 +4699,7 @@ class ReplicaManagerTest {
       replicaManager.applyDelta(followerTopicsDelta, followerMetadataImage)
 
       // Check the state of that partition and fetcher
-      val HostedPartition.Online(followerPartition) = replicaManager.getPartition(topicPartition)
+      val followerPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertFalse(followerPartition.isLeader)
       assertEquals(0, followerPartition.getLeaderEpoch)
 
@@ -4609,14 +4709,14 @@ class ReplicaManagerTest {
       }
 
       val fetcher = replicaManager.replicaFetcherManager.getFetcher(topicPartition)
-      val otherEndpoint = ClusterImageTest.IMAGE1.broker(otherId).listeners().get("PLAINTEXT")
+      val otherEndpoint = ClusterImageFixtures.IMAGE1.broker(otherId).listeners().get("PLAINTEXT")
       assertEquals(Some(new BrokerEndPoint(otherId, otherEndpoint.host(), otherEndpoint.port())), fetcher.map(_.leader.brokerEndPoint()))
 
       // Apply the same delta again
       replicaManager.applyDelta(followerTopicsDelta, followerMetadataImage)
 
       // Check that the state stays the same
-      val HostedPartition.Online(noChangePartition) = replicaManager.getPartition(topicPartition)
+      val noChangePartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertFalse(noChangePartition.isLeader)
       assertEquals(0, noChangePartition.getLeaderEpoch)
 
@@ -4646,7 +4746,7 @@ class ReplicaManagerTest {
       replicaManager.applyDelta(followerTopicsDelta, followerMetadataImage)
 
       // Check the state of that partition and fetcher
-      val HostedPartition.Online(followerPartition) = replicaManager.getPartition(topicPartition)
+      val followerPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertFalse(followerPartition.isLeader)
       assertEquals(0, followerPartition.getLeaderEpoch)
 
@@ -4656,7 +4756,7 @@ class ReplicaManagerTest {
       }
 
       val fetcher = replicaManager.replicaFetcherManager.getFetcher(topicPartition)
-      val otherEndpoint = ClusterImageTest.IMAGE1.broker(otherId).listeners().get("PLAINTEXT")
+      val otherEndpoint = ClusterImageFixtures.IMAGE1.broker(otherId).listeners().get("PLAINTEXT")
       assertEquals(Some(new BrokerEndPoint(otherId, otherEndpoint.host(), otherEndpoint.port())), fetcher.map(_.leader.brokerEndPoint()))
 
       // Apply changes that remove replica
@@ -4671,9 +4771,9 @@ class ReplicaManagerTest {
       }
 
       // Check that the partition was removed
-      assertEquals(HostedPartition.None, replicaManager.getPartition(topicPartition))
+      assertEquals(new HostedPartition.None[Partition], replicaManager.getPartition(topicPartition))
       assertEquals(None, replicaManager.replicaFetcherManager.getFetcher(topicPartition))
-      assertEquals(None, replicaManager.logManager.getLog(topicPartition))
+      assertEquals(Optional.empty, replicaManager.logManager.getLog(topicPartition))
     } finally {
       replicaManager.shutdown(checkpointHW = false)
     }
@@ -4694,7 +4794,7 @@ class ReplicaManagerTest {
       replicaManager.applyDelta(followerTopicsDelta, followerMetadataImage)
 
       // Check the state of that partition and fetcher
-      val HostedPartition.Online(followerPartition) = replicaManager.getPartition(topicPartition)
+      val followerPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertFalse(followerPartition.isLeader)
       assertEquals(0, followerPartition.getLeaderEpoch)
 
@@ -4704,7 +4804,7 @@ class ReplicaManagerTest {
       }
 
       val fetcher = replicaManager.replicaFetcherManager.getFetcher(topicPartition)
-      val otherEndpoint = ClusterImageTest.IMAGE1.broker(otherId).listeners().get("PLAINTEXT")
+      val otherEndpoint = ClusterImageFixtures.IMAGE1.broker(otherId).listeners().get("PLAINTEXT")
       assertEquals(Some(new BrokerEndPoint(otherId, otherEndpoint.host(), otherEndpoint.port())), fetcher.map(_.leader.brokerEndPoint()))
 
       // Apply changes that remove topic and replica
@@ -4719,9 +4819,9 @@ class ReplicaManagerTest {
       }
 
       // Check that the partition was removed
-      assertEquals(HostedPartition.None, replicaManager.getPartition(topicPartition))
+      assertEquals(new HostedPartition.None[Partition], replicaManager.getPartition(topicPartition))
       assertEquals(None, replicaManager.replicaFetcherManager.getFetcher(topicPartition))
-      assertEquals(None, replicaManager.logManager.getLog(topicPartition))
+      assertEquals(Optional.empty, replicaManager.logManager.getLog(topicPartition))
     } finally {
       replicaManager.shutdown(checkpointHW = false)
     }
@@ -4742,7 +4842,7 @@ class ReplicaManagerTest {
       replicaManager.applyDelta(leaderTopicsDelta, leaderMetadataImage)
 
       // Check the state of that partition and fetcher
-      val HostedPartition.Online(leaderPartition) = replicaManager.getPartition(topicPartition)
+      val leaderPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertTrue(leaderPartition.isLeader)
       assertEquals(Set(localId, otherId), leaderPartition.inSyncReplicaIds)
       assertEquals(0, leaderPartition.getLeaderEpoch)
@@ -4766,9 +4866,9 @@ class ReplicaManagerTest {
       }
 
       // Check that the partition was removed
-      assertEquals(HostedPartition.None, replicaManager.getPartition(topicPartition))
+      assertEquals(new HostedPartition.None[Partition], replicaManager.getPartition(topicPartition))
       assertEquals(None, replicaManager.replicaFetcherManager.getFetcher(topicPartition))
-      assertEquals(None, replicaManager.logManager.getLog(topicPartition))
+      assertEquals(Optional.empty, replicaManager.logManager.getLog(topicPartition))
     } finally {
       replicaManager.shutdown(checkpointHW = false)
     }
@@ -4789,7 +4889,7 @@ class ReplicaManagerTest {
       replicaManager.applyDelta(leaderTopicsDelta, leaderMetadataImage)
 
       // Check the state of that partition and fetcher
-      val HostedPartition.Online(leaderPartition) = replicaManager.getPartition(topicPartition)
+      val leaderPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertTrue(leaderPartition.isLeader)
       assertEquals(Set(localId, otherId), leaderPartition.inSyncReplicaIds)
       assertEquals(0, leaderPartition.getLeaderEpoch)
@@ -4813,9 +4913,9 @@ class ReplicaManagerTest {
       }
 
       // Check that the partition was removed
-      assertEquals(HostedPartition.None, replicaManager.getPartition(topicPartition))
+      assertEquals(new HostedPartition.None[Partition], replicaManager.getPartition(topicPartition))
       assertEquals(None, replicaManager.replicaFetcherManager.getFetcher(topicPartition))
-      assertEquals(None, replicaManager.logManager.getLog(topicPartition))
+      assertEquals(Optional.empty, replicaManager.logManager.getLog(topicPartition))
     } finally {
       replicaManager.shutdown(checkpointHW = false)
     }
@@ -4838,7 +4938,7 @@ class ReplicaManagerTest {
       replicaManager.applyDelta(leaderTopicsDelta, leaderMetadataImage)
 
       // Check the state of that partition and fetcher
-      val HostedPartition.Online(leaderPartition) = replicaManager.getPartition(topicPartition)
+      val leaderPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertTrue(leaderPartition.isLeader)
       assertEquals(Set(localId, otherId), leaderPartition.inSyncReplicaIds)
       assertEquals(0, leaderPartition.getLeaderEpoch)
@@ -4858,7 +4958,7 @@ class ReplicaManagerTest {
       val followerMetadataImage = imageFromTopics(followerTopicsDelta.apply())
       replicaManager.applyDelta(followerTopicsDelta, followerMetadataImage)
 
-      val HostedPartition.Online(followerPartition) = replicaManager.getPartition(topicPartition)
+      val followerPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertFalse(followerPartition.isLeader)
       assertEquals(1, followerPartition.getLeaderEpoch)
 
@@ -4891,7 +4991,7 @@ class ReplicaManagerTest {
       replicaManager.applyDelta(leaderTopicsDelta, leaderMetadataImage)
 
       // Check the state of that partition and fetcher
-      val HostedPartition.Online(leaderPartition) = replicaManager.getPartition(topicPartition)
+      val leaderPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertTrue(leaderPartition.isLeader)
       assertEquals(Set(localId, otherId), leaderPartition.inSyncReplicaIds)
       assertEquals(0, leaderPartition.getLeaderEpoch)
@@ -4919,7 +5019,7 @@ class ReplicaManagerTest {
       val followerMetadataImage = imageFromTopics(followerTopicsDelta.apply())
       replicaManager.applyDelta(followerTopicsDelta, followerMetadataImage)
 
-      val HostedPartition.Online(followerPartition) = replicaManager.getPartition(topicPartition)
+      val followerPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertFalse(followerPartition.isLeader)
       assertEquals(1, followerPartition.getLeaderEpoch)
 
@@ -4960,12 +5060,12 @@ class ReplicaManagerTest {
 
       val hostedPartition = replicaManager.getPartition(topicPartition)
       assertEquals(
-        classOf[HostedPartition.Offline],
+        classOf[HostedPartition.Offline[Partition]],
         hostedPartition.getClass
       )
       assertEquals(
         FOO_UUID,
-        hostedPartition.asInstanceOf[HostedPartition.Offline].partition.flatMap(p => p.topicId).get
+        hostedPartition.asInstanceOf[HostedPartition.Offline[Partition]].partition.toScala.flatMap(p => p.topicId).get
       )
     } finally {
       replicaManager.shutdown(checkpointHW = false)
@@ -4999,7 +5099,7 @@ class ReplicaManagerTest {
       replicaManager.applyDelta(followerTopicsDelta, followerMetadataImage)
 
       // Check the state of that partition
-      val HostedPartition.Online(followerPartition) = replicaManager.getPartition(topicPartition)
+      val followerPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertFalse(followerPartition.isLeader)
       assertEquals(0, followerPartition.getLeaderEpoch)
       assertEquals(0, followerPartition.localLogOrException.logEndOffset)
@@ -5010,7 +5110,7 @@ class ReplicaManagerTest {
 
       // Verify that addFetcherForPartitions was called with the correct
       // init offset.
-      val otherEndpoint = ClusterImageTest.IMAGE1.broker(otherId).listeners().get("PLAINTEXT")
+      val otherEndpoint = ClusterImageFixtures.IMAGE1.broker(otherId).listeners().get("PLAINTEXT")
       verify(mockReplicaFetcherManager)
         .addFetcherForPartitions(
           Map(topicPartition -> InitialFetchState(
@@ -5027,7 +5127,8 @@ class ReplicaManagerTest {
         Set(topicPartition))
       ).thenAnswer { _ =>
         replicaManager.getPartition(topicPartition) match {
-          case HostedPartition.Online(partition) =>
+          case online: HostedPartition.Online[Partition] =>
+            val partition = online.partition()
             partition.appendRecordsToFollowerOrFutureReplica(
               records = MemoryRecords.withRecords(
                 Compression.NONE, 0,
@@ -5099,7 +5200,7 @@ class ReplicaManagerTest {
       replicaManager.applyDelta(followerTopicsDelta, followerMetadataImage)
 
       // Check the state of that partition.
-      val HostedPartition.Online(followerPartition) = replicaManager.getPartition(topicPartition)
+      val followerPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertFalse(followerPartition.isLeader)
       assertEquals(0, followerPartition.getLeaderEpoch)
       assertEquals(0, followerPartition.getPartitionEpoch)
@@ -5110,7 +5211,7 @@ class ReplicaManagerTest {
       }
 
       // Verify that the partition was removed and added back.
-      val localIdPlus1Endpoint = ClusterImageTest.IMAGE1.broker(localId + 1).listeners().get("PLAINTEXT")
+      val localIdPlus1Endpoint = ClusterImageFixtures.IMAGE1.broker(localId + 1).listeners().get("PLAINTEXT")
       verify(mockReplicaFetcherManager).removeFetcherForPartitions(Set(topicPartition))
       verify(mockReplicaFetcherManager).addFetcherForPartitions(Map(topicPartition -> InitialFetchState(
         topicId = Some(FOO_UUID),
@@ -5171,7 +5272,7 @@ class ReplicaManagerTest {
       }
 
       // Verify that the partition was removed and added back.
-      val localIdPlus2Endpoint = ClusterImageTest.IMAGE1.broker(localId + 2).listeners().get("PLAINTEXT")
+      val localIdPlus2Endpoint = ClusterImageFixtures.IMAGE1.broker(localId + 2).listeners().get("PLAINTEXT")
       verify(mockReplicaFetcherManager).removeFetcherForPartitions(Set(topicPartition))
       verify(mockReplicaFetcherManager).addFetcherForPartitions(Map(topicPartition -> InitialFetchState(
         topicId = Some(FOO_UUID),
@@ -5249,17 +5350,17 @@ class ReplicaManagerTest {
       replicaManager.applyDelta(topicsDelta, metadataImage)
 
       // Check the state of the partitions.
-      val HostedPartition.Online(fooPartition0) = replicaManager.getPartition(foo0)
+      val fooPartition0 = getOnlinePartition(replicaManager.getPartition(foo0))
       assertFalse(fooPartition0.isLeader)
       assertEquals(0, fooPartition0.getLeaderEpoch)
       assertEquals(0, fooPartition0.getPartitionEpoch)
 
-      val HostedPartition.Online(fooPartition1) = replicaManager.getPartition(foo1)
+      val fooPartition1 = getOnlinePartition(replicaManager.getPartition(foo1))
       assertTrue(fooPartition1.isLeader)
       assertEquals(0, fooPartition1.getLeaderEpoch)
       assertEquals(0, fooPartition1.getPartitionEpoch)
 
-      val HostedPartition.Online(fooPartition2) = replicaManager.getPartition(foo2)
+      val fooPartition2 = getOnlinePartition(replicaManager.getPartition(foo2))
       assertFalse(fooPartition2.isLeader)
       assertEquals(0, fooPartition2.getLeaderEpoch)
       assertEquals(0, fooPartition2.getPartitionEpoch)
@@ -5411,6 +5512,53 @@ class ReplicaManagerTest {
     }
   }
 
+  @Test
+  def testPartitionListenerWhenPartitionBecomesFollower(): Unit = {
+    val aliveBrokersIds = Seq(0, 1)
+    val leaderEpoch = 5
+    val replicaManager = setupReplicaManagerWithMockedPurgatories(new MockTimer(time),
+      brokerId = 0, aliveBrokersIds)
+    try {
+      val tp = new TopicPartition(topic, 0)
+      val replicas = aliveBrokersIds.toList.map(Int.box).asJava
+
+      val listener = new MockPartitionListener
+      listener.verify()
+
+      // Broker 0 becomes leader of the partition.
+      val leaderDelta = createLeaderDelta(
+        topicId = topicId,
+        partition = tp,
+        leaderId = 0,
+        replicas = replicas,
+        isr = replicas,
+        leaderEpoch = leaderEpoch
+      )
+      replicaManager.applyDelta(leaderDelta, imageFromTopics(leaderDelta.apply()))
+
+      // Register a listener.
+      assertTrue(replicaManager.maybeAddListener(tp, listener))
+      listener.verify()
+
+      // Broker 0 transitions to follower of the partition with broker 1 as the new
+      // leader. The listener is notified that the partition is becoming a follower.
+      // This happens before the follower starts fetching from the new leader, hence
+      // before any high watermark update reflecting the new leader's records.
+      val followerDelta = createFollowerDelta(
+        topicId = topicId,
+        partition = tp,
+        followerId = 0,
+        leaderId = 1,
+        leaderEpoch = leaderEpoch + 1
+      )
+      replicaManager.applyDelta(followerDelta, imageFromTopics(followerDelta.apply()))
+
+      listener.verify(expectedFollower = true)
+    } finally {
+      replicaManager.shutdown(checkpointHW = false)
+    }
+  }
+
   private def topicsCreateDelta(startId: Int, isStartIdLeader: Boolean, partitions:List[Int] = List(0), directoryIds: List[Uuid] = List.empty, topicName: String = "foo", topicId: Uuid = FOO_UUID, leaderEpoch: Int = 0): TopicsDelta = {
     val leader = if (isStartIdLeader) startId else startId + 1
     val delta = new TopicsDelta(TopicsImage.EMPTY)
@@ -5468,7 +5616,7 @@ class ReplicaManagerTest {
     new MetadataImage(
       new MetadataProvenance(100L, 10, 1000L, true),
       featuresImageLatest,
-      ClusterImageTest.IMAGE1,
+      ClusterImageFixtures.IMAGE1,
       topicsImage,
       ConfigurationsImage.EMPTY,
       ClientQuotasImage.EMPTY,
@@ -5500,7 +5648,7 @@ class ReplicaManagerTest {
     props.put("log.dirs", Seq(path1, path2, path3).mkString(","))
     val config = KafkaConfig.fromProps(props)
     val mockLogMgr = TestUtils.createLogManager(config.logDirs.asScala.map(new File(_)), cleanerConfig = new CleanerConfig(true))
-    mockLogMgr.startup(Set())
+    mockLogMgr.startup(util.Set.of)
     val replicaManager = new ReplicaManager(
       metrics = metrics,
       config = config,
@@ -5515,6 +5663,17 @@ class ReplicaManagerTest {
 
     try {
       val spiedPartition = spy(Partition(tpId, time, replicaManager))
+
+      // Prevent promotion of future replica
+      val blockPromotion = new AtomicBoolean(true)
+      doAnswer { invocation =>
+        if (blockPromotion.compareAndSet(true, false)) {
+          false
+        } else {
+          invocation.callRealMethod()
+        }
+      }.when(spiedPartition).maybeReplaceCurrentWithFutureReplica()
+
       replicaManager.addOnlinePartition(tp, spiedPartition)
 
       val leaderDelta = topicsCreateDelta(localId, isStartIdLeader = true, partitions = List(0, 1), List.empty, topic, topicIds(topic))
@@ -5524,21 +5683,16 @@ class ReplicaManagerTest {
       // Move the replica to the second log directory.
       val partition = replicaManager.getPartitionOrException(tp)
       val firstLogDir = partition.log.get.dir.getParentFile
-      val newReplicaFolder = replicaManager.logManager.liveLogDirs.filterNot(_ == firstLogDir).head
+      val newReplicaFolder = replicaManager.logManager.liveLogDirs.asScala.filterNot(_ == firstLogDir).head
       replicaManager.alterReplicaLogDirs(Map(tp -> newReplicaFolder.getAbsolutePath))
-
-      // Prevent promotion of future replica
-      doReturn(false).when(spiedPartition).maybeReplaceCurrentWithFutureReplica()
 
       // Make sure the future log is created with the correct topic ID.
       val futureLog = replicaManager.futureLocalLogOrException(tp)
       assertEquals(Optional.of(topicId), futureLog.topicId)
 
       // Move the replica to the third log directory
-      val finalReplicaFolder = replicaManager.logManager.liveLogDirs.filterNot(it => it == firstLogDir || it == newReplicaFolder).head
+      val finalReplicaFolder = replicaManager.logManager.liveLogDirs.asScala.filterNot(it => it == firstLogDir || it == newReplicaFolder).head
       replicaManager.alterReplicaLogDirs(Map(tp -> finalReplicaFolder.getAbsolutePath))
-
-      reset(spiedPartition)
 
       TestUtils.waitUntilTrue(() => {
         replicaManager.replicaAlterLogDirsManager.shutdownIdleFetcherThreads()
@@ -5577,7 +5731,7 @@ class ReplicaManagerTest {
 
       // Move the replica to the second log directory.
       val partition = replicaManager.getPartitionOrException(tp)
-      val newReplicaFolder = replicaManager.logManager.liveLogDirs.filterNot(_ == partition.log.get.dir.getParentFile).head
+      val newReplicaFolder = replicaManager.logManager.liveLogDirs.asScala.filterNot(_ == partition.log.get.dir.getParentFile).head
       replicaManager.alterReplicaLogDirs(Map(tp -> newReplicaFolder.getAbsolutePath))
 
       // Make sure the future log is created with the correct topic ID.
@@ -5620,6 +5774,7 @@ class ReplicaManagerTest {
         assertTrue(response.totalBytes > 0)
         assertTrue(response.usableBytes >= 0)
         assertFalse(response.topics().isEmpty)
+        assertFalse(response.isCordoned)
         response.topics().forEach(t => assertFalse(t.partitions().isEmpty))
       }
     } finally {
@@ -5652,6 +5807,7 @@ class ReplicaManagerTest {
         assertTrue(response.totalBytes > 0)
         assertTrue(response.usableBytes >= 0)
         assertTrue(response.topics().isEmpty)
+        assertFalse(response.isCordoned)
       }
     } finally {
       replicaManager.shutdown(checkpointHW = false)
@@ -5697,7 +5853,7 @@ class ReplicaManagerTest {
       replicaManager.applyDelta(leaderTopicsDelta, leaderMetadataImage)
 
       // Check the state of that partition and fetcher.
-      val HostedPartition.Online(partition) = replicaManager.getPartition(topicPartition)
+      val partition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertTrue(partition.isLeader)
       assertEquals(Set(localId, otherId), partition.inSyncReplicaIds)
       assertEquals(0, partition.getLeaderEpoch)
@@ -5727,9 +5883,9 @@ class ReplicaManagerTest {
     topicIdPartition: TopicIdPartition
   ): Unit = {
     val partition = replicaManager.getPartition(topicIdPartition.topicPartition())
-    assertTrue(partition.isInstanceOf[HostedPartition.Online],
+    assertTrue(partition.isInstanceOf[HostedPartition.Online[Partition]],
       s"Expected ${topicIdPartition} to be in state: HostedPartition.Online. But was in state: ${partition}")
-    val hostedPartition = partition.asInstanceOf[HostedPartition.Online]
+    val hostedPartition = partition.asInstanceOf[HostedPartition.Online[Partition]]
     assertTrue(hostedPartition.partition.log.isDefined,
       s"Expected ${topicIdPartition} to have a log set in ReplicaManager, but it did not.")
     assertTrue(hostedPartition.partition.log.get.topicId.isPresent,
@@ -5743,7 +5899,7 @@ class ReplicaManagerTest {
     topicIdPartition: TopicIdPartition
   ): Unit = {
     val partition = replicaManager.getPartition(topicIdPartition.topicPartition())
-    assertEquals(HostedPartition.None, partition, s"Expected ${topicIdPartition} to be offline, but it was: ${partition}")
+    assertEquals(new HostedPartition.None[Partition], partition, s"Expected ${topicIdPartition} to be offline, but it was: ${partition}")
   }
 
   @Test
@@ -5758,7 +5914,7 @@ class ReplicaManagerTest {
     assertEquals(tpId0, fetch.head._1)
     val fetchInfo = fetch.head._2.info
     assertEquals(LogOffsetMetadata.UNKNOWN_OFFSET_METADATA, fetchInfo.fetchOffsetMetadata)
-    assertFalse(fetchInfo.records.records().iterator().hasNext)
+    assertTrue(org.apache.kafka.test.TestUtils.records(fetchInfo.records).isEmpty)
     assertFalse(fetchInfo.firstEntryIncomplete)
     assertFalse(fetchInfo.abortedTransactions.isPresent)
     assertFalse(fetchInfo.delayedRemoteStorageFetch.isPresent)
@@ -5814,7 +5970,7 @@ class ReplicaManagerTest {
       replicaManager.applyDelta(leaderTopicsDelta, leaderMetadataImage)
 
       // Check the state of that partition and fetcher
-      val HostedPartition.Online(leaderPartition) = replicaManager.getPartition(topicPartition)
+      val leaderPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertTrue(leaderPartition.isLeader)
       assertEquals(0, leaderPartition.getLeaderEpoch)
       // On becoming follower listener should not be invoked yet.
@@ -5829,7 +5985,7 @@ class ReplicaManagerTest {
       listener.verify(expectedFollower = true)
 
       // Check the state of that partition.
-      val HostedPartition.Online(followerPartition) = replicaManager.getPartition(topicPartition)
+      val followerPartition = getOnlinePartition(replicaManager.getPartition(topicPartition))
       assertFalse(followerPartition.isLeader)
       assertEquals(1, followerPartition.getLeaderEpoch)
     } finally {
@@ -5846,7 +6002,7 @@ class ReplicaManagerTest {
 
     val rm = setupReplicaManagerWithMockedPurgatories(new MockTimer(time), localId, setupLogDirMetaProperties = true, directoryEventHandler = directoryEventHandler)
     try {
-      val directoryIds = rm.logManager.directoryIdsSet.toList
+      val directoryIds = rm.logManager.directoryIds.values.asScala.toList
       assertEquals(directoryIds.size, 2)
       val leaderTopicsDelta: TopicsDelta = topicsCreateDelta(localId, isStartIdLeader = true, directoryIds = directoryIds)
       val (partition: Partition, _) = rm.getOrCreatePartition(topicPartition0.topicPartition(), leaderTopicsDelta, FOO_UUID).get
@@ -5879,7 +6035,7 @@ class ReplicaManagerTest {
 
     val rm = setupReplicaManagerWithMockedPurgatories(new MockTimer(time), localId, setupLogDirMetaProperties = true, directoryEventHandler = directoryEventHandler)
     try {
-      val directoryIds = rm.logManager.directoryIdsSet.toList
+      val directoryIds = rm.logManager.directoryIds.values.asScala.toList
       assertEquals(directoryIds.size, 2)
       val leaderTopicsDelta: TopicsDelta = topicsCreateDelta(localId, isStartIdLeader = true, directoryIds = directoryIds)
       val (partition: Partition, _) = rm.getOrCreatePartition(topicPartition0.topicPartition(), leaderTopicsDelta, FOO_UUID).get
@@ -5942,6 +6098,8 @@ class ReplicaManagerTest {
       val delayedShareFetch = spy(new DelayedShareFetch(
         shareFetch,
         rm,
+        mock(classOf[LogReader]),
+        mock(classOf[PartitionMetadataProvider]),
         mock(classOf[BiConsumer[SharePartitionKey, Throwable]]),
         sharePartitions,
         mock(classOf[ShareGroupMetrics]),
@@ -6026,13 +6184,13 @@ class ReplicaManagerTest {
 
       val fooResult = result(foo)
       assertEquals(Errors.NONE, fooResult.error)
-      assertEquals(0, fooResult.info.logStartOffset)
-      assertEquals(0, fooResult.info.firstOffset)
-      assertEquals(0, fooResult.info.lastOffset)
+      assertEquals(0, fooResult.logAppendSummary.logStartOffset)
+      assertEquals(0, fooResult.logAppendSummary.firstOffset)
+      assertEquals(0, fooResult.logAppendSummary.lastOffset)
 
       val barResult = result(bar)
       assertEquals(Errors.UNKNOWN_TOPIC_OR_PARTITION, barResult.error)
-      assertEquals(LogAppendInfo.UNKNOWN_LOG_APPEND_INFO, barResult.info)
+      assertEquals(LogAppendSummary.fromAppendInfo(LogAppendInfo.UNKNOWN_LOG_APPEND_INFO), barResult.logAppendSummary)
     } finally {
       replicaManager.shutdown(checkpointHW = false)
     }
@@ -6143,7 +6301,7 @@ class ReplicaManagerTest {
         replicaId = ListOffsetsRequest.CONSUMER_REPLICA_ID,
         clientId = "test-client",
         correlationId = 1,
-        version = 12,
+        version = 13,
         buildErrorResponse = buildErrorResponse,
         responseCallback = responseCallback,
         timeoutMs = 0)
@@ -6213,7 +6371,7 @@ class ReplicaManagerTest {
         replicaId = ListOffsetsRequest.CONSUMER_REPLICA_ID,
         clientId = "test-client",
         correlationId = 1,
-        version = 11, // Version 11 uses topic names
+        version = 12, // Version 12 uses topic names
         buildErrorResponse = buildErrorResponse,
         responseCallback = responseCallback,
         timeoutMs = 0)

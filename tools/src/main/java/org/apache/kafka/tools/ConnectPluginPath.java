@@ -17,8 +17,8 @@
 package org.apache.kafka.tools;
 
 import org.apache.kafka.common.config.ConfigException;
-import org.apache.kafka.common.utils.Exit;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.connect.runtime.WorkerConfig;
 import org.apache.kafka.connect.runtime.isolation.ClassLoaderFactory;
 import org.apache.kafka.connect.runtime.isolation.DelegatingClassLoader;
@@ -97,7 +97,7 @@ public class ConnectPluginPath {
     }
 
     private static ArgumentParser parser() {
-        ArgumentParser parser = ArgumentParsers.newArgumentParser("connect-plugin-path")
+        ArgumentParser parser = ArgumentParsers.newFor("connect-plugin-path").build()
             .defaultHelp(true)
             .description("Manage plugins on the Connect plugin.path");
 

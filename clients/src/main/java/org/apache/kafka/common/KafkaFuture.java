@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.common;
 
+import org.apache.kafka.common.annotation.InterfaceAudience;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
 
 import java.util.Arrays;
@@ -38,6 +39,7 @@ import java.util.concurrent.TimeoutException;
  * {@code KafkaFuture} will fail with an {@code ExecutionException}, whereas a {@code CompletionStage} fails
  * with a {@code CompletionException}.
  */
+@InterfaceAudience.Public
 public abstract class KafkaFuture<T> implements Future<T> {
     /**
      * A function which takes objects of type A and returns objects of type B.
@@ -99,7 +101,8 @@ public abstract class KafkaFuture<T> implements Future<T> {
      * and {@code obtrude*()} families) on that {@code CompletableFuture} instance will result in
      * {@code UnsupportedOperationException} being thrown. Unlike a "minimal" {@code CompletableFuture},
      * the {@code get*()} and other methods of {@code CompletableFuture} that are not inherited from
-     * {@code CompletionStage} will work normally.
+     * {@code CompletionStage} will work normally, except {@code orTimeout()}, which currently has no effect.
+     * To set a timeout, use {@link org.apache.kafka.clients.admin.AbstractOptions#timeoutMs(Integer)} instead.
      *
      * <p>If you want to block on the completion of a KafkaFuture you should use
      * {@link #get()}, {@link #get(long, TimeUnit)} or {@link #getNow(Object)}, rather than calling

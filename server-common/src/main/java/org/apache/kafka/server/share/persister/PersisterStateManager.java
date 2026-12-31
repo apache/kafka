@@ -53,9 +53,8 @@ import org.apache.kafka.common.requests.ReadShareGroupStateSummaryRequest;
 import org.apache.kafka.common.requests.ReadShareGroupStateSummaryResponse;
 import org.apache.kafka.common.requests.WriteShareGroupStateRequest;
 import org.apache.kafka.common.requests.WriteShareGroupStateResponse;
-import org.apache.kafka.common.utils.ExponentialBackoffManager;
 import org.apache.kafka.common.utils.Time;
-import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.ExponentialBackoffManager;
 import org.apache.kafka.server.share.SharePartitionKey;
 import org.apache.kafka.server.util.InterBrokerSendThread;
 import org.apache.kafka.server.util.RequestAndCompletionHandler;
@@ -78,7 +77,8 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.ToIntFunction;
 import java.util.stream.Collectors;
 
 /**
@@ -127,6 +127,13 @@ public class PersisterStateManager {
         UNKNOWN
     }
 
+    /**
+     * Creates a new PersisterStateManager.
+     *
+     * <p>The caller retains ownership of the supplied {@link Timer} and is responsible for
+     * closing it. {@link #stop()} will not close the timer, allowing it to be shared with
+     * other components.
+     */
     public PersisterStateManager(KafkaClient client, ShareCoordinatorMetadataCacheHelper cacheHelper, Time time, Timer timer) {
         if (client == null) {
             throw new IllegalArgumentException("Kafkaclient must not be null.");
@@ -159,14 +166,12 @@ public class PersisterStateManager {
     public void start() {
         if (isStarted.compareAndSet(false, true)) {
             this.sender.start();
-            isStarted.set(true);
         }
     }
 
     public void stop() throws Exception {
         if (isStarted.compareAndSet(true, false)) {
             this.sender.shutdown();
-            Utils.closeQuietly(this.timer, "PersisterStateManager timer");
         }
     }
 
@@ -175,8 +180,57 @@ public class PersisterStateManager {
         return nodeRPCMap;
     }
 
+    // test visibility
+    Collection<RequestAndCompletionHandler> generateRequests() {
+        return sender.generateRequests();
+    }
+
     public void setGenerateCallback(Runnable generateCallback) {
         this.generateCallback = generateCallback;
+    }
+
+    /**
+     * Demultiplexes a combined RPC response into topicId -> partition -> per-partition result, so that
+     * each handler of a coalesced request finds its own slice in O(1) rather than rescanning the whole
+     * response (which costs O(N) per handler, hence O(N^2) per batch).
+     *
+     * @param <P> per-partition result type of the RPC, e.g. {@link WriteShareGroupStateResponseData.PartitionResult}
+     */
+    static final class PartitionResultIndex<P> {
+        private final Map<Uuid, Map<Integer, P>> index;
+
+        private PartitionResultIndex(Map<Uuid, Map<Integer, P>> index) {
+            this.index = index;
+        }
+
+        /**
+         * @param results    per-topic results of the combined response
+         * @param topicId    extracts the topic id from a per-topic result
+         * @param partitions extracts the per-partition results of a per-topic result
+         * @param partition  extracts the partition number from a per-partition result
+         * @param <T>        per-topic result type of the RPC, e.g. {@link WriteShareGroupStateResponseData.WriteStateResult}
+         * @param <P>        per-partition result type of the RPC
+         */
+        static <T, P> PartitionResultIndex<P> build(
+            List<T> results,
+            Function<T, Uuid> topicId,
+            Function<T, List<P>> partitions,
+            ToIntFunction<P> partition
+        ) {
+            Map<Uuid, Map<Integer, P>> index = new HashMap<>();
+            for (T result : results) {
+                Map<Integer, P> byPartition = index.computeIfAbsent(topicId.apply(result), t -> new HashMap<>());
+                for (P p : partitions.apply(result)) {
+                    byPartition.put(partition.applyAsInt(p), p);
+                }
+            }
+            return new PartitionResultIndex<>(index);
+        }
+
+        P get(SharePartitionKey key) {
+            Map<Integer, P> byPartition = index.get(key.topicId());
+            return byPartition == null ? null : byPartition.get(key.partition());
+        }
     }
 
     /**
@@ -190,9 +244,10 @@ public class PersisterStateManager {
     public abstract class PersisterStateManagerHandler implements RequestCompletionHandler {
         protected Node coordinatorNode;
         private final ExponentialBackoffManager findCoordBackoff;
-        protected final Logger log;
-        private Consumer<ClientResponse> onCompleteCallback;
         protected final SharePartitionKey partitionKey;
+        // Index of the combined response, shared across the handlers of one coalesced request; assigned
+        // before onComplete and read-and-cleared by lookupPartitionResult (KAFKA-20803).
+        private PartitionResultIndex<?> sharedResultIndex;
 
         public PersisterStateManagerHandler(
             String groupId,
@@ -208,15 +263,16 @@ public class PersisterStateManager {
                 RETRY_BACKOFF_EXP_BASE,
                 backoffMaxMs,
                 RETRY_BACKOFF_JITTER);
-            this.onCompleteCallback = response -> {
-            }; // noop
             partitionKey = SharePartitionKey.getInstance(groupId, topicId, partition);
-            String canonicalName = getClass().getCanonicalName();
-            if (canonicalName == null) {
-                canonicalName = getClass().getName();
-            }
-            log = LoggerFactory.getLogger(canonicalName);
         }
+
+        /**
+         * Child classes must provide their own static logger instance. This avoids unnecessary resource usage
+         * caused by creating a large number of logger instances.
+         *
+         * @return child class logger
+         */
+        protected abstract Logger log();
 
         /**
          * Child class must create appropriate builder object for the handled RPC
@@ -231,6 +287,35 @@ public class PersisterStateManager {
          * @param response - Client response
          */
         protected abstract void handleRequestResponse(ClientResponse response);
+
+        /**
+         * Indexes a combined response so every handler of the batch can look up its own slice. Overridden
+         * per RPC type; the base implementation leaves the O(1) path disabled. Implementations must tolerate
+         * a null or bodyless response and return null for it.
+         *
+         * @param response - Client response, possibly null
+         * @return index of the combined response, or null when there is no usable body
+         */
+        protected PartitionResultIndex<?> buildResultIndex(ClientResponse response) {
+            return null;
+        }
+
+        /**
+         * Returns this handler's per-partition result from the combined response in O(1), preferring the
+         * index built once for the whole batch and otherwise indexing the response on its own.
+         *
+         * @param response - Client response
+         * @return the per-partition result, or null when the response carries none for this partition
+         */
+        @SuppressWarnings("unchecked")
+        protected final <R> R lookupPartitionResult(ClientResponse response) {
+            PartitionResultIndex<?> index = sharedResultIndex;
+            sharedResultIndex = null;
+            if (index == null) {
+                index = buildResultIndex(response);
+            }
+            return index == null ? null : ((PartitionResultIndex<R>) index).get(partitionKey());
+        }
 
         /**
          * Returns true if the response is valid for the respective child class.
@@ -288,7 +373,9 @@ public class PersisterStateManager {
         protected AbstractRequest.Builder<FindCoordinatorRequest> findShareCoordinatorBuilder() {
             return new FindCoordinatorRequest.Builder(new FindCoordinatorRequestData()
                 .setKeyType(FindCoordinatorRequest.CoordinatorType.SHARE.id())
-                .setKey(partitionKey().asCoordinatorKey()));
+                .setKey(partitionKey().asCoordinatorKey()),
+                cacheHelper.findCoordinatorRequestHeaderVersion()
+            );
         }
 
         public void addRequestToNodeMap(Node node, PersisterStateManagerHandler handler) {
@@ -314,10 +401,10 @@ public class PersisterStateManager {
                 return false;
             }
             if (cacheHelper.containsTopic(Topic.SHARE_GROUP_STATE_TOPIC_NAME)) {
-                log.debug("{} internal topic already exists.", Topic.SHARE_GROUP_STATE_TOPIC_NAME);
+                log().debug("{} internal topic already exists.", Topic.SHARE_GROUP_STATE_TOPIC_NAME);
                 Node node = cacheHelper.getShareCoordinator(partitionKey(), Topic.SHARE_GROUP_STATE_TOPIC_NAME);
                 if (node != Node.noNode()) {
-                    log.debug("Found coordinator node in cache: {}", node);
+                    log().debug("Found coordinator node in cache: {}", node);
                     coordinatorNode = node;
                     addRequestToNodeMap(node, this);
                     return false;
@@ -347,10 +434,6 @@ public class PersisterStateManager {
 
         @Override
         public void onComplete(ClientResponse response) {
-            if (onCompleteCallback != null) {
-                onCompleteCallback.accept(response);
-            }
-
             // We don't know if FIND_COORD or actual REQUEST. Let's err on side of request.
             if (response == null) {
                 requestErrorResponse(Errors.UNKNOWN_SERVER_ERROR, new NetworkException("Did not receive any response (response = null)"));
@@ -372,20 +455,20 @@ public class PersisterStateManager {
                 return Optional.empty();
             }
 
-            log.debug("Response for RPC {} with key {} is invalid - {}", name(), this.partitionKey, response);
+            log().debug("Response for RPC {} with key {} is invalid - {}", name(), this.partitionKey, response);
 
             if (response.authenticationException() != null) {
-                log.error("Authentication exception", response.authenticationException());
+                log().error("Authentication exception", response.authenticationException());
                 Errors error = Errors.forException(response.authenticationException());
                 return Optional.of(error);
             } else if (response.versionMismatch() != null) {
-                log.error("Version mismatch exception", response.versionMismatch());
+                log().error("Version mismatch exception", response.versionMismatch());
                 Errors error = Errors.forException(response.versionMismatch());
                 return Optional.of(error);
             } else if (response.wasDisconnected()) {    // Retriable
                 return Optional.of(Errors.NETWORK_EXCEPTION);
             } else if (response.wasTimedOut()) {    // Retriable
-                log.debug("Response for RPC {} with key {} timed out - {}.", name(), this.partitionKey, response);
+                log().debug("Response for RPC {} with key {} timed out - {}.", name(), this.partitionKey, response);
                 return Optional.of(Errors.REQUEST_TIMED_OUT);
             } else {
                 return Optional.of(Errors.UNKNOWN_SERVER_ERROR);
@@ -402,7 +485,7 @@ public class PersisterStateManager {
          * @param response - Client response for find coordinator RPC
          */
         protected void handleFindCoordinatorResponse(ClientResponse response) {
-            log.debug("Find coordinator response received - {}", response);
+            log().debug("Find coordinator response received - {}", response);
 
             // Incrementing the number of find coordinator attempts
             findCoordBackoff.incrementAttempt();
@@ -413,7 +496,7 @@ public class PersisterStateManager {
                 case NONE:
                     List<FindCoordinatorResponseData.Coordinator> coordinators = ((FindCoordinatorResponse) response.responseBody()).coordinators();
                     if (coordinators.size() != 1) {
-                        log.error("Find coordinator response for {} is invalid. Number of coordinators = {}", partitionKey(), coordinators.size());
+                        log().error("Find coordinator response for {} is invalid. Number of coordinators = {}", partitionKey(), coordinators.size());
                         findCoordinatorErrorResponse(Errors.UNKNOWN_SERVER_ERROR, new IllegalStateException("Invalid response with multiple coordinators."));
                         return;
                     }
@@ -426,7 +509,7 @@ public class PersisterStateManager {
                     }
                     switch (error) {
                         case NONE:
-                            log.trace("Find coordinator response valid. Enqueuing actual request.");
+                            log().trace("Find coordinator response valid. Enqueuing actual request.");
                             findCoordBackoff.resetAttempts();
                             coordinatorNode = new Node(coordinatorData.nodeId(), coordinatorData.host(), coordinatorData.port());
                             // now we want the actual share state RPC call to happen
@@ -441,9 +524,9 @@ public class PersisterStateManager {
                         case COORDINATOR_LOAD_IN_PROGRESS:
                         case NOT_COORDINATOR:
                         case UNKNOWN_TOPIC_OR_PARTITION:
-                            log.debug("Received retriable error in find coordinator for {} using key {}: {}", name(), partitionKey(), errorMessage);
+                            log().debug("Received retriable error in find coordinator for {} using key {}: {}", name(), partitionKey(), errorMessage);
                             if (!findCoordBackoff.canAttempt()) {
-                                log.error("Exhausted max retries to find coordinator for {} using key {} without success.", name(), partitionKey());
+                                log().error("Exhausted max retries to find coordinator for {} using key {} without success.", name(), partitionKey());
                                 findCoordinatorErrorResponse(error, new Exception("Exhausted max retries to find coordinator without success."));
                                 break;
                             }
@@ -452,16 +535,16 @@ public class PersisterStateManager {
                             break;
 
                         default:
-                            log.error("Unable to find coordinator for {} using key {}: {}.", name(), partitionKey(), errorMessage);
+                            log().error("Unable to find coordinator for {} using key {}: {}.", name(), partitionKey(), errorMessage);
                             findCoordinatorErrorResponse(error, new Exception(errorMessage));
                     }
                     return;
 
                 case NETWORK_EXCEPTION: // Retriable client response error codes.
                 case REQUEST_TIMED_OUT:
-                    log.debug("Received retriable error in find coordinator client response for {} using key {} due to {}.", name(), partitionKey(), clientResponseErrorMessage);
+                    log().debug("Received retriable error in find coordinator client response for {} using key {} due to {}.", name(), partitionKey(), clientResponseErrorMessage);
                     if (!findCoordBackoff.canAttempt()) {
-                        log.error("Exhausted max retries to find coordinator due to error in client response for {} using key {}.", name(), partitionKey());
+                        log().error("Exhausted max retries to find coordinator due to error in client response for {} using key {}.", name(), partitionKey());
                         findCoordinatorErrorResponse(clientResponseError, new Exception("Exhausted max retries to find coordinator without success."));
                         break;
                     }
@@ -470,7 +553,7 @@ public class PersisterStateManager {
                     break;
 
                 default:
-                    log.error("Unable to find coordinator due to error in client response for {} using key {}: {}", name(), partitionKey(), clientResponseError.code());
+                    log().error("Unable to find coordinator due to error in client response for {} using key {}: {}", name(), partitionKey(), clientResponseError.code());
                     findCoordinatorErrorResponse(clientResponseError, new Exception(clientResponseErrorMessage));
             }
         }
@@ -481,19 +564,12 @@ public class PersisterStateManager {
         }
 
         protected abstract boolean isBatchable();
-
-        /**
-         * This method can be called by child class objects to register a callback
-         * which will be called when the onComplete cb is called on request completion.
-         *
-         * @param callback
-         */
-        protected void setOnCompleteCallback(Consumer<ClientResponse> callback) {
-            this.onCompleteCallback = callback;
-        }
     }
 
     public class InitializeStateHandler extends PersisterStateManagerHandler {
+
+        private static final Logger LOG = LoggerFactory.getLogger(InitializeStateHandler.class);
+
         private final int stateEpoch;
         private final long startOffset;
         private final CompletableFuture<InitializeShareGroupStateResponse> result;
@@ -528,8 +604,7 @@ public class PersisterStateManager {
             int partition,
             int stateEpoch,
             long startOffset,
-            CompletableFuture<InitializeShareGroupStateResponse> result,
-            Consumer<ClientResponse> onCompleteCallback
+            CompletableFuture<InitializeShareGroupStateResponse> result
         ) {
             this(
                 groupId,
@@ -542,6 +617,11 @@ public class PersisterStateManager {
                 REQUEST_BACKOFF_MAX_MS,
                 MAX_FIND_COORD_ATTEMPTS
             );
+        }
+
+        @Override
+        protected Logger log() {
+            return LOG;
         }
 
         @Override
@@ -561,7 +641,7 @@ public class PersisterStateManager {
 
         @Override
         protected void handleRequestResponse(ClientResponse response) {
-            log.debug("Initialize state response received - {}", response);
+            log().debug("Initialize state response received - {}", response);
             initializeStateBackoff.incrementAttempt();
             Errors clientResponseError = checkResponseError(response).orElse(Errors.NONE);
             String clientResponseErrorMessage = clientResponseError.message();
@@ -601,9 +681,9 @@ public class PersisterStateManager {
                                     case COORDINATOR_LOAD_IN_PROGRESS:
                                     case NOT_COORDINATOR:
                                     case UNKNOWN_TOPIC_OR_PARTITION:
-                                        log.debug("Received retriable error in initialize state RPC for key {}: {}", partitionKey(), errorMessage);
+                                        log().debug("Received retriable error in initialize state RPC for key {}: {}", partitionKey(), errorMessage);
                                         if (!initializeStateBackoff.canAttempt()) {
-                                            log.error("Exhausted max retries for initialize state RPC for key {} without success.", partitionKey());
+                                            log().error("Exhausted max retries for initialize state RPC for key {} without success.", partitionKey());
                                             requestErrorResponse(error, new Exception("Exhausted max retries to complete initialize state RPC without success."));
                                             return;
                                         }
@@ -612,7 +692,7 @@ public class PersisterStateManager {
                                         return;
 
                                     default:
-                                        log.error("Unable to perform initialize state RPC for key {}: {}", partitionKey(), errorMessage);
+                                        log().error("Unable to perform initialize state RPC for key {}: {}", partitionKey(), errorMessage);
                                         requestErrorResponse(error, new Exception(errorMessage));
                                         return;
                                 }
@@ -629,9 +709,9 @@ public class PersisterStateManager {
 
                 case NETWORK_EXCEPTION: // Retriable client response error codes.
                 case REQUEST_TIMED_OUT:
-                    log.debug("Received retriable error in initialize state RPC client response for key {}: {}", partitionKey(), clientResponseErrorMessage);
+                    log().debug("Received retriable error in initialize state RPC client response for key {}: {}", partitionKey(), clientResponseErrorMessage);
                     if (!initializeStateBackoff.canAttempt()) {
-                        log.error("Exhausted max retries for initialize state RPC due to error in client response for key {}.", partitionKey());
+                        log().error("Exhausted max retries for initialize state RPC due to error in client response for key {}.", partitionKey());
                         requestErrorResponse(clientResponseError, new Exception("Exhausted max retries to complete initialize state RPC without success."));
                         return;
                     }
@@ -640,7 +720,7 @@ public class PersisterStateManager {
                     return;
 
                 default:
-                    log.error("Unable to perform initialize state RPC due to error in client response for key {}: {}", partitionKey(), clientResponseError.code());
+                    log().error("Unable to perform initialize state RPC due to error in client response for key {}: {}", partitionKey(), clientResponseError.code());
                     requestErrorResponse(clientResponseError, new Exception(clientResponseErrorMessage));
             }
         }
@@ -675,6 +755,7 @@ public class PersisterStateManager {
     }
 
     public class WriteStateHandler extends PersisterStateManagerHandler {
+        private static final Logger LOG = LoggerFactory.getLogger(WriteStateHandler.class);
         private final int stateEpoch;
         private final int leaderEpoch;
         private final long startOffset;
@@ -721,8 +802,7 @@ public class PersisterStateManager {
             long startOffset,
             int deliveryCompleteCount,
             List<PersisterStateBatch> batches,
-            CompletableFuture<WriteShareGroupStateResponse> result,
-            Consumer<ClientResponse> onCompleteCallback
+            CompletableFuture<WriteShareGroupStateResponse> result
         ) {
             this(
                 groupId,
@@ -741,6 +821,11 @@ public class PersisterStateManager {
         }
 
         @Override
+        protected Logger log() {
+            return LOG;
+        }
+
+        @Override
         protected String name() {
             return "WriteStateHandler";
         }
@@ -756,62 +841,63 @@ public class PersisterStateManager {
         }
 
         @Override
+        protected PartitionResultIndex<WriteShareGroupStateResponseData.PartitionResult> buildResultIndex(ClientResponse response) {
+            if (response == null || !response.hasResponse()) {
+                return null;
+            }
+            return PartitionResultIndex.build(
+                ((WriteShareGroupStateResponse) response.responseBody()).data().results(),
+                WriteShareGroupStateResponseData.WriteStateResult::topicId,
+                WriteShareGroupStateResponseData.WriteStateResult::partitions,
+                WriteShareGroupStateResponseData.PartitionResult::partition);
+        }
+
+        @Override
         protected void handleRequestResponse(ClientResponse response) {
-            log.debug("Write state response received - {}", response);
+            log().debug("Write state response received - {}", response);
             writeStateBackoff.incrementAttempt();
             Errors clientResponseError = checkResponseError(response).orElse(Errors.NONE);
             String clientResponseErrorMessage = clientResponseError.message();
             switch (clientResponseError) {
                 case NONE:
-                    // response can be a combined one for large number of requests
-                    // we need to deconstruct it
-                    WriteShareGroupStateResponse combinedResponse = (WriteShareGroupStateResponse) response.responseBody();
+                    WriteShareGroupStateResponseData.PartitionResult partitionResult = lookupPartitionResult(response);
+                    if (partitionResult != null) {
+                        Errors error = Errors.forCode(partitionResult.errorCode());
+                        String errorMessage = partitionResult.errorMessage();
+                        if (errorMessage == null || errorMessage.isEmpty()) {
+                            errorMessage = error.message();
+                        }
 
-                    for (WriteShareGroupStateResponseData.WriteStateResult writeStateResult : combinedResponse.data().results()) {
-                        if (writeStateResult.topicId().equals(partitionKey().topicId())) {
-                            Optional<WriteShareGroupStateResponseData.PartitionResult> partitionStateData =
-                                writeStateResult.partitions().stream().filter(partitionResult -> partitionResult.partition() == partitionKey().partition())
-                                    .findFirst();
+                        switch (error) {
+                            case NONE:
+                                writeStateBackoff.resetAttempts();
+                                WriteShareGroupStateResponseData.WriteStateResult result = WriteShareGroupStateResponse.toResponseWriteStateResult(
+                                    partitionKey().topicId(),
+                                    List.of(partitionResult)
+                                );
+                                this.result.complete(new WriteShareGroupStateResponse(
+                                    new WriteShareGroupStateResponseData().setResults(List.of(result))));
+                                return;
 
-                            if (partitionStateData.isPresent()) {
-                                Errors error = Errors.forCode(partitionStateData.get().errorCode());
-                                String errorMessage = partitionStateData.get().errorMessage();
-                                if (errorMessage == null || errorMessage.isEmpty()) {
-                                    errorMessage = error.message();
+                            // check retriable errors
+                            case COORDINATOR_NOT_AVAILABLE:
+                            case COORDINATOR_LOAD_IN_PROGRESS:
+                            case NOT_COORDINATOR:
+                            case UNKNOWN_TOPIC_OR_PARTITION:
+                                log().debug("Received retriable error in write state RPC for key {}: {}", partitionKey(), errorMessage);
+                                if (!writeStateBackoff.canAttempt()) {
+                                    log().error("Exhausted max retries for write state RPC for key {} without success.", partitionKey());
+                                    requestErrorResponse(error, new Exception("Exhausted max retries to complete write state RPC without success."));
+                                    return;
                                 }
+                                super.resetCoordinatorNode();
+                                timer.add(new PersisterTimerTask(writeStateBackoff.backOff(), this));
+                                return;
 
-                                switch (error) {
-                                    case NONE:
-                                        writeStateBackoff.resetAttempts();
-                                        WriteShareGroupStateResponseData.WriteStateResult result = WriteShareGroupStateResponse.toResponseWriteStateResult(
-                                            partitionKey().topicId(),
-                                            List.of(partitionStateData.get())
-                                        );
-                                        this.result.complete(new WriteShareGroupStateResponse(
-                                            new WriteShareGroupStateResponseData().setResults(List.of(result))));
-                                        return;
-
-                                    // check retriable errors
-                                    case COORDINATOR_NOT_AVAILABLE:
-                                    case COORDINATOR_LOAD_IN_PROGRESS:
-                                    case NOT_COORDINATOR:
-                                    case UNKNOWN_TOPIC_OR_PARTITION:
-                                        log.debug("Received retriable error in write state RPC for key {}: {}", partitionKey(), errorMessage);
-                                        if (!writeStateBackoff.canAttempt()) {
-                                            log.error("Exhausted max retries for write state RPC for key {} without success.", partitionKey());
-                                            requestErrorResponse(error, new Exception("Exhausted max retries to complete write state RPC without success."));
-                                            return;
-                                        }
-                                        super.resetCoordinatorNode();
-                                        timer.add(new PersisterTimerTask(writeStateBackoff.backOff(), this));
-                                        return;
-
-                                    default:
-                                        log.error("Unable to perform write state RPC for key {}: {}", partitionKey(), errorMessage);
-                                        requestErrorResponse(error, new Exception(errorMessage));
-                                        return;
-                                }
-                            }
+                            default:
+                                log().error("Unable to perform write state RPC for key {}: {}", partitionKey(), errorMessage);
+                                requestErrorResponse(error, new Exception(errorMessage));
+                                return;
                         }
                     }
 
@@ -824,9 +910,9 @@ public class PersisterStateManager {
 
                 case NETWORK_EXCEPTION: // Retriable client response error codes.
                 case REQUEST_TIMED_OUT:
-                    log.debug("Received retriable error in write state RPC client response for key {}: {}", partitionKey(), clientResponseErrorMessage);
+                    log().debug("Received retriable error in write state RPC client response for key {}: {}", partitionKey(), clientResponseErrorMessage);
                     if (!writeStateBackoff.canAttempt()) {
-                        log.error("Exhausted max retries for write state RPC due to error in client response for key {}.", partitionKey());
+                        log().error("Exhausted max retries for write state RPC due to error in client response for key {}.", partitionKey());
                         requestErrorResponse(clientResponseError, new Exception("Exhausted max retries to complete write state RPC without success."));
                         return;
                     }
@@ -835,7 +921,7 @@ public class PersisterStateManager {
                     return;
 
                 default:
-                    log.error("Unable to perform write state RPC due to error in client response for key {}: {}", partitionKey(), clientResponseError.code());
+                    log().error("Unable to perform write state RPC due to error in client response for key {}: {}", partitionKey(), clientResponseError.code());
                     requestErrorResponse(clientResponseError, new Exception(clientResponseErrorMessage));
             }
         }
@@ -870,6 +956,7 @@ public class PersisterStateManager {
     }
 
     public class ReadStateHandler extends PersisterStateManagerHandler {
+        private static final Logger LOG = LoggerFactory.getLogger(ReadStateHandler.class);
         private final int leaderEpoch;
         private final CompletableFuture<ReadShareGroupStateResponse> result;
         private final ExponentialBackoffManager readStateBackoff;
@@ -882,8 +969,7 @@ public class PersisterStateManager {
             CompletableFuture<ReadShareGroupStateResponse> result,
             long backoffMs,
             long backoffMaxMs,
-            int maxRPCRetryAttempts,
-            Consumer<ClientResponse> onCompleteCallback
+            int maxRPCRetryAttempts
         ) {
             super(groupId, topicId, partition, backoffMs, backoffMaxMs, maxRPCRetryAttempts);
             this.leaderEpoch = leaderEpoch;
@@ -901,8 +987,7 @@ public class PersisterStateManager {
             Uuid topicId,
             int partition,
             int leaderEpoch,
-            CompletableFuture<ReadShareGroupStateResponse> result,
-            Consumer<ClientResponse> onCompleteCallback
+            CompletableFuture<ReadShareGroupStateResponse> result
         ) {
             this(
                 groupId,
@@ -912,9 +997,13 @@ public class PersisterStateManager {
                 result,
                 REQUEST_BACKOFF_MS,
                 REQUEST_BACKOFF_MAX_MS,
-                MAX_FIND_COORD_ATTEMPTS,
-                onCompleteCallback
+                MAX_FIND_COORD_ATTEMPTS
             );
+        }
+
+        @Override
+        protected Logger log() {
+            return LOG;
         }
 
         @Override
@@ -934,7 +1023,7 @@ public class PersisterStateManager {
 
         @Override
         protected void handleRequestResponse(ClientResponse response) {
-            log.debug("Read state response received - {}", response);
+            log().debug("Read state response received - {}", response);
             readStateBackoff.incrementAttempt();
             Errors clientResponseError = checkResponseError(response).orElse(Errors.NONE);
             String clientResponseErrorMessage = clientResponseError.message();
@@ -971,9 +1060,9 @@ public class PersisterStateManager {
                                     case COORDINATOR_LOAD_IN_PROGRESS:
                                     case NOT_COORDINATOR:
                                     case UNKNOWN_TOPIC_OR_PARTITION:
-                                        log.debug("Received retriable error in read state RPC for key {}: {}", partitionKey(), errorMessage);
+                                        log().debug("Received retriable error in read state RPC for key {}: {}", partitionKey(), errorMessage);
                                         if (!readStateBackoff.canAttempt()) {
-                                            log.error("Exhausted max retries for read state RPC for key {} without success.", partitionKey());
+                                            log().error("Exhausted max retries for read state RPC for key {} without success.", partitionKey());
                                             requestErrorResponse(error, new Exception("Exhausted max retries to complete read state RPC without success."));
                                             return;
                                         }
@@ -982,7 +1071,7 @@ public class PersisterStateManager {
                                         return;
 
                                     default:
-                                        log.error("Unable to perform read state RPC for key {}: {}", partitionKey(), errorMessage);
+                                        log().error("Unable to perform read state RPC for key {}: {}", partitionKey(), errorMessage);
                                         requestErrorResponse(error, new Exception(errorMessage));
                                         return;
                                 }
@@ -999,9 +1088,9 @@ public class PersisterStateManager {
 
                 case NETWORK_EXCEPTION: // Retriable client response error codes.
                 case REQUEST_TIMED_OUT:
-                    log.debug("Received retriable error in read state RPC client response for key {}: {}", partitionKey(), clientResponseErrorMessage);
+                    log().debug("Received retriable error in read state RPC client response for key {}: {}", partitionKey(), clientResponseErrorMessage);
                     if (!readStateBackoff.canAttempt()) {
-                        log.error("Exhausted max retries for read state RPC due to error in client response for key {}.", partitionKey());
+                        log().error("Exhausted max retries for read state RPC due to error in client response for key {}.", partitionKey());
                         requestErrorResponse(clientResponseError, new Exception("Exhausted max retries to complete read state RPC without success."));
                         return;
                     }
@@ -1010,7 +1099,7 @@ public class PersisterStateManager {
                     return;
 
                 default:
-                    log.error("Unable to perform read state RPC due to error in client response for key {}: {}", partitionKey(), clientResponseError.code());
+                    log().error("Unable to perform read state RPC due to error in client response for key {}: {}", partitionKey(), clientResponseError.code());
                     requestErrorResponse(clientResponseError, new Exception(clientResponseErrorMessage));
             }
         }
@@ -1045,6 +1134,7 @@ public class PersisterStateManager {
     }
 
     public class ReadStateSummaryHandler extends PersisterStateManagerHandler {
+        private static final Logger LOG = LoggerFactory.getLogger(ReadStateSummaryHandler.class);
         private final int leaderEpoch;
         private final CompletableFuture<ReadShareGroupStateSummaryResponse> result;
         private final ExponentialBackoffManager readStateSummaryBackoff;
@@ -1057,8 +1147,7 @@ public class PersisterStateManager {
             CompletableFuture<ReadShareGroupStateSummaryResponse> result,
             long backoffMs,
             long backoffMaxMs,
-            int maxRPCRetryAttempts,
-            Consumer<ClientResponse> onCompleteCallback
+            int maxRPCRetryAttempts
         ) {
             super(groupId, topicId, partition, backoffMs, backoffMaxMs, maxRPCRetryAttempts);
             this.leaderEpoch = leaderEpoch;
@@ -1076,8 +1165,7 @@ public class PersisterStateManager {
             Uuid topicId,
             int partition,
             int leaderEpoch,
-            CompletableFuture<ReadShareGroupStateSummaryResponse> result,
-            Consumer<ClientResponse> onCompleteCallback
+            CompletableFuture<ReadShareGroupStateSummaryResponse> result
         ) {
             this(
                 groupId,
@@ -1087,9 +1175,13 @@ public class PersisterStateManager {
                 result,
                 REQUEST_BACKOFF_MS,
                 REQUEST_BACKOFF_MAX_MS,
-                MAX_FIND_COORD_ATTEMPTS,
-                onCompleteCallback
+                MAX_FIND_COORD_ATTEMPTS
             );
+        }
+
+        @Override
+        protected Logger log() {
+            return LOG;
         }
 
         @Override
@@ -1109,7 +1201,7 @@ public class PersisterStateManager {
 
         @Override
         protected void handleRequestResponse(ClientResponse response) {
-            log.debug("Read state summary response received - {}", response);
+            log().debug("Read state summary response received - {}", response);
             readStateSummaryBackoff.incrementAttempt();
             Errors clientResponseError = checkResponseError(response).orElse(Errors.NONE);
             String clientResponseErrorMessage = clientResponseError.message();
@@ -1146,9 +1238,9 @@ public class PersisterStateManager {
                                     case COORDINATOR_LOAD_IN_PROGRESS:
                                     case NOT_COORDINATOR:
                                     case UNKNOWN_TOPIC_OR_PARTITION:
-                                        log.debug("Received retriable error in read state summary RPC for key {}: {}", partitionKey(), errorMessage);
+                                        log().debug("Received retriable error in read state summary RPC for key {}: {}", partitionKey(), errorMessage);
                                         if (!readStateSummaryBackoff.canAttempt()) {
-                                            log.error("Exhausted max retries for read state summary RPC for key {} without success.", partitionKey());
+                                            log().error("Exhausted max retries for read state summary RPC for key {} without success.", partitionKey());
                                             requestErrorResponse(error, new Exception("Exhausted max retries to complete read state summary RPC without success."));
                                             return;
                                         }
@@ -1157,7 +1249,7 @@ public class PersisterStateManager {
                                         return;
 
                                     default:
-                                        log.error("Unable to perform read state summary RPC for key {}: {}", partitionKey(), errorMessage);
+                                        log().error("Unable to perform read state summary RPC for key {}: {}", partitionKey(), errorMessage);
                                         requestErrorResponse(error, new Exception(errorMessage));
                                         return;
                                 }
@@ -1174,9 +1266,9 @@ public class PersisterStateManager {
 
                 case NETWORK_EXCEPTION: // Retriable client response error codes.
                 case REQUEST_TIMED_OUT:
-                    log.debug("Received retriable error in read state summary RPC client response for key {}: {}", partitionKey(), clientResponseErrorMessage);
+                    log().debug("Received retriable error in read state summary RPC client response for key {}: {}", partitionKey(), clientResponseErrorMessage);
                     if (!readStateSummaryBackoff.canAttempt()) {
-                        log.error("Exhausted max retries for read state summary RPC due to error in client response for key {}.", partitionKey());
+                        log().error("Exhausted max retries for read state summary RPC due to error in client response for key {}.", partitionKey());
                         requestErrorResponse(clientResponseError, new Exception("Exhausted max retries to complete read state summary RPC without success."));
                         return;
                     }
@@ -1185,7 +1277,7 @@ public class PersisterStateManager {
                     return;
 
                 default:
-                    log.error("Unable to perform read state summary RPC due to error in client response for key {}: {}", partitionKey(), clientResponseError.code());
+                    log().error("Unable to perform read state summary RPC due to error in client response for key {}: {}", partitionKey(), clientResponseError.code());
                     requestErrorResponse(clientResponseError, new Exception(clientResponseErrorMessage));
             }
         }
@@ -1220,6 +1312,7 @@ public class PersisterStateManager {
     }
 
     public class DeleteStateHandler extends PersisterStateManagerHandler {
+        private static final Logger LOG = LoggerFactory.getLogger(DeleteStateHandler.class);
         private final CompletableFuture<DeleteShareGroupStateResponse> result;
         private final ExponentialBackoffManager deleteStateBackoff;
 
@@ -1246,8 +1339,7 @@ public class PersisterStateManager {
             String groupId,
             Uuid topicId,
             int partition,
-            CompletableFuture<DeleteShareGroupStateResponse> result,
-            Consumer<ClientResponse> onCompleteCallback
+            CompletableFuture<DeleteShareGroupStateResponse> result
         ) {
             this(
                 groupId,
@@ -1258,6 +1350,11 @@ public class PersisterStateManager {
                 REQUEST_BACKOFF_MAX_MS,
                 MAX_FIND_COORD_ATTEMPTS
             );
+        }
+
+        @Override
+        protected Logger log() {
+            return LOG;
         }
 
         @Override
@@ -1277,7 +1374,7 @@ public class PersisterStateManager {
 
         @Override
         protected void handleRequestResponse(ClientResponse response) {
-            log.debug("Delete state response received - {}", response);
+            log().debug("Delete state response received - {}", response);
             deleteStateBackoff.incrementAttempt();
             Errors clientResponseError = checkResponseError(response).orElse(Errors.NONE);
             String clientResponseErrorMessage = clientResponseError.message();
@@ -1318,9 +1415,9 @@ public class PersisterStateManager {
                                     case COORDINATOR_LOAD_IN_PROGRESS:
                                     case NOT_COORDINATOR:
                                     case UNKNOWN_TOPIC_OR_PARTITION:
-                                        log.debug("Received retriable error in delete state RPC for key {}: {}", partitionKey(), errorMessage);
+                                        log().debug("Received retriable error in delete state RPC for key {}: {}", partitionKey(), errorMessage);
                                         if (!deleteStateBackoff.canAttempt()) {
-                                            log.error("Exhausted max retries for delete state RPC for key {} without success.", partitionKey());
+                                            log().error("Exhausted max retries for delete state RPC for key {} without success.", partitionKey());
                                             requestErrorResponse(error, new Exception("Exhausted max retries to complete delete state RPC without success."));
                                             return;
                                         }
@@ -1329,7 +1426,7 @@ public class PersisterStateManager {
                                         return;
 
                                     default:
-                                        log.error("Unable to perform delete state RPC for key {}: {}", partitionKey(), errorMessage);
+                                        log().error("Unable to perform delete state RPC for key {}: {}", partitionKey(), errorMessage);
                                         requestErrorResponse(error, new Exception(errorMessage));
                                         return;
                                 }
@@ -1346,9 +1443,9 @@ public class PersisterStateManager {
 
                 case NETWORK_EXCEPTION: // Retriable client response error codes.
                 case REQUEST_TIMED_OUT:
-                    log.debug("Received retriable error in delete state RPC client response for key {}: {}", partitionKey(), clientResponseErrorMessage);
+                    log().debug("Received retriable error in delete state RPC client response for key {}: {}", partitionKey(), clientResponseErrorMessage);
                     if (!deleteStateBackoff.canAttempt()) {
-                        log.error("Exhausted max retries for delete state RPC due to error in client response for key {}.", partitionKey());
+                        log().error("Exhausted max retries for delete state RPC due to error in client response for key {}.", partitionKey());
                         requestErrorResponse(clientResponseError, new Exception("Exhausted max retries to complete delete state RPC without success."));
                         return;
                     }
@@ -1357,7 +1454,7 @@ public class PersisterStateManager {
                     return;
 
                 default:
-                    log.error("Unable to perform delete state RPC due to error in client response for key {}: {}", partitionKey(), clientResponseError.code());
+                    log().error("Unable to perform delete state RPC due to error in client response for key {}: {}", partitionKey(), clientResponseError.code());
                     requestErrorResponse(clientResponseError, new Exception(clientResponseErrorMessage));
             }
         }
@@ -1497,6 +1594,7 @@ public class PersisterStateManager {
             // 9. when W1 completes, it will clear inFlight and raise wakeup event.
             // 10. at this point W2, W3, etc. could be sent as a combined request thus achieving batching.
             final Map<RPCType, Set<Node>> sending = new HashMap<>();
+            final short requestHeaderVersion = cacheHelper.requestHeaderVersion();
             synchronized (nodeMapLock) {
                 nodeRPCMap.forEach((coordNode, rpcTypesPerNode) ->
                     rpcTypesPerNode.forEach((rpcType, groupsPerRpcType) ->
@@ -1505,7 +1603,7 @@ public class PersisterStateManager {
                             // to not be sent immediately but get batched
                             if (!inFlight.containsKey(rpcType) || !inFlight.get(rpcType).contains(coordNode)) {
                                 AbstractRequest.Builder<? extends AbstractRequest> combinedRequestPerTypePerGroup =
-                                    RequestCoalescerHelper.coalesceRequests(groupId, rpcType, handlersPerGroup);
+                                    RequestCoalescerHelper.coalesceRequests(groupId, rpcType, handlersPerGroup, requestHeaderVersion);
                                 requests.add(new RequestAndCompletionHandler(
                                     time.milliseconds(),
                                     coordNode,
@@ -1515,10 +1613,15 @@ public class PersisterStateManager {
                                             oldVal.remove(coordNode);
                                             return oldVal;
                                         });
-                                        // now the combined request has completed
-                                        // we need to create responses for individual
-                                        // requests which composed the combined request
-                                        handlersPerGroup.forEach(handler1 -> handler1.onComplete(response));
+                                        // Demux the combined response once and share it across the handlers
+                                        // which composed the combined request (KAFKA-20803).
+                                        if (!handlersPerGroup.isEmpty()) {
+                                            PartitionResultIndex<?> sharedResultIndex = handlersPerGroup.get(0).buildResultIndex(response);
+                                            handlersPerGroup.forEach(handler1 -> {
+                                                handler1.sharedResultIndex = sharedResultIndex;
+                                                handler1.onComplete(response);
+                                            });
+                                        }
                                         wakeup();
                                     }));
                                 sending.computeIfAbsent(rpcType, key -> new HashSet<>()).add(coordNode);
@@ -1567,18 +1670,21 @@ public class PersisterStateManager {
      * batching requests.
      */
     private static class RequestCoalescerHelper {
-        public static AbstractRequest.Builder<? extends AbstractRequest> coalesceRequests(String groupId, RPCType rpcType, List<? extends PersisterStateManagerHandler> handlers) {
+        private static final Logger LOG = LoggerFactory.getLogger(RequestCoalescerHelper.class);
+
+        public static AbstractRequest.Builder<? extends AbstractRequest> coalesceRequests(String groupId, RPCType rpcType, List<? extends PersisterStateManagerHandler> handlers, short requestHeaderVersion) {
+            LOG.trace("Received coalesce request for {} handlers of RPC type {}", handlers.size(), rpcType);
             return switch (rpcType) {
-                case WRITE -> coalesceWrites(groupId, handlers);
-                case READ -> coalesceReads(groupId, handlers);
-                case SUMMARY -> coalesceReadSummaries(groupId, handlers);
-                case DELETE -> coalesceDeletes(groupId, handlers);
-                case INITIALIZE -> coalesceInitializations(groupId, handlers);
+                case WRITE -> coalesceWrites(groupId, handlers, requestHeaderVersion);
+                case READ -> coalesceReads(groupId, handlers, requestHeaderVersion);
+                case SUMMARY -> coalesceReadSummaries(groupId, handlers, requestHeaderVersion);
+                case DELETE -> coalesceDeletes(groupId, handlers, requestHeaderVersion);
+                case INITIALIZE -> coalesceInitializations(groupId, handlers, requestHeaderVersion);
                 default -> throw new RuntimeException("Unknown rpc type: " + rpcType);
             };
         }
 
-        private static AbstractRequest.Builder<? extends AbstractRequest> coalesceWrites(String groupId, List<? extends PersisterStateManagerHandler> handlers) {
+        private static AbstractRequest.Builder<? extends AbstractRequest> coalesceWrites(String groupId, List<? extends PersisterStateManagerHandler> handlers, short requestHeaderVersion) {
             Map<Uuid, List<WriteShareGroupStateRequestData.PartitionData>> partitionData = new HashMap<>();
             handlers.forEach(persHandler -> {
                 assert persHandler instanceof WriteStateHandler;
@@ -1607,10 +1713,12 @@ public class PersisterStateManager {
                     .map(entry -> new WriteShareGroupStateRequestData.WriteStateData()
                         .setTopicId(entry.getKey())
                         .setPartitions(entry.getValue()))
-                    .collect(Collectors.toList())));
+                    .collect(Collectors.toList())),
+                requestHeaderVersion
+            );
         }
 
-        private static AbstractRequest.Builder<? extends AbstractRequest> coalesceReads(String groupId, List<? extends PersisterStateManagerHandler> handlers) {
+        private static AbstractRequest.Builder<? extends AbstractRequest> coalesceReads(String groupId, List<? extends PersisterStateManagerHandler> handlers, short requestHeaderVersion) {
             Map<Uuid, List<ReadShareGroupStateRequestData.PartitionData>> partitionData = new HashMap<>();
             handlers.forEach(persHandler -> {
                 assert persHandler instanceof ReadStateHandler;
@@ -1629,10 +1737,12 @@ public class PersisterStateManager {
                     .map(entry -> new ReadShareGroupStateRequestData.ReadStateData()
                         .setTopicId(entry.getKey())
                         .setPartitions(entry.getValue()))
-                    .collect(Collectors.toList())));
+                    .collect(Collectors.toList())),
+                requestHeaderVersion
+            );
         }
 
-        private static AbstractRequest.Builder<? extends AbstractRequest> coalesceReadSummaries(String groupId, List<? extends PersisterStateManagerHandler> handlers) {
+        private static AbstractRequest.Builder<? extends AbstractRequest> coalesceReadSummaries(String groupId, List<? extends PersisterStateManagerHandler> handlers, short requestHeaderVersion) {
             Map<Uuid, List<ReadShareGroupStateSummaryRequestData.PartitionData>> partitionData = new HashMap<>();
             handlers.forEach(persisterStateManagerHandler -> {
                 assert persisterStateManagerHandler instanceof ReadStateSummaryHandler;
@@ -1651,11 +1761,12 @@ public class PersisterStateManager {
                     .map(entry -> new ReadShareGroupStateSummaryRequestData.ReadStateSummaryData()
                         .setTopicId(entry.getKey())
                         .setPartitions(entry.getValue()))
-                    .collect(Collectors.toList()))
+                    .collect(Collectors.toList())),
+                requestHeaderVersion
             );
         }
 
-        private static AbstractRequest.Builder<? extends AbstractRequest> coalesceDeletes(String groupId, List<? extends PersisterStateManagerHandler> handlers) {
+        private static AbstractRequest.Builder<? extends AbstractRequest> coalesceDeletes(String groupId, List<? extends PersisterStateManagerHandler> handlers, short requestHeaderVersion) {
             Map<Uuid, List<DeleteShareGroupStateRequestData.PartitionData>> partitionData = new HashMap<>();
             handlers.forEach(persHandler -> {
                 assert persHandler instanceof DeleteStateHandler;
@@ -1673,10 +1784,12 @@ public class PersisterStateManager {
                     .map(entry -> new DeleteShareGroupStateRequestData.DeleteStateData()
                         .setTopicId(entry.getKey())
                         .setPartitions(entry.getValue()))
-                    .toList()));
+                    .toList()),
+                requestHeaderVersion
+            );
         }
 
-        private static AbstractRequest.Builder<? extends AbstractRequest> coalesceInitializations(String groupId, List<? extends PersisterStateManagerHandler> handlers) {
+        private static AbstractRequest.Builder<? extends AbstractRequest> coalesceInitializations(String groupId, List<? extends PersisterStateManagerHandler> handlers, short requestHeaderVersion) {
             Map<Uuid, List<InitializeShareGroupStateRequestData.PartitionData>> partitionData = new HashMap<>();
             handlers.forEach(persHandler -> {
                 assert persHandler instanceof InitializeStateHandler;
@@ -1696,7 +1809,9 @@ public class PersisterStateManager {
                     .map(entry -> new InitializeShareGroupStateRequestData.InitializeStateData()
                         .setTopicId(entry.getKey())
                         .setPartitions(entry.getValue()))
-                    .toList()));
+                    .toList()),
+                requestHeaderVersion
+            );
         }
     }
 }

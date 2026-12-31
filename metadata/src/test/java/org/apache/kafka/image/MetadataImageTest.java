@@ -17,15 +17,22 @@
 
 package org.apache.kafka.image;
 
+import org.apache.kafka.common.DirectoryId;
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.metadata.MirrorTopicStateChangeRecord;
 import org.apache.kafka.image.writer.ImageWriterOptions;
 import org.apache.kafka.image.writer.RecordListWriter;
+import org.apache.kafka.metadata.LeaderRecoveryState;
+import org.apache.kafka.metadata.PartitionRegistration;
 import org.apache.kafka.metadata.RecordTestUtils;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
 import org.apache.kafka.server.common.MetadataVersion;
+import org.apache.kafka.server.mirror.MirrorPartitionState;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -35,50 +42,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @Timeout(value = 40)
 public class MetadataImageTest {
-    public static final MetadataImage IMAGE1;
+    public static final MetadataImage IMAGE1 = MetadataImageFixtures.IMAGE1;
 
-    public static final MetadataDelta DELTA1;
+    public static final MetadataDelta DELTA1 = MetadataImageFixtures.DELTA1;
 
-    public static final MetadataImage IMAGE2;
-
-    static {
-        IMAGE1 = new MetadataImage(
-            new MetadataProvenance(100, 4, 2000, true),
-            FeaturesImageTest.IMAGE1,
-            ClusterImageTest.IMAGE1,
-            TopicsImageTest.IMAGE1,
-            ConfigurationsImageTest.IMAGE1,
-            ClientQuotasImageTest.IMAGE1,
-            ProducerIdsImageTest.IMAGE1,
-            AclsImageTest.IMAGE1,
-            ScramImageTest.IMAGE1,
-            DelegationTokenImageTest.IMAGE1);
-
-        DELTA1 = new MetadataDelta.Builder().
-                setImage(IMAGE1).
-                build();
-        RecordTestUtils.replayAll(DELTA1, FeaturesImageTest.DELTA1_RECORDS);
-        RecordTestUtils.replayAll(DELTA1, ClusterImageTest.DELTA1_RECORDS);
-        RecordTestUtils.replayAll(DELTA1, TopicsImageTest.DELTA1_RECORDS);
-        RecordTestUtils.replayAll(DELTA1, ConfigurationsImageTest.DELTA1_RECORDS);
-        RecordTestUtils.replayAll(DELTA1, ClientQuotasImageTest.DELTA1_RECORDS);
-        RecordTestUtils.replayAll(DELTA1, ProducerIdsImageTest.DELTA1_RECORDS);
-        RecordTestUtils.replayAll(DELTA1, AclsImageTest.DELTA1_RECORDS);
-        RecordTestUtils.replayAll(DELTA1, ScramImageTest.DELTA1_RECORDS);
-        RecordTestUtils.replayAll(DELTA1, DelegationTokenImageTest.DELTA1_RECORDS);
-
-        IMAGE2 = new MetadataImage(
-            new MetadataProvenance(200, 5, 4000, true),
-            FeaturesImageTest.IMAGE2,
-            ClusterImageTest.IMAGE2,
-            TopicsImageTest.IMAGE2,
-            ConfigurationsImageTest.IMAGE2,
-            ClientQuotasImageTest.IMAGE2,
-            ProducerIdsImageTest.IMAGE2,
-            AclsImageTest.IMAGE2,
-            ScramImageTest.IMAGE2,
-            DelegationTokenImageTest.IMAGE2);
-    }
+    public static final MetadataImage IMAGE2 = MetadataImageFixtures.IMAGE2;
 
     @Test
     public void testEmptyImageRoundTrip() {
@@ -128,6 +96,49 @@ public class MetadataImageTest {
         testToImage(IMAGE2);
     }
 
+    /**
+     * This can be dropped when Cluster Mirror's MV is stable for changes to
+     * be added to {@link TopicsImageFixtures#IMAGE1}.
+     */
+    @Test
+    public void testMirrorTopicRoundTrip() {
+        MetadataVersion metadataVersion = MetadataVersion.IBP_4_5_IV1;
+        TopicImage mirrorTopic = TopicsImageFixtures.newTopicImage(
+            "mirror-topic",
+            Uuid.fromString("Kz4eV9sJTi6oEcxW1bnK3A"),
+            new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING),
+            new PartitionRegistration.Builder().setReplicas(new int[] {1, 2, 3}).
+                setDirectories(DirectoryId.migratingArray(3)).
+                setIsr(new int[] {1, 2, 3}).setLeader(1).setLeaderRecoveryState(LeaderRecoveryState.RECOVERED).
+                setLeaderEpoch(1).setPartitionEpoch(1).build());
+        List<TopicImage> topics = new ArrayList<>(IMAGE1.topics().topicsById().values());
+        topics.add(mirrorTopic);
+        MetadataImage image = new MetadataImage(
+            IMAGE1.provenance(),
+            new FeaturesImage(IMAGE1.features().finalizedVersions(), metadataVersion),
+            IMAGE1.cluster(),
+            new TopicsImage(TopicsImageFixtures.newTopicsByIdMap(topics), TopicsImageFixtures.newTopicsByNameMap(topics)),
+            IMAGE1.configs(),
+            IMAGE1.clientQuotas(),
+            IMAGE1.producerIds(),
+            IMAGE1.acls(),
+            IMAGE1.scram(),
+            IMAGE1.delegationTokens());
+
+        List<ApiMessageAndVersion> records = getImageRecords(image, new ImageWriterOptions.Builder(metadataVersion).build());
+        assertEquals(
+            List.of(new MirrorTopicStateChangeRecord().
+                setTopicName("mirror-topic").
+                setMirrorName("test-mirror").
+                setDesiredState(MirrorPartitionState.MIRRORING.value())),
+            records.stream().
+                map(ApiMessageAndVersion::message).
+                filter(message -> message instanceof MirrorTopicStateChangeRecord).
+                toList());
+
+        testToImage(image, records);
+    }
+
     private static void testToImage(MetadataImage image) {
         testToImage(image, new ImageWriterOptions.Builder(image.features().metadataVersionOrThrow()).build(), Optional.empty());
     }
@@ -140,7 +151,7 @@ public class MetadataImageTest {
         // test from empty image stopping each of the various intermediate images along the way
         new RecordTestUtils.TestThroughAllIntermediateImagesLeadingToFinalImageHelper<>(
             () -> MetadataImage.EMPTY,
-            MetadataDelta::new
+            img -> new MetadataDelta.Builder().setImage(img).build()
         ) {
             @Override
             public MetadataImage createImageByApplyingDelta(MetadataDelta delta) {

@@ -16,9 +16,6 @@
  */
 package org.apache.kafka.coordinator.group.modern;
 
-import org.apache.kafka.common.Uuid;
-
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -29,52 +26,47 @@ public abstract class ModernGroupMember {
     /**
      * The member id.
      */
-    protected String memberId;
+    protected final String memberId;
 
     /**
      * The current member epoch.
      */
-    protected int memberEpoch;
+    protected final int memberEpoch;
 
     /**
      * The previous member epoch.
      */
-    protected int previousMemberEpoch;
+    protected final int previousMemberEpoch;
 
     /**
      * The member state.
      */
-    protected MemberState state;
+    protected final MemberState state;
 
     /**
      * The instance id provided by the member.
      */
-    protected String instanceId;
+    protected final String instanceId;
 
     /**
      * The rack id provided by the member.
      */
-    protected String rackId;
+    protected final String rackId;
 
     /**
      * The client id reported by the member.
      */
-    protected String clientId;
+    protected final String clientId;
 
     /**
      * The host reported by the member.
      */
-    protected String clientHost;
+    protected final String clientHost;
 
     /**
      * The list of subscriptions (topic names) configured by the member.
      */
-    protected Set<String> subscribedTopicNames;
-
-    /**
-     * The partitions assigned to this member.
-     */
-    protected Map<Uuid, Set<Integer>> assignedPartitions;
+    protected final Set<String> subscribedTopicNames;
 
     protected ModernGroupMember(
         String memberId,
@@ -85,8 +77,7 @@ public abstract class ModernGroupMember {
         String clientId,
         String clientHost,
         Set<String> subscribedTopicNames,
-        MemberState state,
-        Map<Uuid, Set<Integer>> assignedPartitions
+        MemberState state
     ) {
         this.memberId = memberId;
         this.memberEpoch = memberEpoch;
@@ -97,7 +88,6 @@ public abstract class ModernGroupMember {
         this.clientId = clientId;
         this.clientHost = clientHost;
         this.subscribedTopicNames = subscribedTopicNames;
-        this.assignedPartitions = assignedPartitions;
     }
 
     /**
@@ -168,22 +158,5 @@ public abstract class ModernGroupMember {
      */
     public boolean isReconciledTo(int targetAssignmentEpoch) {
         return state == MemberState.STABLE && memberEpoch == targetAssignmentEpoch;
-    }
-
-    /**
-     * @return The set of assigned partitions.
-     */
-    public Map<Uuid, Set<Integer>> assignedPartitions() {
-        return assignedPartitions;
-    }
-
-    /**
-     * @return True of the two provided members have different assigned partitions.
-     */
-    public static boolean hasAssignedPartitionsChanged(
-        ModernGroupMember member1,
-        ModernGroupMember member2
-    ) {
-        return !member1.assignedPartitions().equals(member2.assignedPartitions());
     }
 }

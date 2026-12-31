@@ -17,7 +17,6 @@
 package org.apache.kafka.clients.consumer.internals.events;
 
 import org.apache.kafka.clients.Metadata;
-import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.consumer.SubscriptionPattern;
 import org.apache.kafka.clients.consumer.internals.AutoOffsetResetStrategy;
@@ -25,23 +24,26 @@ import org.apache.kafka.clients.consumer.internals.CommitRequestManager;
 import org.apache.kafka.clients.consumer.internals.ConsumerHeartbeatRequestManager;
 import org.apache.kafka.clients.consumer.internals.ConsumerMembershipManager;
 import org.apache.kafka.clients.consumer.internals.ConsumerMetadata;
+import org.apache.kafka.clients.consumer.internals.ConsumerSubscriptionState;
 import org.apache.kafka.clients.consumer.internals.CoordinatorRequestManager;
 import org.apache.kafka.clients.consumer.internals.FetchRequestManager;
-import org.apache.kafka.clients.consumer.internals.MockRebalanceListener;
 import org.apache.kafka.clients.consumer.internals.NetworkClientDelegate;
 import org.apache.kafka.clients.consumer.internals.OffsetsRequestManager;
 import org.apache.kafka.clients.consumer.internals.RequestManagers;
+import org.apache.kafka.clients.consumer.internals.ShareConsumeRequestManager;
+import org.apache.kafka.clients.consumer.internals.ShareHeartbeatRequestManager;
+import org.apache.kafka.clients.consumer.internals.ShareMembershipManager;
 import org.apache.kafka.clients.consumer.internals.StreamsGroupHeartbeatRequestManager;
+import org.apache.kafka.clients.consumer.internals.StreamsGroupTopologyDescriptionRequestManager;
 import org.apache.kafka.clients.consumer.internals.StreamsMembershipManager;
-import org.apache.kafka.clients.consumer.internals.SubscriptionState;
 import org.apache.kafka.clients.consumer.internals.TopicMetadataRequestManager;
 import org.apache.kafka.common.Cluster;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.utils.LogCaptureAppender;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.LogContext;
 
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
@@ -71,6 +73,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
@@ -81,9 +84,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-@SuppressWarnings("ClassDataAbstractionCoupling")
+@SuppressWarnings({"ClassDataAbstractionCoupling", "ClassFanOutComplexity"})
 public class ApplicationEventProcessorTest {
     private final Time time = new MockTime();
     private final CommitRequestManager commitRequestManager = mock(CommitRequestManager.class);
@@ -91,10 +95,13 @@ public class ApplicationEventProcessorTest {
     private final ConsumerMembershipManager membershipManager = mock(ConsumerMembershipManager.class);
     private final OffsetsRequestManager offsetsRequestManager = mock(OffsetsRequestManager.class);
     private final FetchRequestManager fetchRequestManager = mock(FetchRequestManager.class);
-    private SubscriptionState subscriptionState = mock(SubscriptionState.class);
+    private ConsumerSubscriptionState subscriptionState = mock(ConsumerSubscriptionState.class);
     private final ConsumerMetadata metadata = mock(ConsumerMetadata.class);
     private final StreamsGroupHeartbeatRequestManager streamsGroupHeartbeatRequestManager = mock(StreamsGroupHeartbeatRequestManager.class);
+    private final StreamsGroupTopologyDescriptionRequestManager streamsGroupTopologyDescriptionRequestManager = mock(StreamsGroupTopologyDescriptionRequestManager.class);
     private final StreamsMembershipManager streamsMembershipManager = mock(StreamsMembershipManager.class);
+    private final ShareHeartbeatRequestManager shareHeartbeatRequestManager = mock(ShareHeartbeatRequestManager.class);
+    private final ShareMembershipManager shareMembershipManager = mock(ShareMembershipManager.class);
     private ApplicationEventProcessor processor;
 
     private void setupProcessor(boolean withGroupId) {
@@ -107,6 +114,7 @@ public class ApplicationEventProcessorTest {
                 withGroupId ? Optional.of(commitRequestManager) : Optional.empty(),
                 withGroupId ? Optional.of(heartbeatRequestManager) : Optional.empty(),
                 withGroupId ? Optional.of(membershipManager) : Optional.empty(),
+                Optional.empty(),
                 Optional.empty(),
                 Optional.empty()
         );
@@ -123,13 +131,30 @@ public class ApplicationEventProcessorTest {
             new LogContext(),
             offsetsRequestManager,
             mock(TopicMetadataRequestManager.class),
-            mock(FetchRequestManager.class),
+            fetchRequestManager,
             withGroupId ? Optional.of(mock(CoordinatorRequestManager.class)) : Optional.empty(),
             withGroupId ? Optional.of(commitRequestManager) : Optional.empty(),
-            withGroupId ? Optional.of(heartbeatRequestManager) : Optional.empty(),
+            Optional.empty(), // a Streams consumer has no consumer heartbeat manager
             Optional.empty(),
             withGroupId ? Optional.of(streamsGroupHeartbeatRequestManager) : Optional.empty(),
+            withGroupId ? Optional.of(streamsGroupTopologyDescriptionRequestManager) : Optional.empty(),
             withGroupId ? Optional.of(streamsMembershipManager) : Optional.empty()
+        );
+        processor = new ApplicationEventProcessor(
+            new LogContext(),
+            requestManagers,
+            metadata,
+            subscriptionState
+        );
+    }
+
+    private void setupShareProcessor() {
+        RequestManagers requestManagers = new RequestManagers(
+            new LogContext(),
+            mock(ShareConsumeRequestManager.class),
+            Optional.of(mock(CoordinatorRequestManager.class)),
+            Optional.of(shareHeartbeatRequestManager),
+            Optional.of(shareMembershipManager)
         );
         processor = new ApplicationEventProcessor(
             new LogContext(),
@@ -181,12 +206,11 @@ public class ApplicationEventProcessorTest {
                 Arguments.of(new AssignmentChangeEvent(12345, 12345, Collections.emptyList())));
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    public void testListOffsetsEventIsProcessed(boolean requireTimestamp) {
+    @Test
+    public void testListOffsetsEventIsProcessed() {
         ApplicationEventProcessor applicationEventProcessor = mock(ApplicationEventProcessor.class);
         Map<TopicPartition, Long> timestamps = Collections.singletonMap(new TopicPartition("topic1", 1), 5L);
-        ApplicationEvent e = new ListOffsetsEvent(timestamps, calculateDeadlineMs(time, 100), requireTimestamp);
+        ApplicationEvent e = new ListOffsetsEvent(timestamps, calculateDeadlineMs(time, 100));
         applicationEventProcessor.process(e);
         verify(applicationEventProcessor).process(any(ListOffsetsEvent.class));
     }
@@ -238,7 +262,7 @@ public class ApplicationEventProcessorTest {
     public void testSeekUnvalidatedEvent() {
         TopicPartition tp = new TopicPartition("topic", 0);
         Optional<Integer> offsetEpoch = Optional.of(1);
-        SubscriptionState.FetchPosition position = new SubscriptionState.FetchPosition(
+        ConsumerSubscriptionState.FetchPosition position = new ConsumerSubscriptionState.FetchPosition(
                 0, offsetEpoch, Metadata.LeaderAndEpoch.noLeaderOrEpoch());
         SeekUnvalidatedEvent event = new SeekUnvalidatedEvent(12345, tp, 0, offsetEpoch);
 
@@ -284,18 +308,65 @@ public class ApplicationEventProcessorTest {
     }
 
     @Test
-    public void testTopicSubscriptionChangeEvent() {
-        Set<String> topics = Set.of("topic1", "topic2");
-        Optional<ConsumerRebalanceListener> listener = Optional.of(new MockRebalanceListener());
-        TopicSubscriptionChangeEvent event = new TopicSubscriptionChangeEvent(topics, listener, 12345);
+    public void testResetPollTimerEvent() {
+        ResetPollTimerEvent event = new ResetPollTimerEvent(12345);
 
         setupProcessor(true);
-        when(subscriptionState.subscribe(topics, listener)).thenReturn(true);
+        processor.process(event);
+        verify(heartbeatRequestManager).resetPollTimer(event.pollTimeMs());
+        verify(commitRequestManager).updateTimerAndMaybeCommit(event.pollTimeMs());
+        // Only the poll timer reset and the auto-commit check run, the rest of the AsyncPollEvent processing does not.
+        verify(membershipManager, never()).onConsumerPoll();
+        verify(membershipManager, never()).maybeReconcile(anyBoolean());
+        verify(offsetsRequestManager, never()).updateFetchPositions(anyLong());
+        verify(fetchRequestManager, never()).createFetchRequests();
+    }
+
+    @Test
+    public void testResetPollTimerEventForStreams() {
+        ResetPollTimerEvent event = new ResetPollTimerEvent(12345);
+
+        setupStreamProcessor(true);
+        processor.process(event);
+        verify(streamsGroupHeartbeatRequestManager).resetPollTimer(event.pollTimeMs());
+        verify(commitRequestManager).updateTimerAndMaybeCommit(event.pollTimeMs());
+        // Same as for the consumer protocol, no other per-poll work of the AsyncPollEvent is run.
+        verifyNoInteractions(streamsMembershipManager, offsetsRequestManager, fetchRequestManager);
+    }
+
+    @Test
+    public void testResetPollTimerEventWithoutGroupId() {
+        setupProcessor(false);
+        assertDoesNotThrow(() -> processor.process(new ResetPollTimerEvent(12345)));
+        verifyNoInteractions(heartbeatRequestManager, commitRequestManager, membershipManager,
+            offsetsRequestManager, fetchRequestManager);
+    }
+
+    @Test
+    public void testSharePollEventCallsShareManagers() {
+        SharePollEvent event = new SharePollEvent(12346, 12345);
+
+        setupShareProcessor();
+        when(shareHeartbeatRequestManager.membershipManager()).thenReturn(shareMembershipManager);
+        processor.process(event);
+        assertTrue(event.isComplete());
+        verify(shareMembershipManager).maybeReconcile(true);
+        verify(shareMembershipManager).onConsumerPoll();
+        verify(shareHeartbeatRequestManager).resetPollTimer(event.pollTimeMs());
+    }
+
+    @Test
+    public void testTopicSubscriptionChangeEvent() {
+        Set<String> topics = Set.of("topic1", "topic2");
+        TopicSubscriptionChangeEvent event = new TopicSubscriptionChangeEvent(topics, 12345);
+
+        setupProcessor(true);
+        when(subscriptionState.subscribe(topics)).thenReturn(true);
         when(metadata.requestUpdateForNewTopics()).thenReturn(1);
         when(heartbeatRequestManager.membershipManager()).thenReturn(membershipManager);
         processor.process(event);
 
-        verify(subscriptionState).subscribe(topics, listener);
+        verify(subscriptionState).subscribe(eq(topics));
         verify(metadata).requestUpdateForNewTopics();
         assertEquals(1, processor.metadataVersionSnapshot());
         verify(membershipManager).onSubscriptionUpdated();
@@ -318,7 +389,9 @@ public class ApplicationEventProcessorTest {
         FetchCommittedOffsetsEvent event = new FetchCommittedOffsetsEvent(partitions, 12345);
 
         setupProcessor(true);
-        when(commitRequestManager.fetchOffsets(partitions, 12345)).thenReturn(CompletableFuture.completedFuture(topicPartitionOffsets));
+        CommitRequestManager.OffsetFetchResult fetchResult = new CommitRequestManager.OffsetFetchResult(
+            topicPartitionOffsets, Collections.emptyMap());
+        when(commitRequestManager.fetchOffsets(partitions, 12345)).thenReturn(CompletableFuture.completedFuture(fetchResult));
         processor.process(event);
 
         verify(commitRequestManager).fetchOffsets(partitions, 12345);
@@ -327,12 +400,11 @@ public class ApplicationEventProcessorTest {
 
     @Test
     public void testTopicSubscriptionChangeEventWithIllegalSubscriptionState() {
-        subscriptionState = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.EARLIEST);
-        Optional<ConsumerRebalanceListener> listener = Optional.of(new MockRebalanceListener());
+        subscriptionState = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.EARLIEST);
         TopicSubscriptionChangeEvent event = new TopicSubscriptionChangeEvent(
-            Set.of("topic1", "topic2"), listener, 12345);
+            Set.of("topic1", "topic2"), 12345);
 
-        subscriptionState.subscribe(Pattern.compile("topic.*"), listener);
+        subscriptionState.subscribe(Pattern.compile("topic.*"));
         setupProcessor(true);
         when(metadata.requestUpdateForNewTopics()).thenReturn(1);
         when(heartbeatRequestManager.membershipManager()).thenReturn(membershipManager);
@@ -347,8 +419,7 @@ public class ApplicationEventProcessorTest {
     public void testTopicPatternSubscriptionChangeEvent() {
         Pattern pattern = Pattern.compile("topic.*");
         Set<String> topics = Set.of("topic.1", "topic.2");
-        Optional<ConsumerRebalanceListener> listener = Optional.of(new MockRebalanceListener());
-        TopicPatternSubscriptionChangeEvent event = new TopicPatternSubscriptionChangeEvent(pattern, listener, 12345);
+        TopicPatternSubscriptionChangeEvent event = new TopicPatternSubscriptionChangeEvent(pattern, 12345);
 
         setupProcessor(true);
 
@@ -362,8 +433,8 @@ public class ApplicationEventProcessorTest {
         when(heartbeatRequestManager.membershipManager()).thenReturn(membershipManager);
         processor.process(event);
 
-        verify(subscriptionState).subscribe(pattern, listener);
-        verify(subscriptionState).subscribeFromPattern(topics);
+        verify(subscriptionState).subscribe(eq(pattern));
+        verify(subscriptionState).subscribeFromPattern(eq(topics));
         verify(metadata, times(2)).requestUpdateForNewTopics();
         assertEquals(1, processor.metadataVersionSnapshot());
         verify(membershipManager).onSubscriptionUpdated();
@@ -375,7 +446,7 @@ public class ApplicationEventProcessorTest {
     @Test
     public void testTopicPatternSubscriptionTriggersJoin() {
         TopicPatternSubscriptionChangeEvent event = new TopicPatternSubscriptionChangeEvent(
-            Pattern.compile("topic.*"), Optional.of(new MockRebalanceListener()), 12345);
+            Pattern.compile("topic.*"), 12345);
         setupProcessor(true);
         Cluster cluster = mock(Cluster.class);
         when(metadata.fetch()).thenReturn(cluster);
@@ -398,14 +469,13 @@ public class ApplicationEventProcessorTest {
 
     @Test
     public void testTopicPatternSubscriptionChangeEventWithIllegalSubscriptionState() {
-        subscriptionState = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.EARLIEST);
-        Optional<ConsumerRebalanceListener> listener = Optional.of(new MockRebalanceListener());
+        subscriptionState = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.EARLIEST);
         TopicPatternSubscriptionChangeEvent event = new TopicPatternSubscriptionChangeEvent(
-            Pattern.compile("topic.*"), listener, 12345);
+            Pattern.compile("topic.*"), 12345);
 
         setupProcessor(true);
 
-        subscriptionState.subscribe(Set.of("topic.1", "topic.2"), listener);
+        subscriptionState.subscribe(Set.of("topic.1", "topic.2"));
         processor.process(event);
 
         ExecutionException e = assertThrows(ExecutionException.class, () -> event.future().get());
@@ -448,14 +518,13 @@ public class ApplicationEventProcessorTest {
     @Test
     public void testR2JPatternSubscriptionEventSuccess() {
         SubscriptionPattern pattern = new SubscriptionPattern("t*");
-        Optional<ConsumerRebalanceListener> listener = Optional.of(mock(ConsumerRebalanceListener.class));
         TopicRe2JPatternSubscriptionChangeEvent event =
-            new TopicRe2JPatternSubscriptionChangeEvent(pattern, listener, 12345);
+            new TopicRe2JPatternSubscriptionChangeEvent(pattern, 12345);
 
         setupProcessor(true);
         processor.process(event);
 
-        verify(subscriptionState).subscribe(pattern, listener);
+        verify(subscriptionState).subscribe(eq(pattern));
         verify(subscriptionState, never()).subscribeFromPattern(any());
         verify(membershipManager).onSubscriptionUpdated();
         assertDoesNotThrow(() -> event.future().get());
@@ -464,17 +533,16 @@ public class ApplicationEventProcessorTest {
     @Test
     public void testR2JPatternSubscriptionEventFailureWithMixedSubscriptionType() {
         SubscriptionPattern pattern = new SubscriptionPattern("t*");
-        Optional<ConsumerRebalanceListener> listener = Optional.of(mock(ConsumerRebalanceListener.class));
         TopicRe2JPatternSubscriptionChangeEvent event =
-            new TopicRe2JPatternSubscriptionChangeEvent(pattern, listener, 12345);
+            new TopicRe2JPatternSubscriptionChangeEvent(pattern, 12345);
         Exception mixedSubscriptionError = new IllegalStateException("Subscription to topics, partitions and " +
             "pattern are mutually exclusive");
-        doThrow(mixedSubscriptionError).when(subscriptionState).subscribe(pattern, listener);
+        doThrow(mixedSubscriptionError).when(subscriptionState).subscribe(eq(pattern));
 
         setupProcessor(true);
         processor.process(event);
 
-        verify(subscriptionState).subscribe(pattern, listener);
+        verify(subscriptionState).subscribe(eq(pattern));
         Exception thrown = assertFutureThrows(IllegalStateException.class, event.future());
         assertEquals(mixedSubscriptionError, thrown);
     }

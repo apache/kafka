@@ -87,7 +87,6 @@ public class StreamsMetricsImpl implements StreamsMetrics {
     }
 
     private final Metrics metrics;
-    private final Map<Sensor, Sensor> parentSensors;
     private final String clientId;
 
     private final Version version;
@@ -150,12 +149,13 @@ public class StreamsMetricsImpl implements StreamsMetrics {
     public static final String OPERATIONS = " operations";
     public static final String TOTAL_DESCRIPTION = "The total number of ";
     public static final String RATE_DESCRIPTION = "The average per-second number of ";
-    public static final String RATIO_DESCRIPTION = "The fraction of time the thread spent on ";
     public static final String AVG_LATENCY_DESCRIPTION = "The average latency of ";
     public static final String MAX_LATENCY_DESCRIPTION = "The maximum latency of ";
     public static final String LATENCY_DESCRIPTION_SUFFIX = " in milliseconds";
     public static final String RATE_DESCRIPTION_PREFIX = "The average number of ";
     public static final String RATE_DESCRIPTION_SUFFIX = " per second";
+    public static final String WINDOWED_RATIO_DESCRIPTION_PREFIX = "The ratio, over a rolling measurement window, ";
+    public static final String THREAD_TIME_UNIT_DESCRIPTION = "of the time this thread spent ";
 
     public static final String RECORD_E2E_LATENCY = "record-e2e-latency";
     public static final String RECORD_E2E_LATENCY_DESCRIPTION_SUFFIX =
@@ -174,7 +174,6 @@ public class StreamsMetricsImpl implements StreamsMetrics {
         version = Version.LATEST;
         rocksDBMetricsRecordingTrigger = new RocksDBMetricsRecordingTrigger(time);
 
-        this.parentSensors = new HashMap<>();
     }
 
     public Version version() {
@@ -193,7 +192,7 @@ public class StreamsMetricsImpl implements StreamsMetrics {
                                                   final String description,
                                                   final RecordingLevel recordingLevel,
                                                   final T value) {
-        addClientLevelImmutableMetric(name, description, Collections.emptyMap(), recordingLevel, value);
+        addClientLevelImmutableMetric(name, description, Map.of(), recordingLevel, value);
     }
 
     public <T> void addClientLevelImmutableMetric(final String name,
@@ -218,7 +217,7 @@ public class StreamsMetricsImpl implements StreamsMetrics {
                                                 final String description,
                                                 final RecordingLevel recordingLevel,
                                                 final Gauge<T> valueProvider) {
-        addClientLevelMutableMetric(name, description, Collections.emptyMap(), recordingLevel, valueProvider);
+        addClientLevelMutableMetric(name, description, Map.of(), recordingLevel, valueProvider);
     }
 
     public <T> void addClientLevelMutableMetric(final String name,
@@ -258,7 +257,7 @@ public class StreamsMetricsImpl implements StreamsMetrics {
                                                 final String description,
                                                 final String threadId,
                                                 final Gauge<T> valueProvider) {
-        addThreadLevelMutableMetric(name, description, threadId, Collections.emptyMap(), valueProvider);
+        addThreadLevelMutableMetric(name, description, threadId, Map.of(), valueProvider);
     }
     public <T> void addThreadLevelMutableMetric(final String name,
                                                 final String description,
@@ -305,7 +304,7 @@ public class StreamsMetricsImpl implements StreamsMetrics {
     }
 
     public Map<String, String> clientLevelTagMap() {
-        return clientLevelTagMap(Collections.emptyMap());
+        return clientLevelTagMap(Map.of());
     }
 
     public Map<String, String> clientLevelTagMap(final Map<String, String> additionalTags) {
@@ -315,7 +314,7 @@ public class StreamsMetricsImpl implements StreamsMetrics {
     }
 
     public Map<String, String> threadLevelTagMap(final String threadId) {
-        return threadLevelTagMap(threadId, Collections.emptyMap());
+        return threadLevelTagMap(threadId, Map.of());
     }
 
     public Map<String, String> threadLevelTagMap(final String threadId, final Map<String, String> additionalTags) {
@@ -985,24 +984,12 @@ public class StreamsMetricsImpl implements StreamsMetrics {
     }
 
     /**
-     * Deletes a sensor and its parents, if any
+     * Deletes a sensor
      */
     @Override
     public void removeSensor(final Sensor sensor) {
         Objects.requireNonNull(sensor, "Sensor is null");
         metrics.removeSensor(sensor.name());
-
-        final Sensor parent = parentSensors.remove(sensor);
-        if (parent != null) {
-            metrics.removeSensor(parent.name());
-        }
-    }
-
-    /**
-     * Visible for testing
-     */
-    Map<Sensor, Sensor> parentSensors() {
-        return Collections.unmodifiableMap(parentSensors);
     }
 
     private static String groupNameFromScope(final String scopeName) {

@@ -43,10 +43,17 @@
   //
   // Version 11 enables listing offsets by earliest pending upload offset (KIP-1023)
   //
-  // Version 12 replaces topic names with topic IDs (KIP-516). May return UNKNOWN_TOPIC_ID error code.
-  "validVersions": "1-12",
+  // Version 12 uses the v3 request header (KIP-1313).
+  //
+  // Version 13 replaces topic names with topic IDs (KIP-516). May return UNKNOWN_TOPIC_ID error code.
+  "validVersions": "1-13",
   "flexibleVersions": "6+",
-  "latestVersionUnstable": false,
+  "headerVersions": {
+    "0-5": "1",
+    "6-11": "2",
+    "12+": "3"
+  },
+  "latestVersionUnstable": true,
   "fields": [
     { "name": "ReplicaId", "type": "int32", "versions": "0+", "entityType": "brokerId",
       "about": "The broker ID of the requester, or -1 if this request is being made by a normal consumer." },
@@ -54,9 +61,9 @@
       "about": "This setting controls the visibility of transactional records. Using READ_UNCOMMITTED (isolation_level = 0) makes all records visible. With READ_COMMITTED (isolation_level = 1), non-transactional and COMMITTED transactional records are visible. To be more concrete, READ_COMMITTED returns all data from offsets smaller than the current LSO (last stable offset), and enables the inclusion of the list of aborted transactions in the result, which allows consumers to discard ABORTED transactional records." },
     { "name": "Topics", "type": "[]ListOffsetsTopic", "versions": "0+",
       "about": "Each topic in the request.", "fields": [
-      { "name": "Name", "type": "string", "versions": "0-11", "entityType": "topicName", "ignorable": true,
+      { "name": "Name", "type": "string", "versions": "0-12", "entityType": "topicName", "ignorable": true,
         "about": "The topic name." },
-      { "name": "TopicId", "type": "uuid", "versions": "12+", "ignorable": true,
+      { "name": "TopicId", "type": "uuid", "versions": "13+", "ignorable": true,
         "about": "The unique topic ID."},
       { "name": "Partitions", "type": "[]ListOffsetsPartition", "versions": "0+",
         "about": "Each partition in the request.", "fields": [

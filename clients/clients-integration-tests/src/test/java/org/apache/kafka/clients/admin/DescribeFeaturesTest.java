@@ -16,6 +16,8 @@
  */
 package org.apache.kafka.clients.admin;
 
+import org.apache.kafka.clients.admin.internals.InternalDescribeFeaturesResult;
+import org.apache.kafka.common.message.ApiMessageType;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
@@ -25,6 +27,7 @@ import org.apache.kafka.server.common.Feature;
 import org.apache.kafka.server.common.GroupVersion;
 import org.apache.kafka.server.common.KRaftVersion;
 import org.apache.kafka.server.common.MetadataVersion;
+import org.apache.kafka.server.common.MirrorVersion;
 import org.apache.kafka.server.common.ShareVersion;
 import org.apache.kafka.server.common.StreamsVersion;
 import org.apache.kafka.server.common.TransactionVersion;
@@ -35,8 +38,33 @@ import java.util.concurrent.ExecutionException;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class DescribeFeaturesTest {
+
+    @ClusterTest(types = {Type.KRAFT})
+    public void testApiVersions(ClusterInstance clusterInstance) throws ExecutionException, InterruptedException {
+        try (Admin admin = clusterInstance.admin()) {
+            var versions = ((InternalDescribeFeaturesResult) admin.describeFeatures()).nodeApiVersions().get();
+            versions.allSupportedApiVersions().forEach((key, version) -> assertTrue(key.inScope(ApiMessageType.ListenerType.BROKER)));
+        }
+
+        try (Admin admin = clusterInstance.admin(Map.of(), true)) {
+            var versions = ((InternalDescribeFeaturesResult) admin.describeFeatures()).nodeApiVersions().get();
+            versions.allSupportedApiVersions().forEach((key, version) -> assertTrue(key.inScope(ApiMessageType.ListenerType.CONTROLLER)));
+        }
+    }
+
+    @ClusterTest(types = {Type.KRAFT}, standalone = true)
+    public void testDescribeKRaftVersion(ClusterInstance clusterInstance) throws Exception {
+        try (Admin admin = clusterInstance.admin()) {
+            assertKRaftVersion(admin);
+        }
+
+        try (Admin admin = clusterInstance.admin(Map.of(), true)) {
+            assertKRaftVersion(admin);
+        }
+    }
 
     @ClusterTest(
         types = {Type.KRAFT},
@@ -103,6 +131,18 @@ public class DescribeFeaturesTest {
         }
     }
 
+    private void assertKRaftVersion(Admin admin) throws Exception {
+        FeatureMetadata featureMetadata = admin.describeFeatures().featureMetadata().get();
+        assertEquals(
+            new SupportedVersionRange(KRaftVersion.KRAFT_VERSION_0.featureLevel(), KRaftVersion.KRAFT_VERSION_1.featureLevel()),
+            featureMetadata.supportedFeatures().get(KRaftVersion.FEATURE_NAME)
+        );
+        assertEquals(
+            new FinalizedVersionRange(KRaftVersion.KRAFT_VERSION_1.featureLevel(), KRaftVersion.KRAFT_VERSION_1.featureLevel()),
+            featureMetadata.finalizedFeatures().get(KRaftVersion.FEATURE_NAME)
+        );
+    }
+
     private void assertFeatures(Admin admin, int nodeId, boolean unstable, MetadataVersion metadataVersion) {
         FeatureMetadata featureMetadata = assertDoesNotThrow(
             () -> admin.describeFeatures(new DescribeFeaturesOptions().nodeId(nodeId)).featureMetadata().get());
@@ -116,6 +156,7 @@ public class DescribeFeaturesTest {
                 GroupVersion.FEATURE_NAME, new SupportedVersionRange(Feature.GROUP_VERSION.minimumProduction(), Feature.GROUP_VERSION.latestTesting()),
                 KRaftVersion.FEATURE_NAME, new SupportedVersionRange(Feature.KRAFT_VERSION.minimumProduction(), Feature.KRAFT_VERSION.latestTesting()),
                 MetadataVersion.FEATURE_NAME, new SupportedVersionRange(MetadataVersion.MINIMUM_VERSION.featureLevel(), MetadataVersion.latestTesting().featureLevel()),
+                MirrorVersion.FEATURE_NAME, new SupportedVersionRange(Feature.MIRROR_VERSION.minimumProduction(), Feature.MIRROR_VERSION.latestTesting()),
                 ShareVersion.FEATURE_NAME, new SupportedVersionRange(Feature.SHARE_VERSION.minimumProduction(), Feature.SHARE_VERSION.latestTesting()),
                 StreamsVersion.FEATURE_NAME, new SupportedVersionRange(Feature.STREAMS_VERSION.minimumProduction(), Feature.STREAMS_VERSION.latestTesting()),
                 TransactionVersion.FEATURE_NAME, new SupportedVersionRange(Feature.TRANSACTION_VERSION.minimumProduction(), Feature.TRANSACTION_VERSION.latestTesting()),

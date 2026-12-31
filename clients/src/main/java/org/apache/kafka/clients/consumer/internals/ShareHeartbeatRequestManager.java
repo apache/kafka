@@ -25,9 +25,9 @@ import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.ShareGroupHeartbeatRequest;
 import org.apache.kafka.common.requests.ShareGroupHeartbeatResponse;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Timer;
+import org.apache.kafka.common.utils.internals.LogContext;
 
 import java.util.ArrayList;
 import java.util.TreeSet;
@@ -62,7 +62,7 @@ public class ShareHeartbeatRequestManager extends AbstractHeartbeatRequestManage
             final Time time,
             final ConsumerConfig config,
             final CoordinatorRequestManager coordinatorRequestManager,
-            final SubscriptionState subscriptions,
+            final ShareSubscriptionState subscriptions,
             final ShareMembershipManager membershipManager,
             final BackgroundEventHandler backgroundEventHandler,
             final Metrics metrics) {
@@ -186,23 +186,18 @@ public class ShareHeartbeatRequestManager extends AbstractHeartbeatRequestManage
         return membershipManager;
     }
 
-    @Override
-    protected boolean shouldSendLeaveHeartbeatNow() {
-        return membershipManager().state() == MemberState.LEAVING;
-    }
-
     /**
      * Builds the heartbeat requests correctly, ensuring that all information is sent according to
      * the protocol, but subsequent requests do not send information which has not changed. This
      * is important to ensure that reconciliation completes successfully.
      */
     static class HeartbeatState {
-        private final SubscriptionState subscriptions;
+        private final ShareSubscriptionState subscriptions;
         private final ShareMembershipManager shareMembershipManager;
         private final SentFields sentFields;
 
         public HeartbeatState(
-                final SubscriptionState subscriptions,
+                final ShareSubscriptionState subscriptions,
                 final ShareMembershipManager shareMembershipManager) {
             this.subscriptions = subscriptions;
             this.shareMembershipManager = shareMembershipManager;

@@ -17,7 +17,9 @@
 package org.apache.kafka.tools.consumer;
 
 import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.GroupProtocol;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.MessageFormatter;
 import org.apache.kafka.common.TopicPartition;
@@ -26,8 +28,9 @@ import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
-import org.apache.kafka.common.utils.Exit;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.Timer;
+import org.apache.kafka.common.utils.internals.Exit;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -70,6 +73,7 @@ public class ConsoleConsumer {
     public static void run(ConsoleConsumerOptions opts) {
         messageCount = 0;
         Consumer<byte[], byte[]> consumer = new KafkaConsumer<>(opts.consumerProps(), new ByteArrayDeserializer(), new ByteArrayDeserializer());
+        maybePrintConsumerProtocolMessage(opts);
         ConsumerWrapper consumerWrapper = new ConsumerWrapper(opts, consumer);
 
         addShutdownHook(consumerWrapper, opts);
@@ -145,15 +149,34 @@ public class ConsoleConsumer {
         return gotError;
     }
 
+    static void maybePrintConsumerProtocolMessage(ConsoleConsumerOptions opts) {
+        // Skip if using manual partition assignment used (--partition)
+        if (opts.partitionArg().isPresent()) {
+            return;
+        }
+        String protocol = (String) opts.consumerProps().get(ConsumerConfig.GROUP_PROTOCOL_CONFIG);
+        if (protocol == null || GroupProtocol.CLASSIC.name().equalsIgnoreCase(protocol)) {
+            // Only print if INFO logging is not enabled (otherwise ClassicKafkaConsumer already logs it)
+            if (!LoggerFactory.getLogger("org.apache.kafka.clients.consumer.internals.ClassicKafkaConsumer").isInfoEnabled()) {
+                System.err.println("The consumer rebalance protocol (KIP-848) is production-ready! Set group.protocol=consumer to try it out. See https://kafka.apache.org/documentation/#consumer_rebalance_protocol");
+            }
+        }
+    }
+
     public static class ConsumerWrapper {
-        final Time time = Time.SYSTEM;
+        final Time time;
         final long timeoutMs;
         final Consumer<byte[], byte[]> consumer;
 
         Iterator<ConsumerRecord<byte[], byte[]>> recordIter = Collections.emptyIterator();
 
         public ConsumerWrapper(ConsoleConsumerOptions opts, Consumer<byte[], byte[]> consumer) {
+            this(opts, consumer, Time.SYSTEM);
+        }
+
+        ConsumerWrapper(ConsoleConsumerOptions opts, Consumer<byte[], byte[]> consumer, Time time) {
             this.consumer = consumer;
+            this.time = time;
             timeoutMs = opts.timeoutMs();
             Optional<String> topic = opts.topicArg();
 
@@ -192,10 +215,11 @@ public class ConsoleConsumer {
         }
 
         ConsumerRecord<byte[], byte[]> receive() {
-            long startTimeMs = time.milliseconds();
+            Timer timer = time.timer(timeoutMs);
             while (!recordIter.hasNext()) {
-                recordIter = consumer.poll(Duration.ofMillis(timeoutMs)).iterator();
-                if (!recordIter.hasNext() && (time.milliseconds() - startTimeMs > timeoutMs)) {
+                recordIter = consumer.poll(Duration.ofMillis(timer.remainingMs())).iterator();
+                timer.update();
+                if (!recordIter.hasNext() && timer.isExpired()) {
                     throw new TimeoutException();
                 }
             }

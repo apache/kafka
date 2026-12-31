@@ -23,14 +23,15 @@ import org.apache.kafka.clients.admin.FeatureUpdate;
 import org.apache.kafka.clients.admin.SupportedVersionRange;
 import org.apache.kafka.clients.admin.UpdateFeaturesOptions;
 import org.apache.kafka.clients.admin.UpdateFeaturesResult;
-import org.apache.kafka.common.utils.Exit;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.server.common.Feature;
 import org.apache.kafka.server.common.FeatureVersion;
 import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.util.CommandLineUtils;
 
 import net.sourceforge.argparse4j.ArgumentParsers;
+import net.sourceforge.argparse4j.helper.HelpScreenException;
 import net.sourceforge.argparse4j.impl.Arguments;
 import net.sourceforge.argparse4j.inf.ArgumentParser;
 import net.sourceforge.argparse4j.inf.ArgumentParserException;
@@ -38,7 +39,6 @@ import net.sourceforge.argparse4j.inf.MutuallyExclusiveGroup;
 import net.sourceforge.argparse4j.inf.Namespace;
 import net.sourceforge.argparse4j.inf.Subparser;
 import net.sourceforge.argparse4j.inf.Subparsers;
-import net.sourceforge.argparse4j.internal.HelpScreenException;
 
 import java.util.HashMap;
 import java.util.List;
@@ -74,10 +74,11 @@ public class FeatureCommand {
 
     static void execute(String... args) throws Exception {
         ArgumentParser parser = ArgumentParsers
-                .newArgumentParser("kafka-features")
+                .newFor("kafka-features")
+                .build()
                 .defaultHelp(true)
                 .description("This tool manages feature flags in Kafka.");
-        MutuallyExclusiveGroup bootstrapGroup = parser.addMutuallyExclusiveGroup().required(true);
+        MutuallyExclusiveGroup bootstrapGroup = parser.addMutuallyExclusiveGroup();
         bootstrapGroup.addArgument("--bootstrap-server")
                 .help("A comma-separated list of host:port pairs to use for establishing the connection to the Kafka cluster.");
         bootstrapGroup.addArgument("--bootstrap-controller")
@@ -93,14 +94,27 @@ public class FeatureCommand {
         addVersionMappingParser(subparsers);
         addFeatureDependenciesParser(subparsers);
 
-        Namespace namespace = parser.parseArgsOrFail(args);
+        Namespace namespace = parser.parseArgs(args);
         String command = namespace.getString("command");
+        if (command.equals("version-mapping")) {
+            handleVersionMapping(namespace, Feature.PRODUCTION_FEATURES);
+            return;
+        } else if (command.equals("feature-dependencies")) {
+            handleFeatureDependencies(namespace, Feature.PRODUCTION_FEATURES);
+            return;
+        }
         String configPath = namespace.getString("command_config");
         Properties properties = (configPath == null) ? new Properties() : Utils.loadProps(configPath);
 
-        CommandLineUtils.initializeBootstrapProperties(properties,
-            Optional.ofNullable(namespace.getString("bootstrap_server")),
-            Optional.ofNullable(namespace.getString("bootstrap_controller")));
+        try {
+            CommandLineUtils.initializeBootstrapProperties(properties,
+                    Optional.ofNullable(namespace.getString("bootstrap_server")),
+                    Optional.ofNullable(namespace.getString("bootstrap_controller")));
+        } catch (Exception e) {
+            // bootstrap_server and bootstrap_controller are in a mutually exclusive group,
+            // so the exception happens only when both of them are missing
+            throw new ArgumentParserException(e.getMessage(), parser);
+        }
 
         try (Admin adminClient = Admin.create(properties)) {
             switch (command) {
@@ -115,12 +129,6 @@ public class FeatureCommand {
                     break;
                 case "disable":
                     handleDisable(namespace, adminClient);
-                    break;
-                case "version-mapping":
-                    handleVersionMapping(namespace, Feature.PRODUCTION_FEATURES);
-                    break;
-                case "feature-dependencies":
-                    handleFeatureDependencies(namespace, Feature.PRODUCTION_FEATURES);
                     break;
                 default:
                     throw new TerseException("Unknown command " + command);
@@ -241,7 +249,7 @@ public class FeatureCommand {
         featureMetadata.supportedFeatures().keySet().stream().sorted().forEach(feature -> {
             short finalizedLevel = (featureMetadata.finalizedFeatures().get(feature) == null) ? 0 : featureMetadata.finalizedFeatures().get(feature).maxVersionLevel();
             SupportedVersionRange range = featureMetadata.supportedFeatures().get(feature);
-            System.out.printf("Feature: %s\tSupportedMinVersion: %s\tSupportedMaxVersion: %s\tFinalizedVersionLevel: %s\tEpoch: %s%n",
+            System.out.printf("Feature: %-40s  SupportedMinVersion: %-15s  SupportedMaxVersion: %-15s  FinalizedVersionLevel: %-15s  Epoch: %s%n",
                     feature,
                     levelToString(feature, range.minVersion()),
                     levelToString(feature, range.maxVersion()),

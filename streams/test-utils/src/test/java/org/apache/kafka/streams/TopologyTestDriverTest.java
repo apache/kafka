@@ -24,13 +24,20 @@ import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.Deserializer;
+import org.apache.kafka.common.serialization.DoubleDeserializer;
+import org.apache.kafka.common.serialization.DoubleSerializer;
+import org.apache.kafka.common.serialization.IntegerDeserializer;
+import org.apache.kafka.common.serialization.IntegerSerializer;
 import org.apache.kafka.common.serialization.LongDeserializer;
 import org.apache.kafka.common.serialization.LongSerializer;
 import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.common.serialization.Serializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
+import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.streams.errors.ProcessorStateException;
+import org.apache.kafka.streams.errors.StreamsException;
 import org.apache.kafka.streams.errors.TopologyException;
 import org.apache.kafka.streams.kstream.Consumed;
 import org.apache.kafka.streams.kstream.KTable;
@@ -39,6 +46,7 @@ import org.apache.kafka.streams.kstream.TableJoined;
 import org.apache.kafka.streams.processor.PunctuationType;
 import org.apache.kafka.streams.processor.Punctuator;
 import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.StateStoreContext;
 import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.api.Processor;
 import org.apache.kafka.streams.processor.api.ProcessorContext;
@@ -49,6 +57,7 @@ import org.apache.kafka.streams.state.KeyValueBytesStoreSupplier;
 import org.apache.kafka.streams.state.KeyValueIterator;
 import org.apache.kafka.streams.state.KeyValueStore;
 import org.apache.kafka.streams.state.Stores;
+import org.apache.kafka.streams.state.internals.InMemoryKeyValueStore;
 import org.apache.kafka.streams.state.internals.KeyValueStoreBuilder;
 import org.apache.kafka.streams.test.TestRecord;
 import org.apache.kafka.test.TestUtils;
@@ -72,20 +81,17 @@ import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 import static org.apache.kafka.common.utils.Utils.mkEntry;
 import static org.apache.kafka.common.utils.Utils.mkMap;
 import static org.apache.kafka.common.utils.Utils.mkProperties;
-import static org.hamcrest.CoreMatchers.equalTo;
-import static org.hamcrest.CoreMatchers.hasItem;
-import static org.hamcrest.CoreMatchers.is;
-import static org.hamcrest.CoreMatchers.notNullValue;
-import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -386,7 +392,6 @@ public abstract class TopologyTestDriverTest {
                 () -> new Processor<Object, Object, Void, Void>() {
                     KeyValueStore<Object, Object> store;
 
-                    @SuppressWarnings("unchecked")
                     @Override
                     public void init(final ProcessorContext<Void, Void> context) {
                         store = context.getStateStore(sourceTopicName + "-globalStore");
@@ -421,18 +426,33 @@ public abstract class TopologyTestDriverTest {
 
     @Test
     public void shouldNotRequireParameters() {
-        new TopologyTestDriver(setupSingleProcessorTopology(), config);
+        new TopologyTestDriverBuilder(setupSingleProcessorTopology())
+            .withConfig(config)
+            .build();
+    }
+
+    @Test
+    public void shouldThrowWhenConfigIsNull() {
+        final NullPointerException exception = assertThrows(
+                NullPointerException.class,
+                () -> new TopologyTestDriverBuilder(setupSingleProcessorTopology())
+                    .withConfig(null));
+        assertEquals("config cannot be null", exception.getMessage());
     }
 
     @Test
     public void shouldInitProcessor() {
-        testDriver = new TopologyTestDriver(setupSingleProcessorTopology(), config);
+        testDriver = new TopologyTestDriverBuilder(setupSingleProcessorTopology())
+            .withConfig(config)
+            .build();
         assertTrue(mockProcessors.get(0).initialized);
     }
 
     @Test
     public void shouldCloseProcessor() {
-        testDriver = new TopologyTestDriver(setupSingleProcessorTopology(), config);
+        testDriver = new TopologyTestDriverBuilder(setupSingleProcessorTopology())
+            .withConfig(config)
+            .build();
         testDriver.close();
         assertTrue(mockProcessors.get(0).closed);
         // As testDriver is already closed, bypassing @AfterEach tearDown testDriver.close().
@@ -440,8 +460,189 @@ public abstract class TopologyTestDriverTest {
     }
 
     @Test
+    public void shouldCloseStateStoreAndKeepTaskDirectoryWhenProcessorFailsToInitialize() {
+        final Topology topology = new Topology();
+        topology.addSource("source", SOURCE_TOPIC_1);
+        topology.addProcessor("processor", failingProcessorSupplier("store"), "source");
+        topology.addStateStore(
+            Stores.keyValueStoreBuilder(Stores.persistentKeyValueStore("store"), Serdes.String(), Serdes.Long()),
+            "processor");
+
+        assertThrows(StreamsException.class, () -> new TopologyTestDriverBuilder(topology).withConfig(config).build());
+
+        assertFalse(store.isOpen());
+        assertTrue(taskDirectory().exists());
+    }
+
+    @Test
+    public void shouldCloseStateStoreWhenAnotherStateStoreFailsToInitialize() {
+        final Topology topology = new Topology();
+        topology.addSource("source", SOURCE_TOPIC_1);
+        topology.addProcessor("processor", new MockProcessorSupplier(), "source");
+        topology.addStateStore(
+            // under exactly-once, a store with a changelog and without a committed offset makes the task corrupted
+            Stores.keyValueStoreBuilder(Stores.persistentKeyValueStore("store"), Serdes.String(), Serdes.Long())
+                .withLoggingDisabled(),
+            "processor");
+        final Topology failingTopology = new Topology();
+        failingTopology.addSource("source", SOURCE_TOPIC_1);
+        failingTopology.addProcessor("processor", new MockProcessorSupplier(), "source");
+        failingTopology.addStateStore(
+            Stores.keyValueStoreBuilder(Stores.persistentKeyValueStore("store"), Serdes.String(), Serdes.Long())
+                .withLoggingDisabled(),
+            "processor");
+        // the store of a later processor is initialized later, here after the first store has been opened
+        failingTopology.addProcessor("failingProcessor", new MockProcessorSupplier(), "source");
+        failingTopology.addStateStore(
+            Stores.keyValueStoreBuilder(
+                storeSupplier(() -> new InMemoryKeyValueStore("failingStore") {
+                    @Override
+                    public void init(final StateStoreContext stateStoreContext, final StateStore root) {
+                        throw new ProcessorStateException("failed to initialize");
+                    }
+                }),
+                Serdes.String(),
+                Serdes.Long()),
+            "failingProcessor");
+
+        assertThrows(
+            ProcessorStateException.class,
+            () -> new TopologyTestDriverBuilder(failingTopology).withConfig(config).build());
+
+        assertTrue(storeDirectory("store").exists());
+        // RocksDB lets a store be opened again only once it has been closed
+        testDriver = new TopologyTestDriverBuilder(topology).withConfig(config).build();
+    }
+
+    @Test
+    public void shouldKeepStateOfOpenDriverWhenConstructionOfAnotherDriverFails() {
+        final Topology topology = new Topology();
+        topology.addSource("source", SOURCE_TOPIC_1);
+        topology.addProcessor("processor", new MockProcessorSupplier(), "source");
+        topology.addStateStore(
+            Stores.keyValueStoreBuilder(Stores.persistentKeyValueStore("store"), Serdes.String(), Serdes.Long()),
+            "processor");
+        testDriver = new TopologyTestDriverBuilder(topology).withConfig(config).build();
+
+        // the store of the open driver holds the lock of RocksDB
+        assertThrows(ProcessorStateException.class, () -> new TopologyTestDriverBuilder(topology).withConfig(config).build());
+
+        assertTrue(storeDirectory("store").exists());
+    }
+
+    @Test
+    public void shouldCloseGlobalStateStoreWhenProcessorFailsToInitializeOnRestore() {
+        final Topology topology = new Topology();
+        topology.addGlobalStore(
+            Stores.keyValueStoreBuilder(Stores.persistentKeyValueStore("globalStore"), Serdes.String(), Serdes.Long())
+                .withLoggingDisabled(),
+            "source",
+            new StringDeserializer(),
+            new LongDeserializer(),
+            SOURCE_TOPIC_1,
+            "processor",
+            failingProcessorSupplier("globalStore"));
+
+        assertThrows(IllegalStateException.class, () -> new TopologyTestDriverBuilder(topology).withConfig(config).build());
+
+        assertFalse(store.isOpen());
+    }
+
+    @Test
+    public void shouldCloseGlobalStateStoreWhenStateStoreFailsToClose() {
+        final AtomicReference<StateStore> globalStore = new AtomicReference<>();
+        final Topology topology = new Topology();
+        topology.addGlobalStore(
+            Stores.keyValueStoreBuilder(Stores.persistentKeyValueStore("globalStore"), Serdes.String(), Serdes.Long())
+                .withLoggingDisabled(),
+            "globalSource",
+            new StringDeserializer(),
+            new LongDeserializer(),
+            SOURCE_TOPIC_2,
+            "globalProcessor",
+            () -> new Processor<String, Long, Void, Void>() {
+                @Override
+                public void init(final ProcessorContext<Void, Void> context) {
+                    globalStore.set(context.getStateStore("globalStore"));
+                }
+
+                @Override
+                public void process(final Record<String, Long> record) {
+                }
+            });
+        topology.addSource("source", SOURCE_TOPIC_1);
+        topology.addProcessor("processor", failingProcessorSupplier("store"), "source");
+        topology.addStateStore(
+            Stores.keyValueStoreBuilder(
+                storeSupplier(() -> new InMemoryKeyValueStore("store") {
+                    @Override
+                    public void close() {
+                        throw new ProcessorStateException("failed to close");
+                    }
+                }),
+                Serdes.String(),
+                Serdes.Long()),
+            "processor");
+
+        final StreamsException exception = assertThrows(
+            StreamsException.class,
+            () -> new TopologyTestDriverBuilder(topology).withConfig(config).build());
+
+        assertInstanceOf(IllegalStateException.class, exception.getCause());
+        assertEquals(1, exception.getSuppressed().length);
+        assertInstanceOf(ProcessorStateException.class, exception.getSuppressed()[0]);
+        assertFalse(globalStore.get().isOpen());
+    }
+
+    // the only task of the TopologyTestDriver is 0_0
+    private File taskDirectory() {
+        final File applicationDirectory = new File(
+            config.getProperty(StreamsConfig.STATE_DIR_CONFIG),
+            config.getProperty(StreamsConfig.APPLICATION_ID_CONFIG));
+        return new File(applicationDirectory, "0_0");
+    }
+
+    private File storeDirectory(final String storeName) {
+        return new File(taskDirectory(), "rocksdb" + File.separator + storeName);
+    }
+
+    private static KeyValueBytesStoreSupplier storeSupplier(final Supplier<KeyValueStore<Bytes, byte[]>> store) {
+        return new KeyValueBytesStoreSupplier() {
+            @Override
+            public String name() {
+                return store.get().name();
+            }
+
+            @Override
+            public KeyValueStore<Bytes, byte[]> get() {
+                return store.get();
+            }
+
+            @Override
+            public String metricsScope() {
+                return "in-memory";
+            }
+        };
+    }
+
+    // the processor keeps the store it is connected to, as its failure leaves the test without a driver to get it from
+    private ProcessorSupplier<String, Long, Void, Void> failingProcessorSupplier(final String storeName) {
+        return () -> new Processor<>() {
+            @Override
+            public void init(final ProcessorContext<Void, Void> context) {
+                store = context.getStateStore(storeName);
+                throw new IllegalStateException("failed to initialize");
+            }
+
+            @Override
+            public void process(final Record<String, Long> record) {
+            }
+        };
+    }
+
+    @Test
     public void shouldThrowForUnknownTopic() {
-        testDriver = new TopologyTestDriver(new Topology());
+        testDriver = new TopologyTestDriverBuilder(new Topology()).build();
         assertThrows(
             IllegalArgumentException.class,
             () -> testDriver.pipeRecord(
@@ -455,7 +656,7 @@ public abstract class TopologyTestDriverTest {
 
     @Test
     public void shouldThrowForMissingTime() {
-        testDriver = new TopologyTestDriver(new Topology());
+        testDriver = new TopologyTestDriverBuilder(new Topology()).build();
         assertThrows(
             IllegalStateException.class,
             () -> testDriver.pipeRecord(
@@ -468,7 +669,9 @@ public abstract class TopologyTestDriverTest {
 
     @Test
     public void shouldThrowNoSuchElementExceptionForUnusedOutputTopicWithDynamicRouting() {
-        testDriver = new TopologyTestDriver(setupSourceSinkTopology(), config);
+        testDriver = new TopologyTestDriverBuilder(setupSourceSinkTopology())
+            .withConfig(config)
+            .build();
         final TestOutputTopic<String, String> outputTopic = new TestOutputTopic<>(
             testDriver,
             "unused-topic",
@@ -482,43 +685,46 @@ public abstract class TopologyTestDriverTest {
 
     @Test
     public void shouldCaptureSinkTopicNamesIfWrittenInto() {
-        testDriver = new TopologyTestDriver(setupSourceSinkTopology(), config);
+        testDriver = new TopologyTestDriverBuilder(setupSourceSinkTopology())
+            .withConfig(config)
+            .build();
 
-        assertThat(testDriver.producedTopicNames(), is(Collections.emptySet()));
+        assertEquals(Collections.emptySet(), testDriver.producedTopicNames());
 
         pipeRecord(SOURCE_TOPIC_1, testRecord1);
-        assertThat(testDriver.producedTopicNames(), hasItem(SINK_TOPIC_1));
+        assertTrue(testDriver.producedTopicNames().contains(SINK_TOPIC_1));
     }
 
     @Test
     public void shouldCaptureInternalTopicNamesIfWrittenInto() {
-        testDriver = new TopologyTestDriver(
-            setupTopologyWithInternalTopic("table1", "table2", "join"),
-            config
-        );
+        testDriver = new TopologyTestDriverBuilder(
+            setupTopologyWithInternalTopic("table1", "table2", "join"))
+                .withConfig(config)
+                .build();
 
-        assertThat(testDriver.producedTopicNames(), is(Collections.emptySet()));
+
+        assertEquals(Collections.emptySet(), testDriver.producedTopicNames());
 
         pipeRecord(SOURCE_TOPIC_1, testRecord1);
-        assertThat(
-            testDriver.producedTopicNames(),
-            equalTo(Set.of(
+        assertEquals(
+            Set.of(
                 config.getProperty(StreamsConfig.APPLICATION_ID_CONFIG) + "-table1-repartition",
                 config.getProperty(StreamsConfig.APPLICATION_ID_CONFIG) + "-table1-changelog"
-            ))
+            ),
+            testDriver.producedTopicNames()
         );
 
         pipeRecord(SOURCE_TOPIC_2, testRecord1);
-        assertThat(
-            testDriver.producedTopicNames(),
-            equalTo(Set.of(
+        assertEquals(
+            Set.of(
                 config.getProperty(StreamsConfig.APPLICATION_ID_CONFIG) + "-table1-repartition",
                 config.getProperty(StreamsConfig.APPLICATION_ID_CONFIG) + "-table1-changelog",
                 config.getProperty(StreamsConfig.APPLICATION_ID_CONFIG) + "-table2-changelog",
                 config.getProperty(StreamsConfig.APPLICATION_ID_CONFIG) + "-join-subscription-registration-topic",
                 config.getProperty(StreamsConfig.APPLICATION_ID_CONFIG) + "-join-subscription-store-changelog",
                 config.getProperty(StreamsConfig.APPLICATION_ID_CONFIG) + "-join-subscription-response-topic"
-            ))
+            ),
+            testDriver.producedTopicNames()
         );
     }
 
@@ -528,20 +734,24 @@ public abstract class TopologyTestDriverTest {
         builder.globalTable(SOURCE_TOPIC_1, Materialized.as("globalTable"));
         builder.stream(SOURCE_TOPIC_2).to(SOURCE_TOPIC_1);
 
-        testDriver = new TopologyTestDriver(builder.build(), config);
+        testDriver = new TopologyTestDriverBuilder(builder.build())
+            .withConfig(config)
+            .build();
 
-        assertThat(testDriver.producedTopicNames(), is(Collections.emptySet()));
+        assertEquals(Collections.emptySet(), testDriver.producedTopicNames());
 
         pipeRecord(SOURCE_TOPIC_2, testRecord1);
-        assertThat(
-            testDriver.producedTopicNames(),
-            equalTo(Collections.singleton(SOURCE_TOPIC_1))
+        assertEquals(
+            Collections.singleton(SOURCE_TOPIC_1),
+            testDriver.producedTopicNames()
         );
     }
 
     @Test
     public void shouldProcessRecordForTopic() {
-        testDriver = new TopologyTestDriver(setupSourceSinkTopology(), config);
+        testDriver = new TopologyTestDriverBuilder(setupSourceSinkTopology())
+            .withConfig(config)
+            .build();
 
         pipeRecord(SOURCE_TOPIC_1, testRecord1);
         final ProducerRecord<byte[], byte[]> outputRecord = testDriver.readRecord(SINK_TOPIC_1);
@@ -553,7 +763,9 @@ public abstract class TopologyTestDriverTest {
 
     @Test
     public void shouldSetRecordMetadata() {
-        testDriver = new TopologyTestDriver(setupSingleProcessorTopology(), config);
+        testDriver = new TopologyTestDriverBuilder(setupSingleProcessorTopology())
+            .withConfig(config)
+            .build();
 
         pipeRecord(SOURCE_TOPIC_1, testRecord1);
 
@@ -563,7 +775,7 @@ public abstract class TopologyTestDriverTest {
         final TTDTestRecord record = processedRecords.get(0);
         final TTDTestRecord expectedResult = new TTDTestRecord(SOURCE_TOPIC_1, testRecord1, 0L);
 
-        assertThat(record, equalTo(expectedResult));
+        assertEquals(expectedResult, record);
     }
 
     private void pipeRecord(final String topic, final TestRecord<byte[], byte[]> record) {
@@ -573,7 +785,9 @@ public abstract class TopologyTestDriverTest {
 
     @Test
     public void shouldSendRecordViaCorrectSourceTopic() {
-        testDriver = new TopologyTestDriver(setupMultipleSourceTopology(SOURCE_TOPIC_1, SOURCE_TOPIC_2), config);
+        testDriver = new TopologyTestDriverBuilder(setupMultipleSourceTopology(SOURCE_TOPIC_1, SOURCE_TOPIC_2))
+            .withConfig(config)
+            .build();
 
         final List<TTDTestRecord> processedRecords1 = mockProcessors.get(0).processedRecords;
         final List<TTDTestRecord> processedRecords2 = mockProcessors.get(1).processedRecords;
@@ -590,7 +804,7 @@ public abstract class TopologyTestDriverTest {
 
         TTDTestRecord record = processedRecords1.get(0);
         TTDTestRecord expectedResult = new TTDTestRecord(key1, value1, headers, timestamp1, 0L, SOURCE_TOPIC_1);
-        assertThat(record, equalTo(expectedResult));
+        assertEquals(expectedResult, record);
 
         inputTopic2.pipeInput(new TestRecord<>(key2, value2, Instant.ofEpochMilli(timestamp2)));
 
@@ -599,9 +813,10 @@ public abstract class TopologyTestDriverTest {
 
         record = processedRecords2.get(0);
         expectedResult = new TTDTestRecord(key2, value2, new RecordHeaders((Iterable<Header>) null), timestamp2, 0L, SOURCE_TOPIC_2);
-        assertThat(record, equalTo(expectedResult));
+        assertEquals(expectedResult, record);
     }
 
+    @SuppressWarnings("resource")
     @Test
     public void shouldUseSourceSpecificDeserializers() {
         final Topology topology = new Topology();
@@ -610,27 +825,27 @@ public abstract class TopologyTestDriverTest {
         final String sourceName2 = "source-2";
         final String processor = "processor";
 
-        topology.addSource(sourceName1, Serdes.Long().deserializer(), Serdes.String().deserializer(), SOURCE_TOPIC_1);
-        topology.addSource(sourceName2, Serdes.Integer().deserializer(), Serdes.Double().deserializer(), SOURCE_TOPIC_2);
+        topology.addSource(sourceName1, new LongDeserializer(), new StringDeserializer(), SOURCE_TOPIC_1);
+        topology.addSource(sourceName2, new IntegerDeserializer(), new DoubleDeserializer(), SOURCE_TOPIC_2);
         topology.addProcessor(processor, new MockProcessorSupplier(), sourceName1, sourceName2);
         topology.addSink(
             "sink",
             SINK_TOPIC_1,
             (topic, data) -> {
                 if (data instanceof Long) {
-                    return Serdes.Long().serializer().serialize(topic, (Long) data);
+                    return new LongSerializer().serialize(topic, (Long) data);
                 }
-                return Serdes.Integer().serializer().serialize(topic, (Integer) data);
+                return new IntegerSerializer().serialize(topic, (Integer) data);
             },
             (topic, data) -> {
                 if (data instanceof String) {
-                    return Serdes.String().serializer().serialize(topic, (String) data);
+                    return new StringSerializer().serialize(topic, (String) data);
                 }
-                return Serdes.Double().serializer().serialize(topic, (Double) data);
+                return new DoubleSerializer().serialize(topic, (Double) data);
             },
             processor);
 
-        testDriver = new TopologyTestDriver(topology);
+        testDriver = new TopologyTestDriverBuilder(topology).build();
 
         final Long source1Key = 42L;
         final String source1Value = "anyString";
@@ -642,28 +857,30 @@ public abstract class TopologyTestDriverTest {
 
         testDriver.pipeRecord(SOURCE_TOPIC_1,
                 consumerRecord1,
-                Serdes.Long().serializer(),
-                Serdes.String().serializer(),
+                new LongSerializer(),
+                new StringSerializer(),
                 Instant.now());
         final TestRecord<Long, String> result1 =
-            testDriver.readRecord(SINK_TOPIC_1, Serdes.Long().deserializer(), Serdes.String().deserializer());
-        assertThat(result1.getKey(), equalTo(source1Key));
-        assertThat(result1.getValue(), equalTo(source1Value));
+            testDriver.readRecord(SINK_TOPIC_1, new LongDeserializer(), new StringDeserializer());
+        assertEquals(source1Key, result1.getKey());
+        assertEquals(source1Value, result1.getValue());
 
         testDriver.pipeRecord(SOURCE_TOPIC_2,
                 consumerRecord2,
-                Serdes.Integer().serializer(),
-                Serdes.Double().serializer(),
+                new IntegerSerializer(),
+                new DoubleSerializer(),
                 Instant.now());
         final TestRecord<Integer, Double> result2 =
-            testDriver.readRecord(SINK_TOPIC_1, Serdes.Integer().deserializer(), Serdes.Double().deserializer());
-        assertThat(result2.getKey(), equalTo(source2Key));
-        assertThat(result2.getValue(), equalTo(source2Value));
+            testDriver.readRecord(SINK_TOPIC_1, new IntegerDeserializer(), new DoubleDeserializer());
+        assertEquals(source2Key, result2.getKey());
+        assertEquals(source2Value, result2.getValue());
     }
 
     @Test
     public void shouldPassRecordHeadersIntoSerializersAndDeserializers() {
-        testDriver = new TopologyTestDriver(setupSourceSinkTopology(), config);
+        testDriver = new TopologyTestDriverBuilder(setupSourceSinkTopology())
+            .withConfig(config)
+            .build();
 
         final AtomicBoolean passedHeadersToKeySerializer = new AtomicBoolean(false);
         final AtomicBoolean passedHeadersToValueSerializer = new AtomicBoolean(false);
@@ -705,10 +922,10 @@ public abstract class TopologyTestDriverTest {
         inputTopic.pipeInput(testRecord1);
         outputTopic.readRecord();
 
-        assertThat(passedHeadersToKeySerializer.get(), equalTo(true));
-        assertThat(passedHeadersToValueSerializer.get(), equalTo(true));
-        assertThat(passedHeadersToKeyDeserializer.get(), equalTo(true));
-        assertThat(passedHeadersToValueDeserializer.get(), equalTo(true));
+        assertTrue(passedHeadersToKeySerializer.get());
+        assertTrue(passedHeadersToValueSerializer.get());
+        assertTrue(passedHeadersToKeyDeserializer.get());
+        assertTrue(passedHeadersToValueDeserializer.get());
     }
 
     @Test
@@ -718,12 +935,12 @@ public abstract class TopologyTestDriverTest {
         final String sourceName1 = "source-1";
         final String sourceName2 = "source-2";
 
-        topology.addSource(sourceName1, Serdes.Long().deserializer(), Serdes.String().deserializer(), SOURCE_TOPIC_1);
-        topology.addSource(sourceName2, Serdes.Integer().deserializer(), Serdes.Double().deserializer(), SOURCE_TOPIC_2);
-        topology.addSink("sink-1", SINK_TOPIC_1, Serdes.Long().serializer(), Serdes.String().serializer(), sourceName1);
-        topology.addSink("sink-2", SINK_TOPIC_2, Serdes.Integer().serializer(), Serdes.Double().serializer(), sourceName2);
+        topology.addSource(sourceName1, new LongDeserializer(), new StringDeserializer(), SOURCE_TOPIC_1);
+        topology.addSource(sourceName2, new IntegerDeserializer(), new DoubleDeserializer(), SOURCE_TOPIC_2);
+        topology.addSink("sink-1", SINK_TOPIC_1, new LongSerializer(), new StringSerializer(), sourceName1);
+        topology.addSink("sink-2", SINK_TOPIC_2, new IntegerSerializer(), new DoubleSerializer(), sourceName2);
 
-        testDriver = new TopologyTestDriver(topology);
+        testDriver = new TopologyTestDriverBuilder(topology).build();
 
         final Long source1Key = 42L;
         final String source1Value = "anyString";
@@ -735,28 +952,30 @@ public abstract class TopologyTestDriverTest {
 
         testDriver.pipeRecord(SOURCE_TOPIC_1,
                 consumerRecord1,
-                Serdes.Long().serializer(),
-                Serdes.String().serializer(),
+                new LongSerializer(),
+                new StringSerializer(),
                 Instant.now());
         final TestRecord<Long, String> result1 =
-                testDriver.readRecord(SINK_TOPIC_1, Serdes.Long().deserializer(), Serdes.String().deserializer());
-        assertThat(result1.getKey(), equalTo(source1Key));
-        assertThat(result1.getValue(), equalTo(source1Value));
+                testDriver.readRecord(SINK_TOPIC_1, new LongDeserializer(), new StringDeserializer());
+        assertEquals(source1Key, result1.getKey());
+        assertEquals(source1Value, result1.getValue());
 
         testDriver.pipeRecord(SOURCE_TOPIC_2,
                 consumerRecord2,
-                Serdes.Integer().serializer(),
-                Serdes.Double().serializer(),
+                new IntegerSerializer(),
+                new DoubleSerializer(),
                 Instant.now());
         final TestRecord<Integer, Double> result2 =
-                testDriver.readRecord(SINK_TOPIC_2, Serdes.Integer().deserializer(), Serdes.Double().deserializer());
-        assertThat(result2.getKey(), equalTo(source2Key));
-        assertThat(result2.getValue(), equalTo(source2Value));
+                testDriver.readRecord(SINK_TOPIC_2, new IntegerDeserializer(), new DoubleDeserializer());
+        assertEquals(source2Key, result2.getKey());
+        assertEquals(source2Value, result2.getValue());
     }
 
     @Test
     public void shouldForwardRecordsFromSubtopologyToSubtopology() {
-        testDriver = new TopologyTestDriver(setupTopologyWithTwoSubtopologies(), config);
+        testDriver = new TopologyTestDriverBuilder(setupTopologyWithTwoSubtopologies())
+            .withConfig(config)
+            .build();
 
         pipeRecord(SOURCE_TOPIC_1, testRecord1);
 
@@ -773,7 +992,7 @@ public abstract class TopologyTestDriverTest {
 
     @Test
     public void shouldPopulateGlobalStore() {
-        testDriver = new TopologyTestDriver(setupGlobalStoreTopology(SOURCE_TOPIC_1), config);
+        testDriver = new TopologyTestDriverBuilder(setupGlobalStoreTopology(SOURCE_TOPIC_1)).withConfig(config).build();
 
         final KeyValueStore<byte[], byte[]> globalStore = testDriver.getKeyValueStore(SOURCE_TOPIC_1 + "-globalStore");
         assertNotNull(globalStore);
@@ -781,85 +1000,87 @@ public abstract class TopologyTestDriverTest {
 
         pipeRecord(SOURCE_TOPIC_1, testRecord1);
 
-        assertThat(globalStore.get(testRecord1.key()), is(testRecord1.value()));
+        assertEquals(testRecord1.value(), globalStore.get(testRecord1.key()));
     }
 
     @Test
     public void shouldPunctuateOnStreamsTime() {
         final MockPunctuator mockPunctuator = new MockPunctuator();
-        testDriver = new TopologyTestDriver(
-            setupSingleProcessorTopology(10L, PunctuationType.STREAM_TIME, mockPunctuator),
-            config
-        );
+        testDriver = new TopologyTestDriverBuilder(
+            setupSingleProcessorTopology(10L, PunctuationType.STREAM_TIME, mockPunctuator))
+                .withConfig(config)
+                .build();
 
         final List<Long> expectedPunctuations = new LinkedList<>();
 
         expectedPunctuations.add(42L);
         pipeRecord(SOURCE_TOPIC_1, new TestRecord<>(key1, value1, null, 42L));
-        assertThat(mockPunctuator.punctuatedAt, equalTo(expectedPunctuations));
+        assertEquals(expectedPunctuations, mockPunctuator.punctuatedAt);
 
         pipeRecord(SOURCE_TOPIC_1, new TestRecord<>(key1, value1, null, 42L));
-        assertThat(mockPunctuator.punctuatedAt, equalTo(expectedPunctuations));
+        assertEquals(expectedPunctuations, mockPunctuator.punctuatedAt);
 
         expectedPunctuations.add(51L);
         pipeRecord(SOURCE_TOPIC_1, new TestRecord<>(key1, value1, null, 51L));
-        assertThat(mockPunctuator.punctuatedAt, equalTo(expectedPunctuations));
+        assertEquals(expectedPunctuations, mockPunctuator.punctuatedAt);
 
         pipeRecord(SOURCE_TOPIC_1, new TestRecord<>(key1, value1, null, 52L));
-        assertThat(mockPunctuator.punctuatedAt, equalTo(expectedPunctuations));
+        assertEquals(expectedPunctuations, mockPunctuator.punctuatedAt);
 
         expectedPunctuations.add(61L);
         pipeRecord(SOURCE_TOPIC_1, new TestRecord<>(key1, value1, null, 61L));
-        assertThat(mockPunctuator.punctuatedAt, equalTo(expectedPunctuations));
+        assertEquals(expectedPunctuations, mockPunctuator.punctuatedAt);
 
         pipeRecord(SOURCE_TOPIC_1, new TestRecord<>(key1, value1, null, 65L));
-        assertThat(mockPunctuator.punctuatedAt, equalTo(expectedPunctuations));
+        assertEquals(expectedPunctuations, mockPunctuator.punctuatedAt);
 
         expectedPunctuations.add(71L);
         pipeRecord(SOURCE_TOPIC_1, new TestRecord<>(key1, value1, null, 71L));
-        assertThat(mockPunctuator.punctuatedAt, equalTo(expectedPunctuations));
+        assertEquals(expectedPunctuations, mockPunctuator.punctuatedAt);
 
         pipeRecord(SOURCE_TOPIC_1, new TestRecord<>(key1, value1, null, 72L));
-        assertThat(mockPunctuator.punctuatedAt, equalTo(expectedPunctuations));
+        assertEquals(expectedPunctuations, mockPunctuator.punctuatedAt);
 
         expectedPunctuations.add(95L);
         pipeRecord(SOURCE_TOPIC_1, new TestRecord<>(key1, value1, null, 95L));
-        assertThat(mockPunctuator.punctuatedAt, equalTo(expectedPunctuations));
+        assertEquals(expectedPunctuations, mockPunctuator.punctuatedAt);
 
         expectedPunctuations.add(101L);
         pipeRecord(SOURCE_TOPIC_1, new TestRecord<>(key1, value1, null, 101L));
-        assertThat(mockPunctuator.punctuatedAt, equalTo(expectedPunctuations));
+        assertEquals(expectedPunctuations, mockPunctuator.punctuatedAt);
 
         pipeRecord(SOURCE_TOPIC_1, new TestRecord<>(key1, value1, null, 102L));
-        assertThat(mockPunctuator.punctuatedAt, equalTo(expectedPunctuations));
+        assertEquals(expectedPunctuations, mockPunctuator.punctuatedAt);
     }
 
     @Test
     public void shouldPunctuateOnWallClockTime() {
         final MockPunctuator mockPunctuator = new MockPunctuator();
-        testDriver = new TopologyTestDriver(
-            setupSingleProcessorTopology(10L, PunctuationType.WALL_CLOCK_TIME, mockPunctuator),
-            config, Instant.ofEpochMilli(0L));
+        testDriver = new TopologyTestDriverBuilder(
+            setupSingleProcessorTopology(10L, PunctuationType.WALL_CLOCK_TIME, mockPunctuator))
+                .withConfig(config)
+                .withInitialWallClockTime(Instant.ofEpochMilli(0L))
+                .build();
 
         final List<Long> expectedPunctuations = new LinkedList<>();
 
         testDriver.advanceWallClockTime(Duration.ofMillis(5L));
-        assertThat(mockPunctuator.punctuatedAt, equalTo(expectedPunctuations));
+        assertEquals(expectedPunctuations, mockPunctuator.punctuatedAt);
 
         expectedPunctuations.add(14L);
         testDriver.advanceWallClockTime(Duration.ofMillis(9L));
-        assertThat(mockPunctuator.punctuatedAt, equalTo(expectedPunctuations));
+        assertEquals(expectedPunctuations, mockPunctuator.punctuatedAt);
 
         testDriver.advanceWallClockTime(Duration.ofMillis(1L));
-        assertThat(mockPunctuator.punctuatedAt, equalTo(expectedPunctuations));
+        assertEquals(expectedPunctuations, mockPunctuator.punctuatedAt);
 
         expectedPunctuations.add(35L);
         testDriver.advanceWallClockTime(Duration.ofMillis(20L));
-        assertThat(mockPunctuator.punctuatedAt, equalTo(expectedPunctuations));
+        assertEquals(expectedPunctuations, mockPunctuator.punctuatedAt);
 
         expectedPunctuations.add(40L);
         testDriver.advanceWallClockTime(Duration.ofMillis(5L));
-        assertThat(mockPunctuator.punctuatedAt, equalTo(expectedPunctuations));
+        assertEquals(expectedPunctuations, mockPunctuator.punctuatedAt);
     }
 
     @Test
@@ -880,19 +1101,19 @@ public abstract class TopologyTestDriverTest {
                 Serdes.ByteArray(),
                 Time.SYSTEM).withLoggingDisabled(),
             "sourceProcessorName",
-            Serdes.ByteArray().deserializer(),
-            Serdes.ByteArray().deserializer(),
+            new ByteArrayDeserializer(),
+            new ByteArrayDeserializer(),
             "globalTopicName",
             "globalProcessorName",
             voidProcessorSupplier);
 
-        testDriver = new TopologyTestDriver(topology, config);
+        testDriver = new TopologyTestDriverBuilder(topology).withConfig(config).build();
 
         final Set<String> expectedStoreNames = new HashSet<>();
         expectedStoreNames.add("store");
         expectedStoreNames.add("globalStore");
         final Map<String, StateStore> allStores = testDriver.getAllStateStores();
-        assertThat(allStores.keySet(), equalTo(expectedStoreNames));
+        assertEquals(expectedStoreNames, allStores.keySet());
         for (final StateStore store : allStores.values()) {
             assertNotNull(store);
         }
@@ -911,12 +1132,16 @@ public abstract class TopologyTestDriverTest {
     private void shouldReturnCorrectStoreTypeOnly(final boolean persistent) {
         final String keyValueStoreName = "keyValueStore";
         final String timestampedKeyValueStoreName = "keyValueTimestampStore";
+        final String timestampedKeyValueStoreWithHeadersName = "keyValueTimestampStoreWithHeaders";
         final String versionedKeyValueStoreName = "keyValueVersionedStore";
         final String windowStoreName = "windowStore";
         final String timestampedWindowStoreName = "windowTimestampStore";
+        final String timestampedWindowStoreWithHeadersName = "windowTimestampStoreWithHeaders";
         final String sessionStoreName = "sessionStore";
+        final String sessionStoreWithHeadersName = "sessionStoreWithHeaders";
         final String globalKeyValueStoreName = "globalKeyValueStore";
         final String globalTimestampedKeyValueStoreName = "globalKeyValueTimestampStore";
+        final String globalTimestampedKeyValueStoreWithHeadersName = "globalKeyValueTimestampStoreWithHeaders";
         final String globalVersionedKeyValueStoreName = "globalKeyValueVersionedStore";
 
         final Topology topology = setupSingleProcessorTopology();
@@ -925,84 +1150,155 @@ public abstract class TopologyTestDriverTest {
             persistent,
             keyValueStoreName,
             timestampedKeyValueStoreName,
+            timestampedKeyValueStoreWithHeadersName,
             versionedKeyValueStoreName,
             windowStoreName,
             timestampedWindowStoreName,
+            timestampedWindowStoreWithHeadersName,
             sessionStoreName,
+            sessionStoreWithHeadersName,
             globalKeyValueStoreName,
             globalTimestampedKeyValueStoreName,
+            globalTimestampedKeyValueStoreWithHeadersName,
             globalVersionedKeyValueStoreName);
 
 
-        testDriver = new TopologyTestDriver(topology, config);
+        testDriver = new TopologyTestDriverBuilder(topology).withConfig(config).build();
 
         // verify state stores
         assertNotNull(testDriver.getKeyValueStore(keyValueStoreName));
         assertNull(testDriver.getTimestampedKeyValueStore(keyValueStoreName));
+        assertNull(testDriver.getTimestampedKeyValueStoreWithHeaders(keyValueStoreName));
         assertNull(testDriver.getVersionedKeyValueStore(keyValueStoreName));
         assertNull(testDriver.getWindowStore(keyValueStoreName));
         assertNull(testDriver.getTimestampedWindowStore(keyValueStoreName));
+        assertNull(testDriver.getTimestampedWindowStoreWithHeaders(keyValueStoreName));
         assertNull(testDriver.getSessionStore(keyValueStoreName));
+        assertNull(testDriver.getSessionStoreWithHeaders(keyValueStoreName));
 
         assertNotNull(testDriver.getKeyValueStore(timestampedKeyValueStoreName));
         assertNotNull(testDriver.getTimestampedKeyValueStore(timestampedKeyValueStoreName));
+        assertNull(testDriver.getTimestampedKeyValueStoreWithHeaders(timestampedKeyValueStoreName));
         assertNull(testDriver.getVersionedKeyValueStore(timestampedKeyValueStoreName));
         assertNull(testDriver.getWindowStore(timestampedKeyValueStoreName));
         assertNull(testDriver.getTimestampedWindowStore(timestampedKeyValueStoreName));
+        assertNull(testDriver.getTimestampedWindowStoreWithHeaders(timestampedKeyValueStoreName));
         assertNull(testDriver.getSessionStore(timestampedKeyValueStoreName));
+        assertNull(testDriver.getSessionStoreWithHeaders(timestampedKeyValueStoreName));
 
         if (persistent) { // versioned stores do not offer an in-memory version yet, so nothing to test/verify unless persistent
             assertNull(testDriver.getKeyValueStore(versionedKeyValueStoreName));
             assertNull(testDriver.getTimestampedKeyValueStore(versionedKeyValueStoreName));
+            assertNull(testDriver.getTimestampedKeyValueStoreWithHeaders(versionedKeyValueStoreName));
             assertNotNull(testDriver.getVersionedKeyValueStore(versionedKeyValueStoreName));
             assertNull(testDriver.getWindowStore(versionedKeyValueStoreName));
             assertNull(testDriver.getTimestampedWindowStore(versionedKeyValueStoreName));
+            assertNull(testDriver.getTimestampedWindowStoreWithHeaders(versionedKeyValueStoreName));
             assertNull(testDriver.getSessionStore(versionedKeyValueStoreName));
+            assertNull(testDriver.getSessionStoreWithHeaders(versionedKeyValueStoreName));
         }
+
+        assertNotNull(testDriver.getKeyValueStore(timestampedKeyValueStoreWithHeadersName));
+        assertNotNull(testDriver.getTimestampedKeyValueStore(timestampedKeyValueStoreWithHeadersName));
+        assertNotNull(testDriver.getTimestampedKeyValueStoreWithHeaders(timestampedKeyValueStoreWithHeadersName));
+        assertNull(testDriver.getVersionedKeyValueStore(timestampedKeyValueStoreWithHeadersName));
+        assertNull(testDriver.getWindowStore(timestampedKeyValueStoreWithHeadersName));
+        assertNull(testDriver.getTimestampedWindowStore(timestampedKeyValueStoreWithHeadersName));
+        assertNull(testDriver.getTimestampedWindowStoreWithHeaders(timestampedKeyValueStoreWithHeadersName));
+        assertNull(testDriver.getSessionStore(timestampedKeyValueStoreWithHeadersName));
+        assertNull(testDriver.getSessionStoreWithHeaders(timestampedKeyValueStoreWithHeadersName));
 
         assertNull(testDriver.getKeyValueStore(windowStoreName));
         assertNull(testDriver.getTimestampedKeyValueStore(windowStoreName));
+        assertNull(testDriver.getTimestampedKeyValueStoreWithHeaders(windowStoreName));
         assertNull(testDriver.getVersionedKeyValueStore(windowStoreName));
         assertNotNull(testDriver.getWindowStore(windowStoreName));
         assertNull(testDriver.getTimestampedWindowStore(windowStoreName));
+        assertNull(testDriver.getTimestampedWindowStoreWithHeaders(windowStoreName));
         assertNull(testDriver.getSessionStore(windowStoreName));
+        assertNull(testDriver.getSessionStoreWithHeaders(windowStoreName));
 
         assertNull(testDriver.getKeyValueStore(timestampedWindowStoreName));
         assertNull(testDriver.getTimestampedKeyValueStore(timestampedWindowStoreName));
+        assertNull(testDriver.getTimestampedKeyValueStoreWithHeaders(timestampedWindowStoreName));
         assertNull(testDriver.getVersionedKeyValueStore(timestampedWindowStoreName));
         assertNotNull(testDriver.getWindowStore(timestampedWindowStoreName));
         assertNotNull(testDriver.getTimestampedWindowStore(timestampedWindowStoreName));
+        assertNull(testDriver.getTimestampedWindowStoreWithHeaders(timestampedWindowStoreName));
         assertNull(testDriver.getSessionStore(timestampedWindowStoreName));
+        assertNull(testDriver.getSessionStoreWithHeaders(timestampedWindowStoreName));
+
+        assertNull(testDriver.getKeyValueStore(timestampedWindowStoreWithHeadersName));
+        assertNull(testDriver.getTimestampedKeyValueStore(timestampedWindowStoreWithHeadersName));
+        assertNull(testDriver.getTimestampedKeyValueStoreWithHeaders(timestampedWindowStoreWithHeadersName));
+        assertNull(testDriver.getVersionedKeyValueStore(timestampedWindowStoreWithHeadersName));
+        assertNotNull(testDriver.getWindowStore(timestampedWindowStoreWithHeadersName));
+        assertNotNull(testDriver.getTimestampedWindowStore(timestampedWindowStoreWithHeadersName));
+        assertNotNull(testDriver.getTimestampedWindowStoreWithHeaders(timestampedWindowStoreWithHeadersName));
+        assertNull(testDriver.getSessionStore(timestampedWindowStoreWithHeadersName));
+        assertNull(testDriver.getSessionStoreWithHeaders(timestampedWindowStoreWithHeadersName));
 
         assertNull(testDriver.getKeyValueStore(sessionStoreName));
         assertNull(testDriver.getTimestampedKeyValueStore(sessionStoreName));
+        assertNull(testDriver.getTimestampedKeyValueStoreWithHeaders(sessionStoreName));
         assertNull(testDriver.getVersionedKeyValueStore(sessionStoreName));
         assertNull(testDriver.getWindowStore(sessionStoreName));
         assertNull(testDriver.getTimestampedWindowStore(sessionStoreName));
+        assertNull(testDriver.getTimestampedWindowStoreWithHeaders(sessionStoreName));
         assertNotNull(testDriver.getSessionStore(sessionStoreName));
+        assertNull(testDriver.getSessionStoreWithHeaders(sessionStoreName));
+
+        assertNull(testDriver.getKeyValueStore(sessionStoreWithHeadersName));
+        assertNull(testDriver.getTimestampedKeyValueStore(sessionStoreWithHeadersName));
+        assertNull(testDriver.getTimestampedKeyValueStoreWithHeaders(sessionStoreWithHeadersName));
+        assertNull(testDriver.getVersionedKeyValueStore(sessionStoreWithHeadersName));
+        assertNull(testDriver.getWindowStore(sessionStoreWithHeadersName));
+        assertNull(testDriver.getTimestampedWindowStore(sessionStoreWithHeadersName));
+        assertNull(testDriver.getTimestampedWindowStoreWithHeaders(sessionStoreWithHeadersName));
+        assertNotNull(testDriver.getSessionStore(sessionStoreWithHeadersName));
+        assertNotNull(testDriver.getSessionStoreWithHeaders(sessionStoreWithHeadersName));
 
         // verify global stores
         assertNotNull(testDriver.getKeyValueStore(globalKeyValueStoreName));
         assertNull(testDriver.getTimestampedKeyValueStore(globalKeyValueStoreName));
+        assertNull(testDriver.getTimestampedKeyValueStoreWithHeaders(globalKeyValueStoreName));
         assertNull(testDriver.getVersionedKeyValueStore(globalKeyValueStoreName));
         assertNull(testDriver.getWindowStore(globalKeyValueStoreName));
         assertNull(testDriver.getTimestampedWindowStore(globalKeyValueStoreName));
+        assertNull(testDriver.getTimestampedWindowStoreWithHeaders(globalKeyValueStoreName));
         assertNull(testDriver.getSessionStore(globalKeyValueStoreName));
+        assertNull(testDriver.getSessionStoreWithHeaders(globalKeyValueStoreName));
 
         assertNotNull(testDriver.getKeyValueStore(globalTimestampedKeyValueStoreName));
         assertNotNull(testDriver.getTimestampedKeyValueStore(globalTimestampedKeyValueStoreName));
+        assertNull(testDriver.getTimestampedKeyValueStoreWithHeaders(globalTimestampedKeyValueStoreName));
         assertNull(testDriver.getVersionedKeyValueStore(globalTimestampedKeyValueStoreName));
         assertNull(testDriver.getWindowStore(globalTimestampedKeyValueStoreName));
         assertNull(testDriver.getTimestampedWindowStore(globalTimestampedKeyValueStoreName));
+        assertNull(testDriver.getTimestampedWindowStoreWithHeaders(globalTimestampedKeyValueStoreName));
         assertNull(testDriver.getSessionStore(globalTimestampedKeyValueStoreName));
+        assertNull(testDriver.getSessionStoreWithHeaders(globalTimestampedKeyValueStoreName));
+
+        assertNotNull(testDriver.getKeyValueStore(globalTimestampedKeyValueStoreWithHeadersName));
+        assertNotNull(testDriver.getTimestampedKeyValueStore(globalTimestampedKeyValueStoreWithHeadersName));
+        assertNotNull(testDriver.getTimestampedKeyValueStoreWithHeaders(globalTimestampedKeyValueStoreWithHeadersName));
+        assertNull(testDriver.getVersionedKeyValueStore(globalTimestampedKeyValueStoreWithHeadersName));
+        assertNull(testDriver.getWindowStore(globalTimestampedKeyValueStoreWithHeadersName));
+        assertNull(testDriver.getTimestampedWindowStore(globalTimestampedKeyValueStoreWithHeadersName));
+        assertNull(testDriver.getTimestampedWindowStoreWithHeaders(globalTimestampedKeyValueStoreWithHeadersName));
+        assertNull(testDriver.getSessionStore(globalTimestampedKeyValueStoreWithHeadersName));
+        assertNull(testDriver.getSessionStoreWithHeaders(globalTimestampedKeyValueStoreWithHeadersName));
 
         if (persistent) { // versioned stores do not offer an in-memory version yet, so nothing to test/verify unless persistent
             assertNull(testDriver.getKeyValueStore(globalVersionedKeyValueStoreName));
             assertNull(testDriver.getTimestampedKeyValueStore(globalVersionedKeyValueStoreName));
+            assertNull(testDriver.getTimestampedKeyValueStoreWithHeaders(globalVersionedKeyValueStoreName));
             assertNotNull(testDriver.getVersionedKeyValueStore(globalVersionedKeyValueStoreName));
             assertNull(testDriver.getWindowStore(globalVersionedKeyValueStoreName));
             assertNull(testDriver.getTimestampedWindowStore(globalVersionedKeyValueStoreName));
+            assertNull(testDriver.getTimestampedWindowStoreWithHeaders(globalVersionedKeyValueStoreName));
             assertNull(testDriver.getSessionStore(globalVersionedKeyValueStoreName));
+            assertNull(testDriver.getSessionStoreWithHeaders(globalVersionedKeyValueStoreName));
         }
     }
 
@@ -1019,12 +1315,16 @@ public abstract class TopologyTestDriverTest {
     private void shouldThrowIfBuiltInStoreIsAccessedWithUntypedMethod(final boolean persistent) {
         final String keyValueStoreName = "keyValueStore";
         final String timestampedKeyValueStoreName = "keyValueTimestampStore";
+        final String timestampedKeyValueStoreWithHeadersName = "keyValueTimestampStoreWithHeaders";
         final String versionedKeyValueStoreName = "keyValueVersionedStore";
         final String windowStoreName = "windowStore";
         final String timestampedWindowStoreName = "windowTimestampStore";
+        final String timestampedWindowStoreWithHeadersName = "windowTimestampStoreWithHeaders";
         final String sessionStoreName = "sessionStore";
+        final String sessionStoreWithHeadersName = "sessionStoreWithHeaders";
         final String globalKeyValueStoreName = "globalKeyValueStore";
         final String globalTimestampedKeyValueStoreName = "globalKeyValueTimestampStore";
+        final String globalTimestampedKeyValueStoreWithHeadersName = "globalKeyValueTimestampStoreWithHeaders";
         final String globalVersionedKeyValueStoreName = "globalKeyValueVersionedStore";
 
         final Topology topology = setupSingleProcessorTopology();
@@ -1033,100 +1333,96 @@ public abstract class TopologyTestDriverTest {
             persistent,
             keyValueStoreName,
             timestampedKeyValueStoreName,
+            timestampedKeyValueStoreWithHeadersName,
             versionedKeyValueStoreName,
             windowStoreName,
             timestampedWindowStoreName,
+            timestampedWindowStoreWithHeadersName,
             sessionStoreName,
+            sessionStoreWithHeadersName,
             globalKeyValueStoreName,
             globalTimestampedKeyValueStoreName,
+            globalTimestampedKeyValueStoreWithHeadersName,
             globalVersionedKeyValueStoreName);
 
 
-        testDriver = new TopologyTestDriver(topology, config);
+        testDriver = new TopologyTestDriverBuilder(topology).withConfig(config).build();
 
         {
             final IllegalArgumentException e = assertThrows(
                 IllegalArgumentException.class,
                 () -> testDriver.getStateStore(keyValueStoreName));
-            assertThat(
-                e.getMessage(),
-                equalTo("Store " + keyValueStoreName
-                    + " is a key-value store and should be accessed via `getKeyValueStore()`"));
+            assertEquals("Store " + keyValueStoreName
+                    + " is a key-value store and should be accessed via `getKeyValueStore()`",
+                e.getMessage());
         }
         {
             final IllegalArgumentException e = assertThrows(
                 IllegalArgumentException.class,
                 () -> testDriver.getStateStore(timestampedKeyValueStoreName));
-            assertThat(
-                e.getMessage(),
-                equalTo("Store " + timestampedKeyValueStoreName
-                    + " is a timestamped key-value store and should be accessed via `getTimestampedKeyValueStore()`"));
+            assertEquals("Store " + timestampedKeyValueStoreName
+                    + " is a timestamped key-value store and should be accessed via `getTimestampedKeyValueStore()`",
+                e.getMessage());
         }
         if (persistent) { // versioned stores do not offer an in-memory version yet, so nothing to test/verify unless persistent
             final IllegalArgumentException e = assertThrows(
                 IllegalArgumentException.class,
                 () -> testDriver.getStateStore(versionedKeyValueStoreName));
-            assertThat(
-                e.getMessage(),
-                equalTo("Store " + versionedKeyValueStoreName
-                    + " is a versioned key-value store and should be accessed via `getVersionedKeyValueStore()`"));
+            assertEquals("Store " + versionedKeyValueStoreName
+                    + " is a versioned key-value store and should be accessed via `getVersionedKeyValueStore()`",
+                e.getMessage());
         }
         {
             final IllegalArgumentException e = assertThrows(
                 IllegalArgumentException.class,
                 () -> testDriver.getStateStore(windowStoreName));
-            assertThat(
-                e.getMessage(),
-                equalTo("Store " + windowStoreName
-                    + " is a window store and should be accessed via `getWindowStore()`"));
+            assertEquals("Store " + windowStoreName
+                    + " is a window store and should be accessed via `getWindowStore()`",
+                e.getMessage());
         }
         {
             final IllegalArgumentException e = assertThrows(
                 IllegalArgumentException.class,
                 () -> testDriver.getStateStore(timestampedWindowStoreName));
-            assertThat(
-                e.getMessage(),
-                equalTo("Store " + timestampedWindowStoreName
-                    + " is a timestamped window store and should be accessed via `getTimestampedWindowStore()`"));
+            assertEquals("Store " + timestampedWindowStoreName
+                    + " is a timestamped window store and should be accessed via `getTimestampedWindowStore()`",
+                e.getMessage());
         }
         {
             final IllegalArgumentException e = assertThrows(
                 IllegalArgumentException.class,
                 () -> testDriver.getStateStore(sessionStoreName));
-            assertThat(
-                e.getMessage(),
-                equalTo("Store " + sessionStoreName
-                    + " is a session store and should be accessed via `getSessionStore()`"));
+            assertEquals("Store " + sessionStoreName
+                    + " is a session store and should be accessed via `getSessionStore()`",
+                e.getMessage());
         }
         {
             final IllegalArgumentException e = assertThrows(
                 IllegalArgumentException.class,
                 () -> testDriver.getStateStore(globalKeyValueStoreName));
-            assertThat(
-                e.getMessage(),
-                equalTo("Store " + globalKeyValueStoreName
-                    + " is a key-value store and should be accessed via `getKeyValueStore()`"));
+            assertEquals("Store " + globalKeyValueStoreName
+                    + " is a key-value store and should be accessed via `getKeyValueStore()`",
+                e.getMessage());
         }
         {
             final IllegalArgumentException e = assertThrows(
                 IllegalArgumentException.class,
                 () -> testDriver.getStateStore(globalTimestampedKeyValueStoreName));
-            assertThat(
-                e.getMessage(),
-                equalTo("Store " + globalTimestampedKeyValueStoreName
-                    + " is a timestamped key-value store and should be accessed via `getTimestampedKeyValueStore()`"));
+            assertEquals("Store " + globalTimestampedKeyValueStoreName
+                    + " is a timestamped key-value store and should be accessed via `getTimestampedKeyValueStore()`",
+                e.getMessage());
         }
         if (persistent) { // versioned stores do not offer an in-memory version yet, so nothing to test/verify unless persistent
             final IllegalArgumentException e = assertThrows(
                 IllegalArgumentException.class,
                 () -> testDriver.getStateStore(globalVersionedKeyValueStoreName));
-            assertThat(
-                e.getMessage(),
-                equalTo("Store " + globalVersionedKeyValueStoreName
-                    + " is a versioned key-value store and should be accessed via `getVersionedKeyValueStore()`"));
+            assertEquals("Store " + globalVersionedKeyValueStoreName
+                    + " is a versioned key-value store and should be accessed via `getVersionedKeyValueStore()`",
+                e.getMessage());
         }
     }
 
+    // CAUTION: Do not replace with Lambda; Needs to return a new Processor instance each time
     final ProcessorSupplier<byte[], byte[], Void, Void> voidProcessorSupplier = () -> new Processor<byte[], byte[], Void, Void>() {
         @Override
         public void process(final Record<byte[], byte[]> record) {
@@ -1137,29 +1433,42 @@ public abstract class TopologyTestDriverTest {
                                      final boolean persistent,
                                      final String keyValueStoreName,
                                      final String timestampedKeyValueStoreName,
+                                     final String timestampedKeyValueStoreWithHeadersName,
                                      final String versionedKeyValueStoreName,
                                      final String windowStoreName,
                                      final String timestampedWindowStoreName,
+                                     final String timestampedWindowStoreWithHeadersName,
                                      final String sessionStoreName,
+                                     final String sessionStoreWithHeadersName,
                                      final String globalKeyValueStoreName,
                                      final String globalTimestampedKeyValueStoreName,
+                                     final String globalTimestampedKeyValueStoreWithHeadersName,
                                      final String globalVersionedKeyValueStoreName) {
 
         // add state stores
         topology.addStateStore(
             Stores.keyValueStoreBuilder(
-                persistent ?
-                    Stores.persistentKeyValueStore(keyValueStoreName) :
-                    Stores.inMemoryKeyValueStore(keyValueStoreName),
+                persistent
+                    ? Stores.persistentKeyValueStore(keyValueStoreName)
+                    : Stores.inMemoryKeyValueStore(keyValueStoreName),
                 Serdes.ByteArray(),
                 Serdes.ByteArray()
             ),
             "processor");
         topology.addStateStore(
             Stores.timestampedKeyValueStoreBuilder(
-                persistent ?
-                    Stores.persistentTimestampedKeyValueStore(timestampedKeyValueStoreName) :
-                    Stores.inMemoryKeyValueStore(timestampedKeyValueStoreName),
+                persistent
+                    ? Stores.persistentTimestampedKeyValueStore(timestampedKeyValueStoreName)
+                    : Stores.inMemoryKeyValueStore(timestampedKeyValueStoreName),
+                Serdes.ByteArray(),
+                Serdes.ByteArray()
+            ),
+            "processor");
+        topology.addStateStore(
+            Stores.timestampedKeyValueStoreWithHeadersBuilder(
+                persistent
+                    ? Stores.persistentTimestampedKeyValueStoreWithHeaders(timestampedKeyValueStoreWithHeadersName)
+                    : Stores.inMemoryKeyValueStore(timestampedKeyValueStoreWithHeadersName),
                 Serdes.ByteArray(),
                 Serdes.ByteArray()
             ),
@@ -1175,69 +1484,91 @@ public abstract class TopologyTestDriverTest {
         }
         topology.addStateStore(
             Stores.windowStoreBuilder(
-                persistent ?
-                    Stores.persistentWindowStore(windowStoreName, Duration.ofMillis(1000L), Duration.ofMillis(100L), false) :
-                    Stores.inMemoryWindowStore(windowStoreName, Duration.ofMillis(1000L), Duration.ofMillis(100L), false),
+                persistent
+                    ? Stores.persistentWindowStore(windowStoreName, Duration.ofMillis(1000L), Duration.ofMillis(100L), false)
+                    : Stores.inMemoryWindowStore(windowStoreName, Duration.ofMillis(1000L), Duration.ofMillis(100L), false),
                 Serdes.ByteArray(),
                 Serdes.ByteArray()
             ),
             "processor");
         topology.addStateStore(
             Stores.timestampedWindowStoreBuilder(
-                persistent ?
-                    Stores.persistentTimestampedWindowStore(timestampedWindowStoreName, Duration.ofMillis(1000L), Duration.ofMillis(100L), false) :
-                    Stores.inMemoryWindowStore(timestampedWindowStoreName, Duration.ofMillis(1000L), Duration.ofMillis(100L), false),
+                persistent
+                    ? Stores.persistentTimestampedWindowStore(timestampedWindowStoreName, Duration.ofMillis(1000L), Duration.ofMillis(100L), false)
+                    : Stores.inMemoryWindowStore(timestampedWindowStoreName, Duration.ofMillis(1000L), Duration.ofMillis(100L), false),
                 Serdes.ByteArray(),
                 Serdes.ByteArray()
             ),
             "processor");
         topology.addStateStore(
-            persistent ?
-                Stores.sessionStoreBuilder(
-                    Stores.persistentSessionStore(sessionStoreName, Duration.ofMillis(1000L)),
-                    Serdes.ByteArray(),
-                    Serdes.ByteArray()) :
-                Stores.sessionStoreBuilder(
-                    Stores.inMemorySessionStore(sessionStoreName, Duration.ofMillis(1000L)),
-                    Serdes.ByteArray(),
-                    Serdes.ByteArray()),
+            Stores.timestampedWindowStoreWithHeadersBuilder(
+                persistent
+                    ? Stores.persistentTimestampedWindowStoreWithHeaders(timestampedWindowStoreWithHeadersName, Duration.ofMillis(1000L), Duration.ofMillis(100L), false)
+                    : Stores.inMemoryWindowStore(timestampedWindowStoreWithHeadersName, Duration.ofMillis(1000L), Duration.ofMillis(100L), false),
+                Serdes.ByteArray(),
+                Serdes.ByteArray()
+            ),
+            "processor");
+        topology.addStateStore(
+            Stores.sessionStoreBuilder(
+                persistent
+                    ? Stores.persistentSessionStore(sessionStoreName, Duration.ofMillis(1000L))
+                    : Stores.inMemorySessionStore(sessionStoreName, Duration.ofMillis(1000L)),
+                Serdes.ByteArray(),
+                Serdes.ByteArray()
+            ),
+            "processor");
+        topology.addStateStore(
+            Stores.sessionStoreWithHeadersBuilder(
+                persistent
+                    ? Stores.persistentSessionStoreWithHeaders(sessionStoreWithHeadersName, Duration.ofMillis(1000L))
+                    : Stores.inMemorySessionStore(sessionStoreWithHeadersName, Duration.ofMillis(1000L)),
+                Serdes.ByteArray(),
+                Serdes.ByteArray()
+            ),
             "processor");
         // add global stores
         topology.addGlobalStore(
-            persistent ?
-                Stores.keyValueStoreBuilder(
-                    Stores.persistentKeyValueStore(globalKeyValueStoreName),
-                    Serdes.ByteArray(),
-                    Serdes.ByteArray()
-                ).withLoggingDisabled() :
-                Stores.keyValueStoreBuilder(
-                    Stores.inMemoryKeyValueStore(globalKeyValueStoreName),
-                    Serdes.ByteArray(),
-                    Serdes.ByteArray()
-                ).withLoggingDisabled(),
+            Stores.keyValueStoreBuilder(
+                persistent
+                    ? Stores.persistentKeyValueStore(globalKeyValueStoreName)
+                    : Stores.inMemoryKeyValueStore(globalKeyValueStoreName),
+                Serdes.ByteArray(),
+                Serdes.ByteArray()
+            ).withLoggingDisabled(),
             "sourceDummy1",
-            Serdes.ByteArray().deserializer(),
-            Serdes.ByteArray().deserializer(),
+            new ByteArrayDeserializer(),
+            new ByteArrayDeserializer(),
             "topicDummy1",
             "processorDummy1",
             voidProcessorSupplier);
         topology.addGlobalStore(
-            persistent ?
-                Stores.timestampedKeyValueStoreBuilder(
-                    Stores.persistentTimestampedKeyValueStore(globalTimestampedKeyValueStoreName),
-                    Serdes.ByteArray(),
-                    Serdes.ByteArray()
-                ).withLoggingDisabled() :
-                Stores.timestampedKeyValueStoreBuilder(
-                    Stores.inMemoryKeyValueStore(globalTimestampedKeyValueStoreName),
-                    Serdes.ByteArray(),
-                    Serdes.ByteArray()
-                ).withLoggingDisabled(),
+            Stores.timestampedKeyValueStoreBuilder(
+                persistent
+                    ? Stores.persistentTimestampedKeyValueStore(globalTimestampedKeyValueStoreName)
+                    : Stores.inMemoryKeyValueStore(globalTimestampedKeyValueStoreName),
+                Serdes.ByteArray(),
+                Serdes.ByteArray()
+            ).withLoggingDisabled(),
             "sourceDummy2",
-            Serdes.ByteArray().deserializer(),
-            Serdes.ByteArray().deserializer(),
+            new ByteArrayDeserializer(),
+            new ByteArrayDeserializer(),
             "topicDummy2",
             "processorDummy2",
+            voidProcessorSupplier);
+        topology.addGlobalStore(
+            Stores.timestampedKeyValueStoreWithHeadersBuilder(
+                persistent
+                    ? Stores.persistentTimestampedKeyValueStoreWithHeaders(globalTimestampedKeyValueStoreWithHeadersName)
+                    : Stores.inMemoryKeyValueStore(globalTimestampedKeyValueStoreWithHeadersName),
+                Serdes.ByteArray(),
+                Serdes.ByteArray()
+            ).withLoggingDisabled(),
+            "sourceDummy3",
+            new ByteArrayDeserializer(),
+            new ByteArrayDeserializer(),
+            "topicDummy3",
+            "processorDummy3",
             voidProcessorSupplier);
         if (persistent) { // versioned stores do not offer an in-memory version yet
             topology.addGlobalStore(
@@ -1246,11 +1577,11 @@ public abstract class TopologyTestDriverTest {
                     Serdes.ByteArray(),
                     Serdes.ByteArray()
                 ).withLoggingDisabled(),
-                "sourceDummy3",
-                Serdes.ByteArray().deserializer(),
-                Serdes.ByteArray().deserializer(),
-                "topicDummy3",
-                "processorDummy3",
+                "sourceDummy4",
+                new ByteArrayDeserializer(),
+                new ByteArrayDeserializer(),
+                "topicDummy4",
+                "processorDummy4",
                 voidProcessorSupplier);
         }
     }
@@ -1271,18 +1602,18 @@ public abstract class TopologyTestDriverTest {
                 Serdes.ByteArray(),
                 Time.SYSTEM).withLoggingDisabled(),
             "sourceProcessorName",
-            Serdes.ByteArray().deserializer(),
-            Serdes.ByteArray().deserializer(),
+            new ByteArrayDeserializer(),
+            new ByteArrayDeserializer(),
             "globalTopicName",
             "globalProcessorName",
             voidProcessorSupplier);
 
-        testDriver = new TopologyTestDriver(topology, config);
+        testDriver = new TopologyTestDriverBuilder(topology).withConfig(config).build();
 
         final Set<String> expectedStoreNames = new HashSet<>();
         expectedStoreNames.add("store");
         expectedStoreNames.add("globalStore");
-        assertThat(testDriver.getAllStateStores().keySet(), equalTo(expectedStoreNames));
+        assertEquals(expectedStoreNames, testDriver.getAllStateStores().keySet());
     }
 
     private void setup() {
@@ -1300,9 +1631,9 @@ public abstract class TopologyTestDriverTest {
                 "aggregator");
         topology.addSink("sinkProcessor", "result-topic", "aggregator");
 
-        config.setProperty(StreamsConfig.DEFAULT_KEY_SERDE_CLASS_CONFIG, Serdes.String().getClass().getName());
-        config.setProperty(StreamsConfig.DEFAULT_VALUE_SERDE_CLASS_CONFIG, Serdes.Long().getClass().getName());
-        testDriver = new TopologyTestDriver(topology, config);
+        config.setProperty(StreamsConfig.DEFAULT_KEY_SERDE_CLASS_CONFIG, Serdes.StringSerde.class.getName());
+        config.setProperty(StreamsConfig.DEFAULT_VALUE_SERDE_CLASS_CONFIG, Serdes.LongSerde.class.getName());
+        testDriver = new TopologyTestDriverBuilder(topology).withConfig(config).build();
 
         store = testDriver.getKeyValueStore("aggStore");
         store.put("a", 21L);
@@ -1314,8 +1645,8 @@ public abstract class TopologyTestDriverTest {
     }
 
     private void compareKeyValue(final TestRecord<String, Long> record, final String key, final Long value) {
-        assertThat(record.getKey(), equalTo(key));
-        assertThat(record.getValue(), equalTo(value));
+        assertEquals(key, record.getKey());
+        assertEquals(value, record.getValue());
     }
 
     @Test
@@ -1330,7 +1661,7 @@ public abstract class TopologyTestDriverTest {
     public void shouldNotUpdateStoreForSmallerValue() {
         setup();
         pipeInput("input-topic", "a", 1L, 9999L);
-        assertThat(store.get("a"), equalTo(21L));
+        assertEquals(21L, store.get("a"));
         compareKeyValue(testDriver.readRecord("result-topic", stringDeserializer, longDeserializer), "a", 21L);
         assertTrue(testDriver.isEmpty("result-topic"));
     }
@@ -1339,7 +1670,7 @@ public abstract class TopologyTestDriverTest {
     public void shouldNotUpdateStoreForLargerValue() {
         setup();
         pipeInput("input-topic", "a", 42L, 9999L);
-        assertThat(store.get("a"), equalTo(42L));
+        assertEquals(42L, store.get("a"));
         compareKeyValue(testDriver.readRecord("result-topic", stringDeserializer, longDeserializer), "a", 42L);
         assertTrue(testDriver.isEmpty("result-topic"));
     }
@@ -1348,7 +1679,7 @@ public abstract class TopologyTestDriverTest {
     public void shouldUpdateStoreForNewKey() {
         setup();
         pipeInput("input-topic", "b", 21L, 9999L);
-        assertThat(store.get("b"), equalTo(21L));
+        assertEquals(21L, store.get("b"));
         compareKeyValue(testDriver.readRecord("result-topic", stringDeserializer, longDeserializer), "a", 21L);
         compareKeyValue(testDriver.readRecord("result-topic", stringDeserializer, longDeserializer), "b", 21L);
         assertTrue(testDriver.isEmpty("result-topic"));
@@ -1374,6 +1705,66 @@ public abstract class TopologyTestDriverTest {
         testDriver.advanceWallClockTime(Duration.ofMillis(60000));
         compareKeyValue(testDriver.readRecord("result-topic", stringDeserializer, longDeserializer), "a", 21L);
         assertTrue(testDriver.isEmpty("result-topic"));
+    }
+
+    @Test
+    public void shouldNotResetRecordContextWhenAccessingStateStore() {
+        final String storeName = "recordContextStore";
+        final Topology topology = new Topology();
+        topology.addSource("source", "input-topic");
+        topology.addProcessor("writer", () -> new StoreWriter(storeName), "source");
+        topology.addStateStore(
+                Stores.keyValueStoreBuilder(Stores.inMemoryKeyValueStore(storeName), Serdes.String(), Serdes.Long()),
+                "writer");
+
+        config.setProperty(StreamsConfig.DEFAULT_KEY_SERDE_CLASS_CONFIG, Serdes.StringSerde.class.getName());
+        config.setProperty(StreamsConfig.DEFAULT_VALUE_SERDE_CLASS_CONFIG, Serdes.LongSerde.class.getName());
+        testDriver = new TopologyTestDriverBuilder(topology).withConfig(config).build();
+
+        final TestInputTopic<String, Long> input =
+                testDriver.createInputTopic("input-topic", new StringSerializer(), new LongSerializer());
+        final TestOutputTopic<String, Long> changelog = testDriver.createOutputTopic(
+                config.getProperty(StreamsConfig.APPLICATION_ID_CONFIG) + "-" + storeName + "-changelog",
+                stringDeserializer, longDeserializer);
+
+        // a record processed at stream-time 5000 anchors the task's record context there
+        input.pipeInput("processed", 1L, 5000L);
+        changelog.readRecordsToList();
+
+        // grabbing the store handle and writing to it must not reset the live record context:
+        // the direct write should be logged at the live stream-time (5000), not epoch 0
+        final KeyValueStore<String, Long> handle = testDriver.getKeyValueStore(storeName);
+        handle.put("seeded", 2L);
+        // Force a commit + output capture so the change-logged put() above is flushed to the
+        // changelog topic for readRecordsToList(). ZERO is deliberate: we only need the flush,
+        // not to advance time or disturb the live record context.
+        testDriver.advanceWallClockTime(Duration.ZERO);
+
+        final TestRecord<String, Long> seeded = changelog.readRecordsToList().stream()
+                .filter(record -> record.key().equals("seeded"))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("seeded entry was not logged to the changelog"));
+        assertEquals(5000L, seeded.timestamp(),
+                "getStateStore reset the live record context, so the direct write was logged at epoch 0");
+    }
+
+    private static final class StoreWriter implements Processor<String, Long, Void, Void> {
+        private final String storeName;
+        private KeyValueStore<String, Long> store;
+
+        StoreWriter(final String storeName) {
+            this.storeName = storeName;
+        }
+
+        @Override
+        public void init(final ProcessorContext<Void, Void> context) {
+            this.store = context.getStateStore(storeName);
+        }
+
+        @Override
+        public void process(final Record<String, Long> record) {
+            store.put(record.key(), record.value());
+        }
     }
 
     private static class CustomMaxAggregatorSupplier implements ProcessorSupplier<String, Long, String, Long> {
@@ -1424,7 +1815,7 @@ public abstract class TopologyTestDriverTest {
             Serdes.Long()).withCachingEnabled(), // intentionally turn on caching to achieve better test coverage
             "aggregator");
 
-        testDriver = new TopologyTestDriver(topology, config);
+        testDriver = new TopologyTestDriverBuilder(topology).withConfig(config).build();
 
         store = testDriver.getKeyValueStore("aggStore");
         store.put("a", 21L);
@@ -1439,7 +1830,7 @@ public abstract class TopologyTestDriverTest {
             new ProcessorSupplier<String, Long, Void, Void>() {
                 @Override
                 public Processor<String, Long, Void, Void> get() {
-                    return new Processor<String, Long, Void, Void>() {
+                    return new Processor<>() {
                         private KeyValueStore<String, Long> store;
 
                         @Override
@@ -1463,10 +1854,10 @@ public abstract class TopologyTestDriverTest {
         final Properties config = new Properties();
         config.put(StreamsConfig.APPLICATION_ID_CONFIG, "test-TopologyTestDriver-cleanup");
         config.put(StreamsConfig.STATE_DIR_CONFIG, TestUtils.tempDirectory().getAbsolutePath());
-        config.put(StreamsConfig.DEFAULT_KEY_SERDE_CLASS_CONFIG, Serdes.String().getClass().getName());
-        config.put(StreamsConfig.DEFAULT_VALUE_SERDE_CLASS_CONFIG, Serdes.Long().getClass().getName());
+        config.put(StreamsConfig.DEFAULT_KEY_SERDE_CLASS_CONFIG, Serdes.StringSerde.class.getName());
+        config.put(StreamsConfig.DEFAULT_VALUE_SERDE_CLASS_CONFIG, Serdes.LongSerde.class.getName());
 
-        try (final TopologyTestDriver testDriver = new TopologyTestDriver(topology, config)) {
+        try (final TopologyTestDriver testDriver = new TopologyTestDriverBuilder(topology).withConfig(config).build()) {
             assertNull(testDriver.getKeyValueStore("storeProcessorStore").get("a"));
             testDriver.pipeRecord("input-topic", new TestRecord<>("a", 1L),
                     new StringSerializer(), new LongSerializer(), Instant.now());
@@ -1474,7 +1865,7 @@ public abstract class TopologyTestDriverTest {
         }
 
 
-        try (final TopologyTestDriver testDriver = new TopologyTestDriver(topology, config)) {
+        try (final TopologyTestDriver testDriver = new TopologyTestDriverBuilder(topology).withConfig(config).build()) {
             assertNull(testDriver.getKeyValueStore("storeProcessorStore").get("a"),
                     "Closing the prior test driver should have cleaned up this store and value.");
         }
@@ -1487,7 +1878,7 @@ public abstract class TopologyTestDriverTest {
         builder.globalTable("topic",
             Consumed.with(Serdes.String(), Serdes.String()),
             Materialized.as("globalStore"));
-        try (final TopologyTestDriver testDriver = new TopologyTestDriver(builder.build(), config)) {
+        try (final TopologyTestDriver testDriver = new TopologyTestDriverBuilder(builder.build()).withConfig(config).build()) {
             final KeyValueStore<String, String> globalStore = testDriver.getKeyValueStore("globalStore");
             assertNotNull(globalStore);
             assertNotNull(testDriver.getAllStateStores().get("globalStore"));
@@ -1527,7 +1918,7 @@ public abstract class TopologyTestDriverTest {
 
         final TestRecord<byte[], byte[]> consumerRecord2 = new TestRecord<>(key2, value2, null, timestamp2);
 
-        testDriver = new TopologyTestDriver(setupMultipleSourcesPatternTopology(pattern2Source1, pattern2Source2), config);
+        testDriver = new TopologyTestDriverBuilder(setupMultipleSourcesPatternTopology(pattern2Source1, pattern2Source2)).withConfig(config).build();
 
         final List<TTDTestRecord> processedRecords1 = mockProcessors.get(0).processedRecords;
         final List<TTDTestRecord> processedRecords2 = mockProcessors.get(1).processedRecords;
@@ -1539,7 +1930,7 @@ public abstract class TopologyTestDriverTest {
 
         final TTDTestRecord record1 = processedRecords1.get(0);
         final TTDTestRecord expectedResult1 = new TTDTestRecord(SOURCE_TOPIC_1, testRecord1, 0L);
-        assertThat(record1, equalTo(expectedResult1));
+        assertEquals(expectedResult1, record1);
 
         pipeRecord(consumerTopic2, consumerRecord2);
 
@@ -1548,7 +1939,7 @@ public abstract class TopologyTestDriverTest {
 
         final TTDTestRecord record2 = processedRecords2.get(0);
         final TTDTestRecord expectedResult2 = new TTDTestRecord(consumerTopic2, consumerRecord2, 0L);
-        assertThat(record2, equalTo(expectedResult2));
+        assertEquals(expectedResult2, record2);
     }
 
     @Test
@@ -1561,7 +1952,7 @@ public abstract class TopologyTestDriverTest {
         topology.addSource(sourceName, pattern2Source1);
         topology.addSink("sink", SINK_TOPIC_1, sourceName);
 
-        testDriver = new TopologyTestDriver(topology, config);
+        testDriver = new TopologyTestDriverBuilder(topology).withConfig(config).build();
         pipeRecord(SOURCE_TOPIC_1, testRecord1);
 
         final ProducerRecord<byte[], byte[]> outputRecord = testDriver.readRecord(SINK_TOPIC_1);
@@ -1580,18 +1971,16 @@ public abstract class TopologyTestDriverTest {
         topology.addSource(sourceName, pattern2Source1);
         topology.addSink("sink", SINK_TOPIC_1, sourceName);
 
-        testDriver = new TopologyTestDriver(topology, config);
-        try {
-            pipeRecord(SOURCE_TOPIC_1, testRecord1);
-        } catch (final TopologyException exception) {
-            final String str =
-                    String.format(
-                            "Invalid topology: Topology add source of type String for topic: %s cannot contain regex pattern for " +
-                                    "input record topic: %s and hence cannot process the message.",
-                            pattern2Source1,
-                            SOURCE_TOPIC_1);
-            assertEquals(str, exception.getMessage());
-        }
+        testDriver = new TopologyTestDriverBuilder(topology).withConfig(config).build();
+        final TopologyException exception =
+                assertThrows(TopologyException.class, () -> pipeRecord(SOURCE_TOPIC_1, testRecord1));
+        final String str =
+                String.format(
+                        "Invalid topology: Topology add source of type String for topic: %s cannot contain regex pattern for " +
+                                "input record topic: %s and hence cannot process the message.",
+                        pattern2Source1,
+                        SOURCE_TOPIC_1);
+        assertEquals(str, exception.getMessage());
     }
 
     @Test
@@ -1643,7 +2032,7 @@ public abstract class TopologyTestDriverTest {
         topology.addSink("recursiveSink", "input", new StringSerializer(), new StringSerializer(), "recursiveProcessor");
         topology.addSink("sink", "output", new StringSerializer(), new StringSerializer(), "recursiveProcessor");
 
-        try (final TopologyTestDriver topologyTestDriver = new TopologyTestDriver(topology)) {
+        try (final TopologyTestDriver topologyTestDriver = new TopologyTestDriverBuilder(topology).build()) {
             final TestInputTopic<String, String> in = topologyTestDriver.createInputTopic("input", new StringSerializer(), new StringSerializer());
             final TestOutputTopic<String, String> out = topologyTestDriver.createOutputTopic("output", new StringDeserializer(), new StringDeserializer());
 
@@ -1652,12 +2041,12 @@ public abstract class TopologyTestDriverTest {
 
             in.pipeInput("B", "beta");
             final List<KeyValue<String, String>> events = out.readKeyValuesToList();
-            assertThat(
-                events,
-                is(Arrays.asList(
+            assertEquals(
+                Arrays.asList(
                     new KeyValue<>("B", "beta"),
                     new KeyValue<>("B", "recurse-beta")
-                ))
+                ),
+                events
             );
 
         }
@@ -1674,7 +2063,7 @@ public abstract class TopologyTestDriverTest {
             new StringDeserializer(),
             "global-topic",
             "globalProcessor",
-            () -> new Processor<String, String, Void, Void>() {
+            () -> new Processor<>() {
                 private KeyValueStore<String, String> stateStore;
 
                 @Override
@@ -1714,7 +2103,7 @@ public abstract class TopologyTestDriverTest {
         topology.addSink("sink", "output", new StringSerializer(), new StringSerializer(), "recursiveProcessor");
         topology.addSink("globalSink", "global-topic", new StringSerializer(), new StringSerializer(), "recursiveProcessor");
 
-        try (final TopologyTestDriver topologyTestDriver = new TopologyTestDriver(topology)) {
+        try (final TopologyTestDriver topologyTestDriver = new TopologyTestDriverBuilder(topology).build()) {
             final TestInputTopic<String, String> in = topologyTestDriver.createInputTopic("input", new StringSerializer(), new StringSerializer());
             final TestOutputTopic<String, String> globalTopic = topologyTestDriver.createOutputTopic("global-topic", new StringDeserializer(), new StringDeserializer());
 
@@ -1722,17 +2111,17 @@ public abstract class TopologyTestDriverTest {
 
             // expect the global store to correctly reflect the last update
             final KeyValueStore<String, String> keyValueStore = topologyTestDriver.getKeyValueStore("global-store");
-            assertThat(keyValueStore, notNullValue());
-            assertThat(keyValueStore.get("A"), is("recurse-alpha"));
+            assertNotNull(keyValueStore);
+            assertEquals("recurse-alpha", keyValueStore.get("A"));
 
             // and also just make sure the test really sent both events to the topic.
             final List<KeyValue<String, String>> events = globalTopic.readKeyValuesToList();
-            assertThat(
-                events,
-                is(Arrays.asList(
+            assertEquals(
+                Arrays.asList(
                     new KeyValue<>("A", "alpha"),
                     new KeyValue<>("A", "recurse-alpha")
-                ))
+                ),
+                events
             );
         }
     }
@@ -1749,7 +2138,7 @@ public abstract class TopologyTestDriverTest {
         topology.addSource("source2", new StringDeserializer(), new StringDeserializer(), "input2");
         topology.addSink("sink", "output", new StringSerializer(), new StringSerializer(), "source1", "source2");
 
-        try (final TopologyTestDriver topologyTestDriver = new TopologyTestDriver(topology, properties)) {
+        try (final TopologyTestDriver topologyTestDriver = new TopologyTestDriverBuilder(topology).withConfig(properties).build()) {
             final TestInputTopic<String, String> in1 = topologyTestDriver.createInputTopic("input1", new StringSerializer(), new StringSerializer());
             final TestInputTopic<String, String> in2 = topologyTestDriver.createInputTopic("input2", new StringSerializer(), new StringSerializer());
             final TestOutputTopic<String, String> out = topologyTestDriver.createOutputTopic("output", new StringDeserializer(), new StringDeserializer());
@@ -1758,28 +2147,28 @@ public abstract class TopologyTestDriverTest {
             topologyTestDriver.advanceWallClockTime(Duration.ofMillis(1));
 
             // only one input has records, and it's only been one ms
-            assertThat(out.readKeyValuesToList(), is(Collections.emptyList()));
+            assertEquals(Collections.emptyList(), out.readKeyValuesToList());
 
             in2.pipeInput("B", "beta");
 
             // because both topics have records, we can process (even though it's only been one ms)
             // but after processing A (the earlier record), we now only have one input queued, so
             // task idling takes effect again
-            assertThat(
-                out.readKeyValuesToList(),
-                is(Collections.singletonList(
+            assertEquals(
+                Collections.singletonList(
                     new KeyValue<>("A", "alpha")
-                ))
+                ),
+                out.readKeyValuesToList()
             );
 
             topologyTestDriver.advanceWallClockTime(Duration.ofSeconds(1));
 
             // now that one second has elapsed, the idle time has expired, and we can process B
-            assertThat(
-                out.readKeyValuesToList(),
-                is(Collections.singletonList(
+            assertEquals(
+                Collections.singletonList(
                     new KeyValue<>("B", "beta")
-                ))
+                ),
+                out.readKeyValuesToList()
             );
         }
     }
