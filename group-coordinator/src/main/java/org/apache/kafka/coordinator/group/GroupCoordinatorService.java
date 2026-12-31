@@ -504,6 +504,11 @@ public class GroupCoordinatorService implements GroupCoordinator {
     private static void throwIfInvalidTopology(
         StreamsGroupHeartbeatRequestData.Topology topology
     ) throws StreamsInvalidTopologyException {
+        if (topology.epoch() < 0) {
+            throw new StreamsInvalidTopologyException(String.format(
+                "Topology epoch must be non-negative, but it is set to %d.", topology.epoch()
+            ));
+        }
         for (StreamsGroupHeartbeatRequestData.Subtopology subtopology: topology.subtopologies()) {
             for (StreamsGroupHeartbeatRequestData.TopicInfo topicInfo: subtopology.stateChangelogTopics()) {
                 if (topicInfo.partitions() != 0) {
