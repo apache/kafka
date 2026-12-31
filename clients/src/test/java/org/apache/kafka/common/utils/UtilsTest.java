@@ -541,31 +541,19 @@ public class UtilsTest {
         }
 
         TestCloseable[] closeablesWithException = TestCloseable.createCloseables(true, true, true);
-        try {
-            Utils.closeAll(closeablesWithException);
-            fail("Expected exception not thrown");
-        } catch (IOException e) {
-            TestCloseable.checkClosed(closeablesWithException);
-            TestCloseable.checkException(e, closeablesWithException);
-        }
+        IOException e = assertThrows(IOException.class, () -> Utils.closeAll(closeablesWithException), "Expected exception not thrown");
+        TestCloseable.checkClosed(closeablesWithException);
+        TestCloseable.checkException(e, closeablesWithException);
 
         TestCloseable[] singleExceptionCloseables = TestCloseable.createCloseables(false, true, false);
-        try {
-            Utils.closeAll(singleExceptionCloseables);
-            fail("Expected exception not thrown");
-        } catch (IOException e) {
-            TestCloseable.checkClosed(singleExceptionCloseables);
-            TestCloseable.checkException(e, singleExceptionCloseables[1]);
-        }
+        e = assertThrows(IOException.class, () -> Utils.closeAll(singleExceptionCloseables), "Expected exception not thrown");
+        TestCloseable.checkClosed(singleExceptionCloseables);
+        TestCloseable.checkException(e, singleExceptionCloseables[1]);
 
         TestCloseable[] mixedCloseables = TestCloseable.createCloseables(false, true, false, true, true);
-        try {
-            Utils.closeAll(mixedCloseables);
-            fail("Expected exception not thrown");
-        } catch (IOException e) {
-            TestCloseable.checkClosed(mixedCloseables);
-            TestCloseable.checkException(e, mixedCloseables[1], mixedCloseables[3], mixedCloseables[4]);
-        }
+        e = assertThrows(IOException.class, () -> Utils.closeAll(mixedCloseables), "Expected exception not thrown");
+        TestCloseable.checkClosed(mixedCloseables);
+        TestCloseable.checkException(e, mixedCloseables[1], mixedCloseables[3], mixedCloseables[4]);
     }
 
     @Test
