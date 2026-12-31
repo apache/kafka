@@ -199,7 +199,7 @@ public class ApplicationEventProcessorTest {
 
     private static Stream<Arguments> applicationEvents() {
         return Stream.of(
-                Arguments.of(new AsyncPollEvent(calculateDeadlineMs(12345, 100), 100)),
+                Arguments.of(new AsyncPollEvent(calculateDeadlineMs(12345, 100))),
                 Arguments.of(new CreateFetchRequestsEvent(calculateDeadlineMs(12345, 100))),
                 Arguments.of(new CheckAndUpdatePositionsEvent(500)),
                 Arguments.of(new TopicMetadataEvent("topic", Long.MAX_VALUE)),
@@ -292,27 +292,47 @@ public class ApplicationEventProcessorTest {
 
     @Test
     public void testAsyncPollEvent() {
-        AsyncPollEvent event = new AsyncPollEvent(12346, 12345);
+        AsyncPollEvent event = new AsyncPollEvent(12346);
 
         setupProcessor(true);
-        when(heartbeatRequestManager.membershipManager()).thenReturn(membershipManager);
         when(offsetsRequestManager.updateFetchPositions(event.deadlineMs())).thenReturn(CompletableFuture.completedFuture(null));
         when(fetchRequestManager.createFetchRequests()).thenReturn(CompletableFuture.completedFuture(null));
         processor.process(event);
         assertTrue(event.isComplete());
-        verify(commitRequestManager).updateTimerAndMaybeCommit(event.pollTimeMs());
+        verify(membershipManager).maybeReconcile(true);
         verify(membershipManager).onConsumerPoll();
-        verify(heartbeatRequestManager).resetPollTimer(event.pollTimeMs());
         verify(offsetsRequestManager).updateFetchPositions(event.deadlineMs());
         verify(fetchRequestManager).createFetchRequests();
+        // Poll timer resets and periodic auto-commit checks are handled exclusively by ResetPollTimerEvent.
+        verify(commitRequestManager, never()).updateTimerAndMaybeCommit(anyLong());
+        verify(heartbeatRequestManager, never()).resetPollTimer(anyLong());
+    }
+
+    @Test
+    public void testAsyncPollEventForStreams() {
+        AsyncPollEvent event = new AsyncPollEvent(12346);
+
+        setupStreamProcessor(true);
+        when(offsetsRequestManager.updateFetchPositions(event.deadlineMs())).thenReturn(CompletableFuture.completedFuture(null));
+        when(fetchRequestManager.createFetchRequests()).thenReturn(CompletableFuture.completedFuture(null));
+        processor.process(event);
+        assertTrue(event.isComplete());
+        verify(streamsMembershipManager).onConsumerPoll();
+        verify(offsetsRequestManager).updateFetchPositions(event.deadlineMs());
+        verify(fetchRequestManager).createFetchRequests();
+        // Poll timer resets and periodic auto-commit checks are handled exclusively by ResetPollTimerEvent.
+        verify(commitRequestManager, never()).updateTimerAndMaybeCommit(anyLong());
+        verify(streamsGroupHeartbeatRequestManager, never()).resetPollTimer(anyLong());
     }
 
     @Test
     public void testResetPollTimerEvent() {
         ResetPollTimerEvent event = new ResetPollTimerEvent(12345);
+        assertFalse(event.isComplete());
 
         setupProcessor(true);
         processor.process(event);
+        assertTrue(event.isComplete());
         verify(heartbeatRequestManager).resetPollTimer(event.pollTimeMs());
         verify(commitRequestManager).updateTimerAndMaybeCommit(event.pollTimeMs());
         // Only the poll timer reset and the auto-commit check run, the rest of the AsyncPollEvent processing does not.
@@ -325,9 +345,11 @@ public class ApplicationEventProcessorTest {
     @Test
     public void testResetPollTimerEventForStreams() {
         ResetPollTimerEvent event = new ResetPollTimerEvent(12345);
+        assertFalse(event.isComplete());
 
         setupStreamProcessor(true);
         processor.process(event);
+        assertTrue(event.isComplete());
         verify(streamsGroupHeartbeatRequestManager).resetPollTimer(event.pollTimeMs());
         verify(commitRequestManager).updateTimerAndMaybeCommit(event.pollTimeMs());
         // Same as for the consumer protocol, no other per-poll work of the AsyncPollEvent is run.
@@ -337,7 +359,9 @@ public class ApplicationEventProcessorTest {
     @Test
     public void testResetPollTimerEventWithoutGroupId() {
         setupProcessor(false);
-        assertDoesNotThrow(() -> processor.process(new ResetPollTimerEvent(12345)));
+        ResetPollTimerEvent event = new ResetPollTimerEvent(12345);
+        assertDoesNotThrow(() -> processor.process(event));
+        assertTrue(event.isComplete());
         verifyNoInteractions(heartbeatRequestManager, commitRequestManager, membershipManager,
             offsetsRequestManager, fetchRequestManager);
     }
@@ -760,11 +784,10 @@ public class ApplicationEventProcessorTest {
         when(metadata.fetch()).thenReturn(cluster);
         when(cluster.topics()).thenReturn(Set.of(topic));
 
-        when(heartbeatRequestManager.membershipManager()).thenReturn(membershipManager);
         when(offsetsRequestManager.updateFetchPositions(anyLong())).thenReturn(CompletableFuture.completedFuture(null));
 
         setupProcessor(true);
-        processor.process(new AsyncPollEvent(110, 100));
+        processor.process(new AsyncPollEvent(110));
         verify(subscriptionState, verificationMode).matchesSubscribedPattern(topic);
         verify(membershipManager, verificationMode).onSubscriptionUpdated();
     }
@@ -786,10 +809,8 @@ public class ApplicationEventProcessorTest {
         when(offsetsRequestManager.updateFetchPositions(anyLong())).thenReturn(
             CompletableFuture.failedFuture(new Throwable("Intentional failure"))
         );
-        when(heartbeatRequestManager.membershipManager()).thenReturn(membershipManager);
-
         // Verify that the poll completes even when the update fetch positions throws an error.
-        AsyncPollEvent event = new AsyncPollEvent(110, 100);
+        AsyncPollEvent event = new AsyncPollEvent(110);
         processor.process(event);
         verify(offsetsRequestManager).updateFetchPositions(anyLong());
         assertTrue(event.isComplete());

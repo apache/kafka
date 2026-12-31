@@ -21,13 +21,16 @@ import org.apache.kafka.clients.consumer.Consumer;
 import java.time.Duration;
 
 /**
- * Notifies the background thread of a {@link Consumer#poll(Duration)} iteration that retained a completed
- * {@link AsyncPollEvent}, so it can reset the poll timer ({@code max.poll.interval.ms}) and run the auto-commit
- * check that the {@link AsyncPollEvent} would have run.
+ * Notifies the background thread of a {@link Consumer#poll(Duration)} iteration so it can reset the poll timer
+ * ({@code max.poll.interval.ms}) and run the periodic auto-commit check.
+ *
+ * <p>Completion is tracked via {@link #isComplete()} so {@code poll()} does not enqueue additional reset events
+ * while a previous one is still pending in the application event queue.
  */
 public class ResetPollTimerEvent extends ApplicationEvent {
 
     private final long pollTimeMs;
+    private volatile boolean completed;
 
     public ResetPollTimerEvent(final long pollTimeMs) {
         super(Type.RESET_POLL_TIMER);
@@ -38,8 +41,16 @@ public class ResetPollTimerEvent extends ApplicationEvent {
         return pollTimeMs;
     }
 
+    public boolean isComplete() {
+        return completed;
+    }
+
+    public void markComplete() {
+        this.completed = true;
+    }
+
     @Override
     protected String toStringBase() {
-        return super.toStringBase() + ", pollTimeMs=" + pollTimeMs;
+        return super.toStringBase() + ", pollTimeMs=" + pollTimeMs + ", isComplete=" + completed;
     }
 }

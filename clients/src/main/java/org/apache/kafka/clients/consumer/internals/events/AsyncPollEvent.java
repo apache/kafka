@@ -44,7 +44,6 @@ import java.util.concurrent.CompletableFuture;
 public class AsyncPollEvent extends ApplicationEvent implements MetadataErrorNotifiableEvent {
 
     private final long deadlineMs;
-    private final long pollTimeMs;
     private volatile KafkaException error;
     private volatile boolean isComplete;
     private volatile boolean isValidatePositionsComplete;
@@ -55,20 +54,14 @@ public class AsyncPollEvent extends ApplicationEvent implements MetadataErrorNot
      *
      * @param deadlineMs        Time, in milliseconds, at which point the event must be completed; based on the
      *                          {@link Duration} passed to {@link Consumer#poll(Duration)}
-     * @param pollTimeMs        Time, in milliseconds, at which point the event was created
      */
-    public AsyncPollEvent(long deadlineMs, long pollTimeMs) {
+    public AsyncPollEvent(long deadlineMs) {
         super(Type.ASYNC_POLL);
         this.deadlineMs = deadlineMs;
-        this.pollTimeMs = pollTimeMs;
     }
 
     public long deadlineMs() {
         return deadlineMs;
-    }
-
-    public long pollTimeMs() {
-        return pollTimeMs;
     }
 
     public Optional<KafkaException> error() {
@@ -141,7 +134,6 @@ public class AsyncPollEvent extends ApplicationEvent implements MetadataErrorNot
     protected String toStringBase() {
         return super.toStringBase() +
             ", deadlineMs=" + deadlineMs +
-            ", pollTimeMs=" + pollTimeMs +
             ", error=" + error +
             ", isComplete=" + isComplete +
             ", isValidatePositionsComplete=" + isValidatePositionsComplete +
