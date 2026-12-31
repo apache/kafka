@@ -865,7 +865,11 @@ class KafkaApis(val requestChannel: RequestChannel,
     if (authorizedRequestInfo.isEmpty || knownTopics.isEmpty) {
       sendResponseCallback(util.List.of)
     } else {
-      replicaManager.fetchOffset(authorizedRequestInfo, offsetRequest.duplicatePartitions().asScala,
+      val duplicatePartitions = if (ListOffsetsResponse.useTopicIds(version))
+        ListOffsetsRequest.duplicatePartitions(knownTopics)
+      else
+        offsetRequest.duplicatePartitions()
+      replicaManager.fetchOffset(authorizedRequestInfo, duplicatePartitions.asScala,
         offsetRequest.isolationLevel(), offsetRequest.replicaId(), clientId, correlationId, version,
         buildErrorResponse, sendResponseCallback, offsetRequest.timeoutMs())
     }

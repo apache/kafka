@@ -27,6 +27,7 @@ import org.apache.kafka.server.config.ServerConfigs
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 
 import java.util.{Optional, Properties}
 import scala.collection.Seq
@@ -346,6 +347,33 @@ class ListOffsetsRequestTest extends BaseRequestTest {
     assertEquals(1, topicResponse.partitions.size)
     val partitionResponse = topicResponse.partitions.asScala.head
     assertEquals(Errors.UNKNOWN_TOPIC_ID.code, partitionResponse.errorCode)
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = Array(true, false))
+  def testListOffsetsWithDuplicatePartition(useTopicId: Boolean): Unit = {
+    val partitionToLeader = createTopic(numPartitions = 1, replicationFactor = 2)
+    val leader = partitionToLeader(partition.partition)
+    val topicId = getTopicIds().get(topic).get
+    TestUtils.generateAndProduceMessages(brokers, topic, 10)
+
+    def requestTopic(): ListOffsetsTopic = {
+      val requestTopic = new ListOffsetsTopic()
+        .setPartitions(List(new ListOffsetsPartition()
+          .setPartitionIndex(partition.partition)
+          .setTimestamp(ListOffsetsRequest.LATEST_TIMESTAMP)).asJava)
+      if (useTopicId) requestTopic.setTopicId(topicId) else requestTopic.setName(topic)
+    }
+
+    val version = if (useTopicId) 13.toShort else 12.toShort
+    val request = ListOffsetsRequest.Builder
+      .forConsumer(IsolationLevel.READ_UNCOMMITTED, useTopicId)
+      .setTargetTimes(List(requestTopic(), requestTopic()).asJava)
+      .build(version)
+
+    val response = sendRequest(leader, request)
+    val partitionErrors = response.topics.asScala.flatMap(_.partitions.asScala).map(_.errorCode)
+    assertEquals(Seq(Errors.INVALID_REQUEST.code), partitionErrors)
   }
 
   @Test

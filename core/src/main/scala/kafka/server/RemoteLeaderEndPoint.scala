@@ -127,7 +127,10 @@ class RemoteLeaderEndPoint(logPrefix: String,
         .setCurrentLeaderEpoch(currentLeaderEpoch)
         .setTimestamp(timestamp)))
 
-    val requestBuilder = ListOffsetsRequest.Builder.forReplica(listOffsetsVersion, brokerConfig.brokerId)
+    // Without a topic ID, the request must use a version which identifies the topic by name.
+    val allowedVersion = if (useTopicId) listOffsetsVersion
+      else Math.min(listOffsetsVersion, ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES).toShort
+    val requestBuilder = ListOffsetsRequest.Builder.forReplica(allowedVersion, brokerConfig.brokerId)
       .setTargetTimes(Collections.singletonList(topic))
 
     val clientResponse = blockingSender.sendRequest(requestBuilder)

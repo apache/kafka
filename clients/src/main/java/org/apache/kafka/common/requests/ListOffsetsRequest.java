@@ -173,9 +173,18 @@ public class ListOffsetsRequest extends AbstractRequest {
     private ListOffsetsRequest(ListOffsetsRequestData data, short version) {
         super(ApiKeys.LIST_OFFSETS, version);
         this.data = data;
-        duplicatePartitions = new HashSet<>();
+        // Topics are identified by ID in later versions, so their duplicates can only be found
+        // after the IDs are resolved to names.
+        duplicatePartitions = version > LATEST_VERSION_WITH_TOPIC_NAMES ? Set.of() : duplicatePartitions(data.topics());
+    }
+
+    /**
+     * Returns the partitions which appear more than once in the given topics, identified by topic name.
+     */
+    public static Set<TopicPartition> duplicatePartitions(List<ListOffsetsTopic> topics) {
+        Set<TopicPartition> duplicatePartitions = new HashSet<>();
         Set<TopicPartition> partitions = new HashSet<>();
-        for (ListOffsetsTopic topic : data.topics()) {
+        for (ListOffsetsTopic topic : topics) {
             for (ListOffsetsPartition partition : topic.partitions()) {
                 TopicPartition tp = new TopicPartition(topic.name(), partition.partitionIndex());
                 if (!partitions.add(tp)) {
@@ -183,6 +192,7 @@ public class ListOffsetsRequest extends AbstractRequest {
                 }
             }
         }
+        return duplicatePartitions;
     }
 
     @Override
