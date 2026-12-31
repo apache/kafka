@@ -328,6 +328,8 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
 
     @SuppressWarnings("unchecked")
     private NetworkClientDelegate.UnsentRequest makeHeartbeatRequest(final boolean ignoreResponse) {
+        // The member epoch is set to the leave epoch before the heartbeat to leave is built.
+        final boolean isLeaveRequest = membershipManager().memberEpoch() < 0;
         NetworkClientDelegate.UnsentRequest request = buildHeartbeatRequest();
         if (ignoreResponse)
             return logResponse(request);
@@ -339,7 +341,7 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
                 try {
                     if (response != null) {
                         metricsManager.recordRequestLatency(response.requestLatencyMs());
-                        onResponse((R) response.responseBody(), completionTimeMs);
+                        onResponse((R) response.responseBody(), completionTimeMs, isLeaveRequest);
                     } else {
                         onFailure(exception, completionTimeMs);
                     }
@@ -407,7 +409,7 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
         membershipManager().onHeartbeatFailure(exception instanceof RetriableException);
     }
 
-    private void onResponse(final R response, final long currentTimeMs) {
+    private void onResponse(final R response, final long currentTimeMs, final boolean isLeaveRequest) {
         if (errorForResponse(response) == Errors.NONE) {
             long previousHeartbeatIntervalMs = heartbeatRequestState.heartbeatIntervalMs();
             long heartbeatIntervalMs = heartbeatIntervalForResponse(response);
@@ -421,16 +423,25 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
             membershipManager().onHeartbeatSuccess(response);
             return;
         }
-        onErrorResponse(response, currentTimeMs);
+        onErrorResponse(response, currentTimeMs, isLeaveRequest);
     }
 
-    private void onErrorResponse(final R response, final long currentTimeMs) {
+    private void onErrorResponse(final R response, final long currentTimeMs, final boolean isLeaveRequest) {
         Errors error = errorForResponse(response);
         String errorMessage = errorMessageForResponse(response);
         String message;
 
         resetHeartbeatState();
         this.heartbeatRequestState.onFailedAttempt(currentTimeMs);
+
+        if (isLeaveRequest) {
+            // The member may have subscribed again before this response arrives, so errors in
+            // the response to the leave must not affect the current membership.
+            logger.info("{} to leave the group {} failed due to {}: {}", heartbeatRequestName(),
+                membershipManager().groupId(), error, errorMessage);
+            membershipManager().onHeartbeatFailure(false);
+            return;
+        }
 
         switch (error) {
             case NOT_COORDINATOR:
@@ -509,10 +520,8 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
                 break;
 
             case GROUP_ID_NOT_FOUND:
-                // If the group doesn't exist (e.g., member never joined due to InvalidTopicException),
-                // GROUP_ID_NOT_FOUND should be ignored - the leave is effectively complete.
-                // When a leave heartbeat (epoch=-1) is sent, the state transitions synchronously
-                // from LEAVING to UNSUBSCRIBED in onHeartbeatRequestGenerated() before the request is sent.
+                // A heartbeat sent before the member left the group may get this response after
+                // the member is already UNSUBSCRIBED, so it should be ignored.
                 if (membershipManager().state() == MemberState.UNSUBSCRIBED) {
                     logger.info("{} received GROUP_ID_NOT_FOUND for group {} while unsubscribed. ",
                             heartbeatRequestName(), membershipManager().groupId());

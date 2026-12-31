@@ -36,6 +36,7 @@ import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -259,6 +260,49 @@ abstract class AbstractHeartbeatRequestManagerTest<R extends AbstractResponse> {
         verify(membershipManager, never()).transitionToFatal();
         verify(membershipManager).onHeartbeatFailure(false);
         verify(backgroundEventHandler, never()).add(any());
+    }
+
+    /**
+     * The app may call unsubscribe and then subscribe and poll again before the response to the
+     * leave heartbeat arrives. Errors in that response must not affect the new membership.
+     */
+    @ParameterizedTest
+    @EnumSource(value = Errors.class, names = {"GROUP_ID_NOT_FOUND", "GROUP_AUTHORIZATION_FAILED",
+        "FENCED_MEMBER_EPOCH", "UNKNOWN_MEMBER_ID", "INVALID_REQUEST", "UNSUPPORTED_VERSION"})
+    public void testErrorInLeaveResponseAfterSubscribingAgainIsIgnored(Errors error) {
+        when(membershipManager.state()).thenReturn(MemberState.LEAVING);
+        when(membershipManager.memberEpoch()).thenReturn(-1);
+        NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
+        assertEquals(1, result.unsentRequests.size());
+
+        when(membershipManager.state()).thenReturn(MemberState.JOINING);
+        when(membershipManager.memberEpoch()).thenReturn(0);
+        ClientResponse response = createHeartbeatResponse(result.unsentRequests.get(0), error);
+        result.unsentRequests.get(0).handler().onComplete(response);
+
+        verify(membershipManager, never()).transitionToFatal();
+        verify(membershipManager, never()).transitionToFenced();
+        verify(membershipManager).onHeartbeatFailure(false);
+        verify(backgroundEventHandler, never()).add(any());
+    }
+
+    /**
+     * Test that GROUP_ID_NOT_FOUND error while joining is treated as fatal if it is not in the
+     * response to a leave heartbeat.
+     */
+    @Test
+    public void testGroupIdNotFoundWhileJoiningIsFatal() {
+        when(membershipManager.state()).thenReturn(MemberState.JOINING);
+        when(membershipManager.shouldHeartbeatNow()).thenReturn(true);
+        NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
+        assertEquals(1, result.unsentRequests.size());
+
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.empty());
+        ClientResponse response = createHeartbeatResponse(result.unsentRequests.get(0), Errors.GROUP_ID_NOT_FOUND);
+        result.unsentRequests.get(0).handler().onComplete(response);
+
+        verify(membershipManager).transitionToFatal();
+        verify(backgroundEventHandler).add(any());
     }
 
     /**
