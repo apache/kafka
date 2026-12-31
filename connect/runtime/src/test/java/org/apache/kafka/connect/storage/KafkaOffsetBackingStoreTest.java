@@ -45,6 +45,7 @@ import org.mockito.quality.Strictness;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -55,6 +56,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import static org.apache.kafka.clients.CommonClientConfigs.CLIENT_ID_CONFIG;
@@ -557,6 +559,105 @@ public class KafkaOffsetBackingStoreTest {
         // Null valued offset for a partition key should remove that partition for the connector
         connectorPartitions1 = store.connectorPartitions("connector1");
         assertEquals(Set.of(Map.of("partitionKey", "partitionValue2")), connectorPartitions1);
+
+        store.stop();
+        verify(storeLog).stop();
+    }
+
+    @Test
+    public void testConnectorPartitionsSnapshotAndConcurrentUpdates() throws Exception {
+        JsonConverter jsonConverter = new JsonConverter();
+        jsonConverter.configure(Map.of(JsonConverterConfig.SCHEMAS_ENABLE_CONFIG, "false"), true);
+        store = spy(new KafkaOffsetBackingStore(() -> {
+            fail("Should not attempt to instantiate admin in these tests");
+            return null;
+        }, () -> CLIENT_ID_BASE, jsonConverter));
+
+        doReturn(storeLog).when(store).createKafkaBasedLog(capturedTopic.capture(), capturedProducerProps.capture(),
+                capturedConsumerProps.capture(), capturedConsumedCallback.capture(),
+                capturedNewTopic.capture(), capturedAdminSupplier.capture(), any(), any());
+
+        store.configure(mockConfig(props));
+        store.start();
+        verify(storeLog).start();
+        Callback<ConsumerRecord<byte[], byte[]>> callback = capturedConsumedCallback.getValue();
+
+        assertEquals(Set.of(), store.connectorPartitions(null));
+        assertEquals(Set.of(), store.connectorPartitions("unknown-connector"));
+
+        byte[] p0Key = jsonConverter.fromConnectData("", null, List.of("connector1", Map.of("p", 0)));
+        byte[] p1Key = jsonConverter.fromConnectData("", null, List.of("connector1", Map.of("p", 1)));
+        Map<String, Object> nullValPartition = Collections.singletonMap("p", null);
+        byte[] nullValKey = jsonConverter.fromConnectData("", null, List.of("connector1", nullValPartition));
+        callback.onCompletion(null, new ConsumerRecord<>(TOPIC, 0, 0, 0L, TimestampType.CREATE_TIME, 0, 0,
+                p0Key, TP0_VALUE.array(), new RecordHeaders(), Optional.empty()));
+
+        // Snapshot returned by connectorPartitions must not reflect subsequent updates or be mutable
+        Set<Map<String, Object>> snapshot = store.connectorPartitions("connector1");
+        assertEquals(Set.of(Map.of("p", 0L)), snapshot);
+        assertThrows(UnsupportedOperationException.class, () -> snapshot.add(Map.of("p", 99L)));
+        Map<String, Object> returnedPartition = snapshot.iterator().next();
+        assertThrows(UnsupportedOperationException.class, () -> returnedPartition.put("mutated", true));
+
+        // Null-valued partition maps must be supported, unmodifiable, and removable via tombstones
+        callback.onCompletion(null, new ConsumerRecord<>(TOPIC, 0, 1, 0L, TimestampType.CREATE_TIME, 0, 0,
+                nullValKey, TP0_VALUE.array(), new RecordHeaders(), Optional.empty()));
+        Set<Map<String, Object>> withNullValSnapshot = store.connectorPartitions("connector1");
+        assertEquals(Set.of(Map.of("p", 0L), nullValPartition), withNullValSnapshot);
+        for (Map<String, Object> partition : withNullValSnapshot) {
+            assertThrows(UnsupportedOperationException.class, () -> partition.put("mutated", true));
+        }
+        callback.onCompletion(null, new ConsumerRecord<>(TOPIC, 0, 2, 0L, TimestampType.CREATE_TIME, 0, 0,
+                nullValKey, null, new RecordHeaders(), Optional.empty()));
+        assertEquals(Set.of(Map.of("p", 0L)), store.connectorPartitions("connector1"));
+
+        callback.onCompletion(null, new ConsumerRecord<>(TOPIC, 0, 3, 0L, TimestampType.CREATE_TIME, 0, 0,
+                p1Key, TP1_VALUE.array(), new RecordHeaders(), Optional.empty()));
+        assertEquals(Set.of(Map.of("p", 0L)), snapshot,
+                "Previously returned partition set must not be mutated by later offset updates");
+        Set<Map<String, Object>> twoPartitionSnapshot = store.connectorPartitions("connector1");
+        assertEquals(Set.of(Map.of("p", 0L), Map.of("p", 1L)), twoPartitionSnapshot);
+
+        // Tombstone removal must update future calls without mutating prior snapshots
+        callback.onCompletion(null, new ConsumerRecord<>(TOPIC, 0, 4, 0L, TimestampType.CREATE_TIME, 0, 0,
+                p0Key, null, new RecordHeaders(), Optional.empty()));
+        assertEquals(Set.of(Map.of("p", 0L), Map.of("p", 1L)), twoPartitionSnapshot);
+        assertEquals(Set.of(Map.of("p", 1L)), store.connectorPartitions("connector1"));
+
+        // Concurrent updates via consumedCallback must not cause ConcurrentModificationException during iteration
+        int iterations = 500;
+        byte[][] keys = new byte[50][];
+        for (int i = 0; i < keys.length; i++) {
+            keys[i] = jsonConverter.fromConnectData("", null, List.of("connector1", Map.of("p", i)));
+        }
+        AtomicBoolean done = new AtomicBoolean(false);
+        AtomicReference<Throwable> writerFailure = new AtomicReference<>();
+        Thread writer = new Thread(() -> {
+            try {
+                for (int i = 0; i < iterations; i++) {
+                    byte[] k = keys[i % keys.length];
+                    byte[] v = ((i / keys.length) % 2 == 0) ? TP0_VALUE.array() : null;
+                    callback.onCompletion(null, new ConsumerRecord<>(TOPIC, 0, i + 5L, 0L, TimestampType.CREATE_TIME,
+                            0, 0, k, v, new RecordHeaders(), Optional.empty()));
+                }
+            } catch (Throwable t) {
+                writerFailure.set(t);
+            } finally {
+                done.set(true);
+            }
+        });
+        writer.start();
+        try {
+            while (!done.get()) {
+                for (Map<String, Object> partition : store.connectorPartitions("connector1")) {
+                    assertNotNull(partition);
+                }
+            }
+        } finally {
+            writer.join(10_000);
+        }
+        assertFalse(writer.isAlive(), "Writer thread did not finish in time");
+        assertNull(writerFailure.get(), "Writer thread failed: " + writerFailure.get());
 
         store.stop();
         verify(storeLog).stop();
