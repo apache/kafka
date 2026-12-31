@@ -715,9 +715,8 @@ public class Values {
             } else {
                 sb.append(value);
             }
-        } else if (value instanceof ByteBuffer) {
-            byte[] bytes = Utils.readBytes((ByteBuffer) value);
-            append(sb, bytes, embedded);
+        } else if (value instanceof ByteBuffer buffer) {
+            append(sb, Utils.toArray(buffer), embedded);
         } else if (value instanceof List<?> list) {
             sb.append('[');
             appendIterable(sb, list.iterator());
