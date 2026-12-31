@@ -34,11 +34,6 @@ import java.util.Optional;
 public interface LeaderEndPoint {
 
     /**
-     * A boolean specifying if truncation when fetching from the leader is supported
-     */
-    boolean isTruncationOnFetchSupported();
-
-    /**
      * Initiate closing access to fetches from leader.
      */
     void initiateClose();
@@ -85,7 +80,10 @@ public interface LeaderEndPoint {
     OffsetAndEpoch fetchLatestOffset(TopicPartition topicPartition, int currentLeaderEpoch);
 
     /**
-     * Fetches offset for leader epoch from the leader for each given topic partition
+     * Fetches offset for leader epoch from the leader for each given topic partition.
+     * This is only used by {@code TierStateMachine} to build the auxiliary state of a
+     * partition with tiered storage; the fetcher threads truncate via the diverging
+     * epoch in the fetch response instead.
      *
      * @param partitions A map of topic partition -> leader epoch of the replica
      *
@@ -102,6 +100,17 @@ public interface LeaderEndPoint {
      * @return An OffsetAndEpoch object representing the earliest local offset and epoch in the leader's topic partition.
      */
     OffsetAndEpoch fetchEarliestLocalOffset(TopicPartition topicPartition, int currentLeaderEpoch);
+
+
+    /**
+     * Fetches the earliest offset and epoch that is pending upload for the given topic partition from the leader.
+     *
+     * @param topicPartition     The topic partition for which the earliest pending upload offset is to be fetched.
+     * @param currentLeaderEpoch The current leader epoch of the requesting replica.
+     * @return An OffsetAndEpoch object representing the earliest pending upload offset and its associated epoch
+     * in the leader's topic partition.
+     */
+    OffsetAndEpoch fetchEarliestPendingUploadOffset(TopicPartition topicPartition, int currentLeaderEpoch);
 
     /**
      * Builds a fetch request, given a partition map.

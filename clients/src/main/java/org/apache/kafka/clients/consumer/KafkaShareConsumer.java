@@ -20,23 +20,25 @@ import org.apache.kafka.clients.KafkaClient;
 import org.apache.kafka.clients.consumer.internals.ShareConsumerDelegate;
 import org.apache.kafka.clients.consumer.internals.ShareConsumerDelegateCreator;
 import org.apache.kafka.clients.consumer.internals.ShareConsumerMetadata;
-import org.apache.kafka.clients.consumer.internals.SubscriptionState;
+import org.apache.kafka.clients.consumer.internals.ShareSubscriptionState;
 import org.apache.kafka.clients.consumer.internals.metrics.KafkaShareConsumerMetrics;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Metric;
 import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.annotation.InterfaceAudience;
 import org.apache.kafka.common.errors.AuthenticationException;
 import org.apache.kafka.common.errors.AuthorizationException;
+import org.apache.kafka.common.errors.BootstrapResolutionException;
 import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.errors.InvalidTopicException;
 import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.metrics.KafkaMetric;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.serialization.Deserializer;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.LogContext;
 
 import java.time.Duration;
 import java.util.Collection;
@@ -172,60 +174,63 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  * were delivered in the previous poll. All the records delivered are implicitly marked as successfully consumed and
  * acknowledged synchronously with Kafka as the consumer fetches more records.
  * <pre>
+ * {@code
  *     Properties props = new Properties();
- *     props.setProperty(&quot;bootstrap.servers&quot;, &quot;localhost:9092&quot;);
- *     props.setProperty(&quot;group.id&quot;, &quot;test&quot;);
- *     props.setProperty(&quot;key.deserializer&quot;, &quot;org.apache.kafka.common.serialization.StringDeserializer&quot;);
- *     props.setProperty(&quot;value.deserializer&quot;, &quot;org.apache.kafka.common.serialization.StringDeserializer&quot;);
+ *     props.setProperty("bootstrap.servers", "localhost:9092");
+ *     props.setProperty("group.id", "test");
+ *     props.setProperty("key.deserializer", "org.apache.kafka.common.serialization.StringDeserializer");
+ *     props.setProperty("value.deserializer", "org.apache.kafka.common.serialization.StringDeserializer");
  *
- *     KafkaShareConsumer&lt;String, String&gt; consumer = new KafkaShareConsumer&lt;&gt;(props);
- *     consumer.subscribe(Arrays.asList(&quot;foo&quot;));
+ *     KafkaShareConsumer<String, String> consumer = new KafkaShareConsumer<>(props);
+ *     consumer.subscribe(Arrays.asList("foo"));
  *     while (true) {
- *         ConsumerRecords&lt;String, String&gt; records = consumer.poll(Duration.ofMillis(1000));
- *         for (ConsumerRecord&lt;String, String&gt; record : records) {
- *             System.out.printf(&quot;offset = %d, key = %s, value = %s%n&quot;, record.offset(), record.key(), record.value());
+ *         ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(1000));
+ *         for (ConsumerRecord<String, String> record : records) {
+ *             System.out.printf("offset = %d, key = %s, value = %s%n", record.offset(), record.key(), record.value());
  *             doProcessing(record);
  *         }
  *     }
- * </pre>
+ * }</pre>
  *
  * Alternatively, you can use {@link #commitSync()} or {@link #commitAsync()} to commit the acknowledgements, but this is
  * slightly less efficient because there is an additional request sent to Kafka.
  * <pre>
+ * {@code
  *     Properties props = new Properties();
- *     props.setProperty(&quot;bootstrap.servers&quot;, &quot;localhost:9092&quot;);
- *     props.setProperty(&quot;group.id&quot;, &quot;test&quot;);
- *     props.setProperty(&quot;key.deserializer&quot;, &quot;org.apache.kafka.common.serialization.StringDeserializer&quot;);
- *     props.setProperty(&quot;value.deserializer&quot;, &quot;org.apache.kafka.common.serialization.StringDeserializer&quot;);
+ *     props.setProperty("bootstrap.servers", "localhost:9092");
+ *     props.setProperty("group.id", "test");
+ *     props.setProperty("key.deserializer", "org.apache.kafka.common.serialization.StringDeserializer");
+ *     props.setProperty("value.deserializer", "org.apache.kafka.common.serialization.StringDeserializer");
  *
- *     KafkaShareConsumer&lt;String, String&gt; consumer = new KafkaShareConsumer&lt;&gt;(props);
- *     consumer.subscribe(Arrays.asList(&quot;foo&quot;));
+ *     KafkaShareConsumer<String, String> consumer = new KafkaShareConsumer<>(props);
+ *     consumer.subscribe(Arrays.asList("foo"));
  *     while (true) {
- *         ConsumerRecords&lt;String, String&gt; records = consumer.poll(Duration.ofMillis(1000));
- *         for (ConsumerRecord&lt;String, String&gt; record : records) {
- *             System.out.printf(&quot;offset = %d, key = %s, value = %s%n&quot;, record.offset(), record.key(), record.value());
+ *         ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(1000));
+ *         for (ConsumerRecord<String, String> record : records) {
+ *             System.out.printf("offset = %d, key = %s, value = %s%n", record.offset(), record.key(), record.value());
  *             doProcessing(record);
  *         }
  *         consumer.commitSync();
  *     }
- * </pre>
+ * }</pre>
  *
  * <h4>Per-record acknowledgement (explicit acknowledgement)</h4>
  * This example demonstrates using different acknowledge types depending on the outcome of processing the records.
  * Here the {@code share.acknowledgement.mode} property is set to "explicit" so the consumer must explicitly acknowledge each record.
  * <pre>
+ * {@code
  *     Properties props = new Properties();
- *     props.setProperty(&quot;bootstrap.servers&quot;, &quot;localhost:9092&quot;);
- *     props.setProperty(&quot;group.id&quot;, &quot;test&quot;);
- *     props.setProperty(&quot;key.deserializer&quot;, &quot;org.apache.kafka.common.serialization.StringDeserializer&quot;);
- *     props.setProperty(&quot;value.deserializer&quot;, &quot;org.apache.kafka.common.serialization.StringDeserializer&quot;);
- *     props.setProperty(&quot;share.acknowledgement.mode&quot;, &quot;explicit&quot;);
+ *     props.setProperty("bootstrap.servers", "localhost:9092");
+ *     props.setProperty("group.id", "test");
+ *     props.setProperty("key.deserializer", "org.apache.kafka.common.serialization.StringDeserializer");
+ *     props.setProperty("value.deserializer", "org.apache.kafka.common.serialization.StringDeserializer");
+ *     props.setProperty("share.acknowledgement.mode", "explicit");
  *
- *     KafkaShareConsumer&lt;String, String&gt; consumer = new KafkaShareConsumer&lt;&gt;(props);
- *     consumer.subscribe(Arrays.asList(&quot;foo&quot;));
+ *     KafkaShareConsumer<String, String> consumer = new KafkaShareConsumer<>(props);
+ *     consumer.subscribe(Arrays.asList("foo"));
  *     while (true) {
- *         ConsumerRecords&lt;String, String&gt; records = consumer.poll(Duration.ofMillis(1000));
- *         for (ConsumerRecord&lt;String, String&gt; record : records) {
+ *         ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(1000));
+ *         for (ConsumerRecord<String, String> record : records) {
  *             try {
  *                 doProcessing(record);
  *                 consumer.acknowledge(record, AcknowledgeType.ACCEPT);
@@ -235,7 +240,7 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  *         }
  *         consumer.commitSync();
  *     }
- * </pre>
+ * }</pre>
  *
  * Each record processed is separately acknowledged using a call to {@link #acknowledge(ConsumerRecord, AcknowledgeType)}.
  * The {@link AcknowledgeType} argument indicates whether the record was processed successfully or not. In this case,
@@ -248,7 +253,7 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  * information to Kafka.
  *
  * <h3>Reading Transactional Records</h3>
- * The way that share groups handle transactional records is controlled by the {@code group.share.isolation.level}</code>
+ * The way that share groups handle transactional records is controlled by the {@code group.share.isolation.level}
  * configuration property. In a share group, the isolation level applies to the entire share group, not just individual
  * consumers.
  * <p>
@@ -273,18 +278,19 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  * <p>This example illustrates how an application could use renewal acknowledgement.
  *
  * <pre>
+ * {@code
  *     Properties props = new Properties();
- *     props.setProperty(&quot;bootstrap.servers&quot;, &quot;localhost:9092&quot;);
- *     props.setProperty(&quot;group.id&quot;, &quot;test&quot;);
- *     props.setProperty(&quot;key.deserializer&quot;, &quot;org.apache.kafka.common.serialization.StringDeserializer&quot;);
- *     props.setProperty(&quot;value.deserializer&quot;, &quot;org.apache.kafka.common.serialization.StringDeserializer&quot;);
- *     props.setProperty(&quot;share.acknowledgement.mode&quot;, &quot;explicit&quot;);
- *     props.setProperty(&quot;share.acquire.mode&quot;, &quot;record_limit&quot;);
- *     props.setProperty(&quot;max.poll.records&quot;, &quot;1&quot;);
+ *     props.setProperty("bootstrap.servers", "localhost:9092");
+ *     props.setProperty("group.id", "test");
+ *     props.setProperty("key.deserializer", "org.apache.kafka.common.serialization.StringDeserializer");
+ *     props.setProperty("value.deserializer", "org.apache.kafka.common.serialization.StringDeserializer");
+ *     props.setProperty("share.acknowledgement.mode", "explicit");
+ *     props.setProperty("share.acquire.mode", "record_limit");
+ *     props.setProperty("max.poll.records", "1");
  *
- *     HashMap&lt;Long, ConsumerRecord&lt;String, String&gt;&gt; processing = new HashMap&lt;&gt;();
+ *     HashMap<Long, ConsumerRecord<String, String>> processing = new HashMap<>();
  *
- *     KafkaShareConsumer&lt;String, String&gt; consumer = new KafkaShareConsumer&lt;&gt;(props);
+ *     KafkaShareConsumer<String, String> consumer = new KafkaShareConsumer<>(props);
  *     consumer.setAcknowledgementCommitCallback((offsets, exception) -> {
  *        if (exception != null) {
  *            for (long offset: offsets) {
@@ -295,15 +301,15 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  *        }
  *     });
  *
- *     consumer.subscribe(Arrays.asList(&quot;foo&quot;));
+ *     consumer.subscribe(Arrays.asList("foo"));
  *     while (true) {
- *         ConsumerRecords&lt;String, String&gt; records = consumer.poll(Duration.ofMillis(1000));
+ *         ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(1000));
  *
  *         // Get the acquisition lock timeout and prepare to wait half that time before renewing again
- *         int timeToWaitMs = consumer.acquisitionLockTimeoutMs().getOrElse(10000) / 2;
+ *         int timeToWaitMs = consumer.acquisitionLockTimeoutMs().orElse(10000) / 2;
  *
- *         for (ConsumerRecord&lt;String, String&gt; record : records) {
- *             if (processing.put(rec.offset(), rec) == null) {
+ *         for (ConsumerRecord<String, String> record : records) {
+ *             if (processing.put(record.offset(), record) == null) {
  *                 // Start the processing on another thread
  *             }
  *
@@ -320,13 +326,13 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  *             }
  *         }
  *     }
- * </pre>
+ * }</pre>
  * <p>
  * Note that using renewal acknowledgements is intended only for situations where the processing times of the records
  * exceeds the acquisition lock duration. Consumers which use renewal acknowledgements can impact the delivery
  * progress of the share group. If the leadership of the partition for a record being delivered changes or the
  * application's connection to the leader broker is disconnected, the current delivery attempt ends.
-
+ *
  * <h3><a name="multithreaded">Multithreaded Processing</a></h3>
  * The consumer is NOT thread-safe. It is the responsibility of the user to ensure that multithreaded access
  * is properly synchronized. Unsynchronized access will result in {@link java.util.ConcurrentModificationException}.
@@ -337,6 +343,7 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  * The following snippet shows the typical pattern:
  *
  * <pre>
+ * {@code
  * public class KafkaShareConsumerRunner implements Runnable {
  *     private final AtomicBoolean closed = new AtomicBoolean(false);
  *     private final KafkaShareConsumer consumer;
@@ -345,7 +352,7 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  *       this.consumer = consumer;
  *     }
  *
- *     {@literal}@Override
+ *     @Override
  *     public void run() {
  *         try {
  *             consumer.subscribe(Arrays.asList("topic"));
@@ -367,13 +374,14 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  *         consumer.wakeup();
  *     }
  * }
- * </pre>
+ * }</pre>
  *
  * Then in a separate thread, the consumer can be shutdown by setting the closed flag and waking up the consumer.
  * <pre>
+ * {@code
  *     closed.set(true);
  *     consumer.wakeup();
- * </pre>
+ * }</pre>
  *
  * <p>
  * Note that while it is possible to use thread interrupts instead of {@link #wakeup()} to abort a blocking operation
@@ -384,6 +392,7 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  * We have intentionally avoided implementing a particular threading model for processing. Various options for
  * multithreaded processing are possible, of which the most straightforward is to dedicate a thread to each consumer.
  */
+@InterfaceAudience.Public
 public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
 
     private static final ShareConsumerDelegateCreator CREATOR = new ShareConsumerDelegateCreator();
@@ -473,7 +482,7 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
                        final Deserializer<V> valueDeserializer,
                        final Time time,
                        final KafkaClient client,
-                       final SubscriptionState subscriptions,
+                       final ShareSubscriptionState subscriptions,
                        final ShareConsumerMetadata metadata) {
         delegate = CREATOR.create(
                 logContext, clientId, groupId, config, keyDeserializer, valueDeserializer,
@@ -484,7 +493,10 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
      * Get the current subscription. Will return the same topics used in the most recent call to
      * {@link #subscribe(Collection)}, or an empty set if no such call has been made.
      *
-     * @return The set of topics currently subscribed to
+     * <p>The returned set is a snapshot of the current subscription at the time of the call. It will not be updated
+     * if the subscription changes afterward.
+     *
+     * @return An immutable snapshot of the set of topics currently subscribed to
      */
     @Override
     public Set<String> subscription() {
@@ -549,6 +561,7 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
      *             topic (per {@link org.apache.kafka.common.internals.Topic#validate(String)})
      * @throws WakeupException if {@link #wakeup()} is called before or while this method is called
      * @throws InterruptException if the calling thread is interrupted before or while this method is called
+     * @throws BootstrapResolutionException if DNS resolution of the bootstrap servers fails within {@code bootstrap.resolve.timeout.ms}
      * @throws KafkaException for any other unrecoverable errors
      */
     @Override
@@ -627,6 +640,7 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
      *
      * @throws WakeupException if {@link #wakeup()} is called before or while this method is called
      * @throws InterruptException if the thread is interrupted while blocked
+     * @throws BootstrapResolutionException if DNS resolution of the bootstrap servers fails within {@code bootstrap.resolve.timeout.ms}
      * @throws KafkaException for any other unrecoverable errors
      */
     @Override
@@ -688,8 +702,8 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
      * The ID is useful for correlating client operations with telemetry sent to the broker and
      * to its eventual monitoring destinations.
      * <p>
-     * If telemetry is enabled, this will first require a connection to the cluster to generate
-     * the unique client instance ID. This method waits up to {@code timeout} for the consumer
+     * If telemetry is enabled, this will first require a connection to the cluster to receive
+     * a telemetry subscription. This method waits up to {@code timeout} for the consumer
      * client to complete the request.
      * <p>
      * Client telemetry is controlled by the {@link ConsumerConfig#ENABLE_METRICS_PUSH_CONFIG}
@@ -699,7 +713,7 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
      *                The value must be non-negative. Specifying a timeout of zero means do not
      *                wait for the initial request to complete if it hasn't already.
      *
-     * @return The client's assigned instance id used for metrics collection.
+     * @return The client's instance id used for metrics collection.
      *
      * @throws IllegalArgumentException if the {@code timeout} is negative
      * @throws IllegalStateException if telemetry is not enabled
@@ -708,10 +722,30 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
      * @throws KafkaException if an unexpected error occurs while trying to determine the client
      *                        instance ID, though this error does not necessarily imply the
      *                        consumer client is otherwise unusable
+     * @deprecated Since 4.5, to be removed in Kafka 5.0. Use {@link #clientInstanceId()}.
      */
+    @Deprecated(since = "4.5", forRemoval = true)
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(Duration timeout) {
         return delegate.clientInstanceId(timeout);
+    }
+
+    /**
+     * Determines the client's unique client instance ID used for telemetry. This ID is unique to
+     * this specific client instance and will not change after it is initially generated.
+     * The ID is useful for correlating client operations with telemetry sent to the broker and
+     * to its eventual monitoring destinations.
+     *
+     * @return The client's instance id used for metrics collection.
+     *
+     * @throws KafkaException if an unexpected error occurs while trying to determine the client
+     *                        instance ID, though this error does not necessarily imply the
+     *                        consumer client is otherwise unusable
+     */
+    @Override
+    public Uuid clientInstanceId() {
+        return delegate.clientInstanceId();
     }
 
     /**
@@ -726,6 +760,11 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
 
     /**
      * Get the metrics kept by the consumer
+     *
+     * <p>The returned map is an unmodifiable live view of the metrics. Changes to the underlying
+     * metrics will be reflected in the returned map.
+     *
+     * @return An unmodifiable live view of the map of metrics currently maintained by the consumer
      */
     @Override
     public Map<MetricName, ? extends Metric> metrics() {
@@ -821,11 +860,6 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
     @Override
     public void wakeup() {
         delegate.wakeup();
-    }
-
-    // Functions below are for testing only
-    String clientId() {
-        return delegate.clientId();
     }
 
     Metrics metricsRegistry() {

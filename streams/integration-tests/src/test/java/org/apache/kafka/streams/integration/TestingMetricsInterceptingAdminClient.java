@@ -149,6 +149,8 @@ import org.apache.kafka.clients.admin.TerminateTransactionOptions;
 import org.apache.kafka.clients.admin.TerminateTransactionResult;
 import org.apache.kafka.clients.admin.UnregisterBrokerOptions;
 import org.apache.kafka.clients.admin.UnregisterBrokerResult;
+import org.apache.kafka.clients.admin.UnregisterControllerOptions;
+import org.apache.kafka.clients.admin.UnregisterControllerResult;
 import org.apache.kafka.clients.admin.UpdateFeaturesOptions;
 import org.apache.kafka.clients.admin.UpdateFeaturesResult;
 import org.apache.kafka.clients.admin.UserScramCredentialAlteration;
@@ -409,6 +411,11 @@ public class TestingMetricsInterceptingAdminClient extends AdminClient {
     }
 
     @Override
+    public UnregisterControllerResult unregisterController(final int controllerId, final UnregisterControllerOptions options) {
+        return adminDelegate.unregisterController(controllerId, options);
+    }
+
+    @Override
     public DescribeProducersResult describeProducers(final Collection<TopicPartition> partitions, final DescribeProducersOptions options) {
         return adminDelegate.describeProducers(partitions, options);
     }
@@ -450,8 +457,14 @@ public class TestingMetricsInterceptingAdminClient extends AdminClient {
     }
 
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(final Duration timeout) {
         return adminDelegate.clientInstanceId(timeout);
+    }
+
+    @Override
+    public Uuid clientInstanceId() {
+        return adminDelegate.clientInstanceId();
     }
 
     @Override

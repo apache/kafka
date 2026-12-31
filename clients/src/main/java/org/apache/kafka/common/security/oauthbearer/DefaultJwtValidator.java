@@ -17,7 +17,11 @@
 
 package org.apache.kafka.common.security.oauthbearer;
 
+import org.apache.kafka.common.annotation.InterfaceAudience;
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
+import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.security.oauthbearer.internals.secured.CloseableVerificationKeyResolver;
+import org.apache.kafka.common.security.oauthbearer.internals.secured.ConfigurationUtils;
 import org.apache.kafka.common.utils.Utils;
 
 import org.jose4j.keys.resolvers.VerificationKeyResolver;
@@ -35,6 +39,7 @@ import javax.security.auth.login.AppConfigurationEntry;
  * of the {@link VerificationKeyResolver}: if it's present, a {@link BrokerJwtValidator} is
  * created, otherwise a {@link ClientJwtValidator} is created.
  */
+@InterfaceAudience.Public
 public class DefaultJwtValidator implements JwtValidator {
 
     private final Optional<CloseableVerificationKeyResolver> verificationKeyResolver;
@@ -45,6 +50,7 @@ public class DefaultJwtValidator implements JwtValidator {
         this.verificationKeyResolver = Optional.empty();
     }
 
+    @SuppressKafkaInternalApiUsage("KIP-1265: ctor leaks internal CloseableVerificationKeyResolver — pending KIP review to promote the type or refactor")
     public DefaultJwtValidator(CloseableVerificationKeyResolver verificationKeyResolver) {
         this.verificationKeyResolver = Optional.of(verificationKeyResolver);
     }
@@ -52,9 +58,25 @@ public class DefaultJwtValidator implements JwtValidator {
     @Override
     public void configure(Map<String, ?> configs, String saslMechanism, List<AppConfigurationEntry> jaasConfigEntries) {
         if (verificationKeyResolver.isPresent()) {
-            delegate = new BrokerJwtValidator(verificationKeyResolver.get());
+            CloseableVerificationKeyResolver resolver = verificationKeyResolver.get();
+            delegate = new BrokerJwtValidator() {
+                @Override
+                CloseableVerificationKeyResolver createCloseableVerificationKeyResolver(Map<String, ?> configs,
+                                                                                       String saslMechanism,
+                                                                                       List<AppConfigurationEntry> jaasConfigEntries) {
+                    // The code that supplied the resolver manages its lifecycle, so hand the delegate a key-only
+                    // resolver whose configure() and close() are no-ops.
+                    return resolver::resolveKey;
+                }
+            };
         } else {
-            delegate = new ClientJwtValidator();
+            ConfigurationUtils cu = new ConfigurationUtils(configs, saslMechanism);
+
+            if (cu.containsKey(SaslConfigs.SASL_OAUTHBEARER_JWKS_ENDPOINT_URL)) {
+                delegate = new BrokerJwtValidator();
+            } else {
+                delegate = new ClientJwtValidator();
+            }
         }
 
         delegate.configure(configs, saslMechanism, jaasConfigEntries);

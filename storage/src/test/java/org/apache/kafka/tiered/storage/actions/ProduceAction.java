@@ -19,7 +19,7 @@ package org.apache.kafka.tiered.storage.actions;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
-import org.apache.kafka.common.record.Record;
+import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.serialization.Serde;
 import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.server.log.remote.storage.LocalTieredStorage;
@@ -38,9 +38,8 @@ import java.util.concurrent.TimeoutException;
 
 import static org.apache.kafka.server.log.remote.storage.LocalTieredStorageCondition.expectEvent;
 import static org.apache.kafka.server.log.remote.storage.LocalTieredStorageEvent.EventType.COPY_SEGMENT;
-import static org.apache.kafka.tiered.storage.utils.RecordsKeyValueMatcher.correspondTo;
+import static org.apache.kafka.tiered.storage.utils.RecordsKeyValueAssert.assertRecordsCorrespondTo;
 import static org.apache.kafka.tiered.storage.utils.TieredStorageTestUtils.tieredStorageRecords;
-import static org.hamcrest.MatcherAssert.assertThat;
 
 public final class ProduceAction implements TieredStorageTestAction {
 
@@ -54,19 +53,16 @@ public final class ProduceAction implements TieredStorageTestAction {
     private final TopicPartition topicPartition;
     private final List<OffloadedSegmentSpec> offloadedSegmentSpecs;
     private final List<ProducerRecord<String, String>> recordsToProduce;
-    private final Integer batchSize;
     private final Long expectedEarliestLocalOffset;
     private final Serde<String> serde = Serdes.String();
 
     public ProduceAction(TopicPartition topicPartition,
                          List<OffloadedSegmentSpec> offloadedSegmentSpecs,
                          List<ProducerRecord<String, String>> recordsToProduce,
-                         Integer batchSize,
                          Long expectedEarliestLocalOffset) {
         this.topicPartition = topicPartition;
         this.offloadedSegmentSpecs = offloadedSegmentSpecs;
         this.recordsToProduce = recordsToProduce;
-        this.batchSize = batchSize;
         this.expectedEarliestLocalOffset = expectedEarliestLocalOffset;
     }
 
@@ -92,7 +88,7 @@ public final class ProduceAction implements TieredStorageTestAction {
         long beginOffset = context.beginOffset(topicPartition);
 
         // Records are produced here.
-        context.produce(recordsToProduce, batchSize);
+        context.produce(recordsToProduce);
 
         if (!tieredStorageConditions.isEmpty()) {
             tieredStorageConditions.stream()
@@ -128,7 +124,7 @@ public final class ProduceAction implements TieredStorageTestAction {
         // Verify that the produced records can be consumed from the topic-partition.
         List<ConsumerRecord<String, String>> consumedRecords =
                 context.consume(topicPartition, recordsToProduce.size(), startOffset);
-        assertThat(consumedRecords, correspondTo(recordsToProduce, topicPartition, serde, serde));
+        assertRecordsCorrespondTo(recordsToProduce, consumedRecords, topicPartition, serde, serde);
 
         // Take a physical snapshot of the second-tier storage, and compare the records found with
         // those of the expected log segments.
@@ -160,6 +156,6 @@ public final class ProduceAction implements TieredStorageTestAction {
     private void compareRecords(List<Record> discoveredRecords,
                                 List<ProducerRecord<String, String>> producerRecords,
                                 TopicPartition topicPartition) {
-        assertThat(discoveredRecords, correspondTo(producerRecords, topicPartition, serde, serde));
+        assertRecordsCorrespondTo(producerRecords, discoveredRecords, topicPartition, serde, serde);
     }
 }

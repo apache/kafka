@@ -21,17 +21,17 @@ import org.apache.kafka.common.errors.InvalidProducerEpochException;
 import org.apache.kafka.common.errors.InvalidTxnStateException;
 import org.apache.kafka.common.errors.OutOfOrderSequenceException;
 import org.apache.kafka.common.errors.TransactionCoordinatorFencedException;
-import org.apache.kafka.common.record.ControlRecordType;
-import org.apache.kafka.common.record.EndTransactionMarker;
-import org.apache.kafka.common.record.Record;
-import org.apache.kafka.common.record.RecordBatch;
+import org.apache.kafka.common.record.internal.ControlRecordType;
+import org.apache.kafka.common.record.internal.EndTransactionMarker;
+import org.apache.kafka.common.record.internal.Record;
+import org.apache.kafka.common.record.internal.RecordBatch;
+import org.apache.kafka.common.utils.internals.BufferSupplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -51,6 +51,7 @@ public class ProducerAppendInfo {
     private final ProducerStateEntry currentEntry;
     private final AppendOrigin origin;
     private final VerificationStateEntry verificationStateEntry;
+    private final boolean logEmpty;
 
     private final List<TxnMetadata> transactions = new ArrayList<>();
     private final ProducerStateEntry updatedEntry;
@@ -69,19 +70,23 @@ public class ProducerAppendInfo {
      *                               only producer epoch validation is done. Appends which come through replication are not validated
      *                               (we assume the validation has already been done) and appends from clients require full validation.
      * @param verificationStateEntry The most recent entry used for verification if no append has been completed yet otherwise null
+     * @param logEmpty               True if no records have ever been appended to the log. In this case, no producer state
+     *                               can ever have been lost, so the first sequence for any producer must be 0
      */
     public ProducerAppendInfo(TopicPartition topicPartition,
                               long producerId,
                               ProducerStateEntry currentEntry,
                               AppendOrigin origin,
-                              VerificationStateEntry verificationStateEntry) {
+                              VerificationStateEntry verificationStateEntry,
+                              boolean logEmpty) {
         this.topicPartition = topicPartition;
         this.producerId = producerId;
         this.currentEntry = currentEntry;
         this.origin = origin;
         this.verificationStateEntry = verificationStateEntry;
+        this.logEmpty = logEmpty;
 
-        updatedEntry = currentEntry.withProducerIdAndBatchMetadata(producerId, Optional.empty());
+        updatedEntry = currentEntry.withProducerId(producerId);
     }
 
     public long producerId() {
@@ -119,6 +124,24 @@ public class ProducerAppendInfo {
         boolean invalidEpoch = (transactionVersion >= 2) ? (producerEpoch <= current) : (producerEpoch < current);
 
         if (invalidEpoch) {
+            // TV2 Idempotent Marker Retry Detection (KAFKA-19999):
+            // When markerEpoch == currentEpoch and no transaction is ongoing, this indicates
+            // a retry of a marker that was already successfully written. Common scenarios:
+            // 1. Coordinator recovery: reloading PREPARE_COMMIT/ABORT from transaction log
+            // 2. Network retry: marker was written but response was lost due to disconnection
+            // In both cases, the transaction has already ended (currentTxnFirstOffset is empty).
+            // We suppress the InvalidProducerEpochException and allow the duplicate marker to
+            // be written to the log.
+            // In some buggy scenarios we may start transaction with MAX_VALUE.  We allow
+            // code to gracefully recover from that.
+            if (transactionVersion >= 2 &&
+                    producerEpoch == current &&
+                    (updatedEntry.currentTxnFirstOffset().isEmpty() || producerEpoch == Short.MAX_VALUE)) {
+                log.info("Idempotent transaction marker retry detected for producer {} epoch {}. " +
+                                "Transaction already completed, allowing duplicate marker write.",
+                        producerId, producerEpoch);
+                return;
+            }
             String comparison = (transactionVersion >= 2) ? "<=" : "<";
             String message = "Epoch of producer " + producerId + " at offset " + offset + " in " + topicPartition +
                     " is " + producerEpoch + ", which is " + comparison + " the last seen epoch " + current +
@@ -135,6 +158,7 @@ public class ProducerAppendInfo {
         }
     }
 
+    @SuppressWarnings({"NPathComplexity", "CyclomaticComplexity"})
     private void checkSequence(short producerEpoch, int appendFirstSeq, long offset) {
         // For transactions v2 idempotent producers, reject non-zero sequences when there is no producer ID state
         if (verificationStateEntry != null && verificationStateEntry.supportsEpochBump() &&
@@ -148,11 +172,17 @@ public class ProducerAppendInfo {
                     "offset " + offset + " in partition " + topicPartition + ": " + appendFirstSeq +
                     " (incoming seq. number), " + verificationStateEntry.lowestSequence() + " (earliest seen sequence)");
         }
+        // If no records have ever been appended to the log, reject non-zero sequences when there is no producer ID state (KAFKA-15591)
+        if (logEmpty && appendFirstSeq != 0 && currentEntry.isEmpty()) {
+            throw new OutOfOrderSequenceException("Invalid sequence number for producer " + producerId + " at " +
+                "offset " + offset + " in partition " + topicPartition + ": " + appendFirstSeq +
+                " (incoming seq. number). Expected sequence 0 for a producer with no state on a partition with no records.");
+        }
         if (producerEpoch != updatedEntry.producerEpoch()) {
             if (appendFirstSeq != 0) {
                 if (updatedEntry.producerEpoch() != RecordBatch.NO_PRODUCER_EPOCH) {
                     throw new OutOfOrderSequenceException("Invalid sequence number for new epoch of producer " + producerId +
-                            "at offset " + offset + " in partition " + topicPartition + ": " + producerEpoch + " (request epoch), "
+                            " at offset " + offset + " in partition " + topicPartition + ": " + producerEpoch + " (request epoch), "
                             + appendFirstSeq + " (seq. number), " + updatedEntry.producerEpoch() + " (current producer epoch)");
                 }
             }
@@ -185,14 +215,15 @@ public class ProducerAppendInfo {
 
     public Optional<CompletedTxn> append(RecordBatch batch, Optional<LogOffsetMetadata> firstOffsetMetadataOpt, short transactionVersion) {
         if (batch.isControlBatch()) {
-            Iterator<Record> recordIterator = batch.iterator();
-            if (recordIterator.hasNext()) {
-                Record record = recordIterator.next();
-                EndTransactionMarker endTxnMarker = EndTransactionMarker.deserialize(record);
-                return appendEndTxnMarker(endTxnMarker, batch.producerEpoch(), batch.baseOffset(), record.timestamp(), transactionVersion);
-            } else {
-                // An empty control batch means the entire transaction has been cleaned from the log, so no need to append
-                return Optional.empty();
+            try (var recordIterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+                if (recordIterator.hasNext()) {
+                    Record record = recordIterator.next();
+                    EndTransactionMarker endTxnMarker = EndTransactionMarker.deserialize(record);
+                    return appendEndTxnMarker(endTxnMarker, batch.producerEpoch(), batch.baseOffset(), record.timestamp(), transactionVersion);
+                } else {
+                    // An empty control batch means the entire transaction has been cleaned from the log, so no need to append
+                    return Optional.empty();
+                }
             }
         } else {
             LogOffsetMetadata firstOffsetMetadata = firstOffsetMetadataOpt.orElse(new LogOffsetMetadata(batch.baseOffset()));
@@ -290,6 +321,7 @@ public class ProducerAppendInfo {
                 ", coordinatorEpoch=" + updatedEntry.coordinatorEpoch() +
                 ", lastTimestamp=" + updatedEntry.lastTimestamp() +
                 ", startedTransactions=" + transactions +
+                ", logEmpty=" + logEmpty +
                 ')';
     }
 }

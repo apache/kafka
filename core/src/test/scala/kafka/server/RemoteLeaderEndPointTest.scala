@@ -23,12 +23,15 @@ import org.apache.kafka.clients.FetchSessionHandler
 import org.apache.kafka.common.errors.{FencedLeaderEpochException, UnknownLeaderEpochException}
 import org.apache.kafka.common.message.OffsetForLeaderEpochResponseData.EpochEndOffset
 import org.apache.kafka.common.utils.annotation.ApiKeyVersionsSource
-import org.apache.kafka.common.utils.LogContext
+import org.apache.kafka.common.utils.internals.LogContext
 import org.apache.kafka.common.{TopicPartition, Uuid}
 import org.apache.kafka.common.message.ListOffsetsResponseData.ListOffsetsPartitionResponse
 import org.apache.kafka.common.message.OffsetForLeaderEpochRequestData.OffsetForLeaderPartition
 import org.apache.kafka.common.protocol.{ApiKeys, Errors}
+import org.apache.kafka.common.requests.ListOffsetsRequest
 import org.apache.kafka.server.common.{MetadataVersion, OffsetAndEpoch}
+import org.apache.kafka.server.config.ServerConfigs
+import org.apache.kafka.server.quota.QuotaFactory
 import org.apache.kafka.server.network.BrokerEndPoint
 import org.apache.kafka.server.util.MockTime
 import org.apache.kafka.server.{LeaderEndPoint, PartitionFetchState, ReplicaState}
@@ -75,6 +78,24 @@ class RemoteLeaderEndPointTest {
         blockingSend.setListOffsetsDataForNextResponse(Map(topicPartition ->
           new ListOffsetsPartitionResponse().setLeaderEpoch(7).setOffset(logEndOffset)))
         assertEquals(new OffsetAndEpoch(logEndOffset, 7), endPoint.fetchLatestOffset(topicPartition, currentLeaderEpoch))
+    }
+
+    @Test
+    def testFetchOffsetWithoutTopicIdUsesTopicNameVersion(): Unit = {
+        val props = TestUtils.createBrokerConfig(0, port = 9092)
+        props.put(ServerConfigs.UNSTABLE_API_VERSIONS_ENABLE_CONFIG, "true")
+        val config = KafkaConfig.fromProps(props)
+        assertTrue(MetadataVersion.latestTesting.listOffsetRequestVersion(config.unstableApiVersionsEnabled) >
+          ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES)
+        endPoint = new RemoteLeaderEndPoint("remote-leader-endpoint", blockingSend,
+            new FetchSessionHandler(new LogContext(), 0), config, replicaManager, QuotaFactory.UNBOUNDED_QUOTA,
+            () => MetadataVersion.latestTesting, () => currentBrokerEpoch)
+        when(replicaManager.topicIdPartition(topicPartition)).thenReturn(null)
+        blockingSend.setListOffsetsDataForNextResponse(Map(topicPartition ->
+          new ListOffsetsPartitionResponse().setLeaderEpoch(7).setOffset(logEndOffset)))
+
+        assertEquals(new OffsetAndEpoch(logEndOffset, 7), endPoint.fetchLatestOffset(topicPartition, currentLeaderEpoch))
+        assertEquals(ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES, blockingSend.lastUsedListOffsetsVersion)
     }
 
     @Test

@@ -23,15 +23,16 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
 
-import java.util.Collections;
+import java.util.List;
+
 
 public class VoteRequest extends AbstractRequest {
 
     public static class Builder extends AbstractRequest.Builder<VoteRequest> {
         private final VoteRequestData data;
 
-        public Builder(VoteRequestData data) {
-            super(ApiKeys.VOTE);
+        public Builder(VoteRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.VOTE, enableUnstableLastVersion);
             this.data = data;
         }
 
@@ -77,10 +78,10 @@ public class VoteRequest extends AbstractRequest {
                                                    boolean preVote) {
         return new VoteRequestData()
                    .setClusterId(clusterId)
-                   .setTopics(Collections.singletonList(
+                   .setTopics(List.of(
                        new VoteRequestData.TopicData()
                            .setTopicName(topicPartition.topic())
-                           .setPartitions(Collections.singletonList(
+                           .setPartitions(List.of(
                                new VoteRequestData.PartitionData()
                                    .setPartitionIndex(topicPartition.partition())
                                    .setReplicaEpoch(replicaEpoch)

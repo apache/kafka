@@ -59,7 +59,7 @@ class KiboshTest(Test):
             self.test_context.cluster.free(self.nodes)
             self.nodes = None
 
-    @cluster(num_nodes=4)
+    @cluster(num_nodes=3)
     def test_kibosh_service(self):
         pass
         """

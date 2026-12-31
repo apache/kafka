@@ -104,7 +104,7 @@ class ReplicaScaleTest(Test):
 
         trogdor.stop()
 
-    @cluster(num_nodes=12)
+    @cluster(num_nodes=9)
     @matrix(
         topic_count=[50],
         partition_count=[34],

@@ -14,7 +14,10 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 package org.apache.kafka.common.metrics;
+
+import org.apache.kafka.common.annotation.InterfaceAudience;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -23,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * Configuration values for metrics
  */
+@InterfaceAudience.Public
 public class MetricConfig {
 
     public static final int DEFAULT_NUM_SAMPLES = 2;
@@ -38,7 +42,7 @@ public class MetricConfig {
         this.quota = null;
         this.samples = DEFAULT_NUM_SAMPLES;
         this.eventWindow = Long.MAX_VALUE;
-        this.timeWindowMs = TimeUnit.MILLISECONDS.convert(30, TimeUnit.SECONDS);
+        this.timeWindowMs = TimeUnit.SECONDS.toMillis(30);
         this.tags = new LinkedHashMap<>();
         this.recordingLevel = Sensor.RecordingLevel.INFO;
     }
@@ -66,7 +70,7 @@ public class MetricConfig {
     }
 
     public MetricConfig timeWindow(long window, TimeUnit unit) {
-        this.timeWindowMs = TimeUnit.MILLISECONDS.convert(window, unit);
+        this.timeWindowMs = unit.toMillis(window);
         return this;
     }
 

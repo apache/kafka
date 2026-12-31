@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.streams.state.internals;
 
+import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.serialization.Serde;
 import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.common.utils.Time;
@@ -26,6 +27,7 @@ import org.apache.kafka.streams.query.Query;
 import org.apache.kafka.streams.query.QueryConfig;
 import org.apache.kafka.streams.query.QueryResult;
 import org.apache.kafka.streams.state.KeyValueIterator;
+import org.apache.kafka.streams.state.ReadOnlyWindowStore;
 import org.apache.kafka.streams.state.TimestampedBytesStore;
 import org.apache.kafka.streams.state.TimestampedWindowStore;
 import org.apache.kafka.streams.state.ValueAndTimestamp;
@@ -89,13 +91,15 @@ public class TimestampedWindowStoreBuilder<K, V>
             return new TimeOrderedCachingWindowStore(
                 inner,
                 storeSupplier.windowSize(),
-                storeSupplier.segmentIntervalMs());
+                storeSupplier.segmentIntervalMs()
+            );
         }
 
         return new CachingWindowStore(
             inner,
             storeSupplier.windowSize(),
-            storeSupplier.segmentIntervalMs());
+            storeSupplier.segmentIntervalMs()
+        );
     }
 
     private boolean isTimeOrderedStore(final StateStore stateStore) {
@@ -103,7 +107,7 @@ public class TimestampedWindowStoreBuilder<K, V>
             return true;
         }
         if (stateStore instanceof WrappedStateStore) {
-            return isTimeOrderedStore(((WrappedStateStore) stateStore).wrapped());
+            return isTimeOrderedStore(((WrappedStateStore<?, ?, ?>) stateStore).wrapped());
         }
         return false;
     }
@@ -129,6 +133,11 @@ public class TimestampedWindowStoreBuilder<K, V>
             if (wrapped.persistent()) {
                 throw new IllegalArgumentException("Provided store must not be a persistent store, but it is.");
             }
+        }
+
+        @Override
+        public ReadOnlyWindowStore<Bytes, byte[]> readOnly(final IsolationLevel isolationLevel) {
+            return wrapped().readOnly(isolationLevel);
         }
 
         @Override

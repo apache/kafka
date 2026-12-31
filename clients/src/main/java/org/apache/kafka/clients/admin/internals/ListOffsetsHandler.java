@@ -33,8 +33,7 @@ import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AbstractResponse;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
 import org.apache.kafka.common.requests.ListOffsetsResponse;
-import org.apache.kafka.common.utils.CollectionUtils;
-import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.internals.LogContext;
 
 import org.slf4j.Logger;
 
@@ -88,21 +87,19 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
 
     @Override
     ListOffsetsRequest.Builder buildBatchedRequest(int brokerId, Set<TopicPartition> keys) {
-        Map<String, ListOffsetsTopic> topicsByName = CollectionUtils.groupPartitionsByTopic(
-            keys,
-            topicName -> new ListOffsetsTopic().setName(topicName)
-                    .setTopicId(topicIdByName.getOrDefault(topicName, Uuid.ZERO_UUID)),
-            (listOffsetsTopic, partitionId) -> {
-                TopicPartition topicPartition = new TopicPartition(listOffsetsTopic.name(), partitionId);
-                long offsetTimestamp = offsetTimestampsByPartition.get(topicPartition);
-                listOffsetsTopic.partitions().add(
-                    new ListOffsetsPartition()
-                        .setPartitionIndex(partitionId)
-                        .setTimestamp(offsetTimestamp));
-            });
+        Map<String, ListOffsetsTopic> topicsByName = new HashMap<>();
+        for (TopicPartition topicPartition : keys) {
+            ListOffsetsTopic topic = topicsByName.computeIfAbsent(
+                topicPartition.topic(), t -> new ListOffsetsTopic().setName(t)
+                    .setTopicId(topicIdByName.getOrDefault(t, Uuid.ZERO_UUID)));
+            long offsetTimestamp = offsetTimestampsByPartition.get(topicPartition);
+            topic.partitions().add(new ListOffsetsPartition()
+                .setPartitionIndex(topicPartition.partition())
+                .setTimestamp(offsetTimestamp));
+        }
 
-        // Only allow topicId-based protocol (v12) if ALL topics have valid topicIds
-        // If any topic has ZERO_UUID, we must restrict to name-based protocol (v11 or lower)
+        // Only allow topicId-based protocol (v13) if ALL topics have valid topicIds
+        // If any topic has ZERO_UUID, we must restrict to name-based protocol (v12 or lower)
         // This is because in a given protocol version, we can only use topicId OR topicName, not both
         boolean canUseTopicIds = !topicsByName.isEmpty() && topicsByName.values().stream()
                 .filter(Objects::nonNull)
@@ -126,8 +123,7 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
             .anyMatch(key -> offsetTimestampsByPartition.get(key) == ListOffsetsRequest.EARLIEST_PENDING_UPLOAD_TIMESTAMP);
 
         int timeoutMs = options.timeoutMs() != null ? options.timeoutMs() : defaultApiTimeoutMs;
-        return ListOffsetsRequest.Builder.forConsumer(true,
-                        options.isolationLevel(),
+        return ListOffsetsRequest.Builder.forConsumer(options.isolationLevel(),
                         supportsMaxTimestamp,
                         requireEarliestLocalTimestamp,
                         requireTieredStorageTimestamp,
@@ -253,7 +249,7 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
 
     public static PartitionLeaderStrategy.PartitionLeaderFuture<ListOffsetsResultInfo> newFuture(
         Collection<TopicPartition> topicPartitions,
-        Map<TopicPartition, Integer> partitionLeaderCache
+        PartitionLeaderCache partitionLeaderCache
     ) {
         return new PartitionLeaderStrategy.PartitionLeaderFuture<>(new HashSet<>(topicPartitions), partitionLeaderCache);
     }

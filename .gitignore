@@ -47,6 +47,8 @@ tests/venv
 docs/generated/
 
 .release-settings.json
+.release_work_dir/
+release/.venv
 
 kafkatest.egg-info/
 systest/
@@ -59,5 +61,6 @@ jmh-benchmarks/src/main/generated
 storage/kafka-tiered-storage/
 
 docker/test/report_*.html
+/tests/docker/native/
 kafka.Kafka
 __pycache__

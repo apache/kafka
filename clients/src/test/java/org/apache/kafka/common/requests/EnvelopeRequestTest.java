@@ -22,7 +22,6 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.security.authenticator.DefaultKafkaPrincipalBuilder;
-import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.Test;
 
@@ -40,7 +39,8 @@ public class EnvelopeRequestTest {
         DefaultKafkaPrincipalBuilder kafkaPrincipalBuilder = new DefaultKafkaPrincipalBuilder(null, null);
 
         EnvelopeRequest.Builder requestBuilder = new EnvelopeRequest.Builder(ByteBuffer.allocate(0),
-            kafkaPrincipalBuilder.serialize(kafkaPrincipal), "client-address".getBytes());
+            kafkaPrincipalBuilder.serialize(kafkaPrincipal), "client-address".getBytes(),
+            ApiKeys.ENVELOPE.requestHeaderVersion(ApiKeys.ENVELOPE.latestVersion()));
         EnvelopeRequest request = requestBuilder.build(EnvelopeRequestData.HIGHEST_SUPPORTED_VERSION);
         assertEquals(kafkaPrincipal, kafkaPrincipalBuilder.deserialize(request.requestPrincipal()));
     }
@@ -53,11 +53,12 @@ public class EnvelopeRequestTest {
             EnvelopeRequest request = new EnvelopeRequest.Builder(
                 requestData,
                 "principal".getBytes(),
-                InetAddress.getLocalHost().getAddress()
+                InetAddress.getLocalHost().getAddress(),
+                ApiKeys.ENVELOPE.requestHeaderVersion(version)
             ).build(version);
 
             Send send = request.toSend(header);
-            ByteBuffer buffer = TestUtils.toBuffer(send);
+            ByteBuffer buffer = ByteBufferChannel.toBuffer(send);
             assertEquals(send.size() - 4, buffer.getInt());
             RequestHeader parsedHeader = RequestHeader.parse(buffer);
             assertEquals(header.size(), parsedHeader.size());

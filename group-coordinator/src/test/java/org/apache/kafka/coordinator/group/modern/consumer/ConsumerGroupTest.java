@@ -16,9 +16,7 @@
  */
 package org.apache.kafka.coordinator.group.modern.consumer;
 
-import org.apache.kafka.clients.consumer.ConsumerPartitionAssignor;
 import org.apache.kafka.clients.consumer.internals.ConsumerProtocol;
-import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.GroupNotEmptyException;
 import org.apache.kafka.common.errors.IllegalGenerationException;
@@ -26,23 +24,20 @@ import org.apache.kafka.common.errors.StaleMemberEpochException;
 import org.apache.kafka.common.errors.UnknownMemberIdException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.ConsumerGroupDescribeResponseData;
-import org.apache.kafka.common.message.JoinGroupRequestData;
 import org.apache.kafka.common.protocol.ApiKeys;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.MockTime;
-import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.annotation.ApiKeyVersionsSource;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorMetadataImage;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorRecord;
 import org.apache.kafka.coordinator.common.runtime.KRaftCoordinatorMetadataImage;
 import org.apache.kafka.coordinator.common.runtime.MetadataImageBuilder;
+import org.apache.kafka.coordinator.group.CommitPartitionValidator;
 import org.apache.kafka.coordinator.group.Group;
 import org.apache.kafka.coordinator.group.GroupCoordinatorRecordHelpers;
 import org.apache.kafka.coordinator.group.OffsetAndMetadata;
 import org.apache.kafka.coordinator.group.OffsetExpirationCondition;
 import org.apache.kafka.coordinator.group.OffsetExpirationConditionImpl;
-import org.apache.kafka.coordinator.group.classic.ClassicGroup;
-import org.apache.kafka.coordinator.group.classic.ClassicGroupMember;
 import org.apache.kafka.coordinator.group.generated.ConsumerGroupMemberMetadataValue;
 import org.apache.kafka.coordinator.group.modern.Assignment;
 import org.apache.kafka.coordinator.group.modern.MemberState;
@@ -52,7 +47,9 @@ import org.apache.kafka.timeline.SnapshotRegistry;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -64,17 +61,18 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.stream.Stream;
 
-import static org.apache.kafka.common.utils.Utils.mkEntry;
-import static org.apache.kafka.common.utils.Utils.mkMap;
 import static org.apache.kafka.coordinator.group.Assertions.assertUnorderedRecordsEquals;
 import static org.apache.kafka.coordinator.group.AssignmentTestUtil.mkAssignment;
+import static org.apache.kafka.coordinator.group.AssignmentTestUtil.mkAssignmentWithEpochs;
 import static org.apache.kafka.coordinator.group.AssignmentTestUtil.mkTopicAssignment;
+import static org.apache.kafka.coordinator.group.AssignmentTestUtil.mkTopicAssignmentWithEpochs;
 import static org.apache.kafka.coordinator.group.Utils.computeGroupHash;
 import static org.apache.kafka.coordinator.group.Utils.computeTopicHash;
+import static org.apache.kafka.coordinator.group.Utils.toAssignmentWithEpochs;
 import static org.apache.kafka.coordinator.group.api.assignor.SubscriptionType.HETEROGENEOUS;
 import static org.apache.kafka.coordinator.group.api.assignor.SubscriptionType.HOMOGENEOUS;
-import static org.apache.kafka.coordinator.group.classic.ClassicGroupState.STABLE;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -87,9 +85,18 @@ public class ConsumerGroupTest {
     private ConsumerGroup createConsumerGroup(String groupId) {
         SnapshotRegistry snapshotRegistry = new SnapshotRegistry(new LogContext());
         return new ConsumerGroup(
+            new LogContext(),
             snapshotRegistry,
             groupId
         );
+    }
+
+    private static ConsumerGroupMember member(String memberId, MemberState state, int memberEpoch) {
+        return new ConsumerGroupMember.Builder(memberId)
+            .setState(state)
+            .setMemberEpoch(memberEpoch)
+            .setPreviousMemberEpoch(memberEpoch - 1)
+            .build();
     }
 
     @Test
@@ -164,9 +171,32 @@ public class ConsumerGroupTest {
         consumerGroup.updateMember(member);
         assertTrue(consumerGroup.hasMember("member"));
 
+        Uuid fooTopicId = Uuid.randomUuid();
+        Assignment otherAssignment = new Assignment(mkAssignment(mkTopicAssignment(fooTopicId, 2, 3)));
+        consumerGroup.updateTargetAssignment("member", new Assignment(mkAssignment(
+            mkTopicAssignment(fooTopicId, 0, 1))));
+        consumerGroup.updateTargetAssignment("other-member", otherAssignment);
+
         consumerGroup.removeMember("member");
         assertFalse(consumerGroup.hasMember("member"));
 
+        // The target assignment of the member is removed with the member.
+        assertEquals(Map.of("other-member", otherAssignment), consumerGroup.targetAssignment());
+    }
+
+    @Test
+    public void testClearTargetAssignment() {
+        ConsumerGroup consumerGroup = createConsumerGroup("foo");
+
+        Uuid fooTopicId = Uuid.randomUuid();
+        consumerGroup.updateTargetAssignment("member1", new Assignment(mkAssignment(
+            mkTopicAssignment(fooTopicId, 0, 1))));
+        consumerGroup.updateTargetAssignment("member2", new Assignment(mkAssignment(
+            mkTopicAssignment(fooTopicId, 2, 3))));
+        assertEquals(Set.of("member1", "member2"), consumerGroup.targetAssignment().keySet());
+
+        consumerGroup.clearTargetAssignment();
+        assertEquals(Map.of(), consumerGroup.targetAssignment());
     }
 
     @Test
@@ -198,10 +228,10 @@ public class ConsumerGroupTest {
 
         member = new ConsumerGroupMember.Builder("member")
             .setMemberEpoch(10)
-            .setAssignedPartitions(mkAssignment(
-                mkTopicAssignment(fooTopicId, 1, 2, 3)))
-            .setPartitionsPendingRevocation(mkAssignment(
-                mkTopicAssignment(barTopicId, 4, 5, 6)))
+            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(
+                mkTopicAssignment(fooTopicId, 1, 2, 3)), 5))
+            .setPartitionsPendingRevocation(toAssignmentWithEpochs(mkAssignment(
+                mkTopicAssignment(barTopicId, 4, 5, 6)), 6))
             .build();
 
         consumerGroup.updateMember(member);
@@ -218,10 +248,10 @@ public class ConsumerGroupTest {
 
         member = new ConsumerGroupMember.Builder(member)
             .setMemberEpoch(11)
-            .setAssignedPartitions(mkAssignment(
-                mkTopicAssignment(barTopicId, 1, 2, 3)))
-            .setPartitionsPendingRevocation(mkAssignment(
-                mkTopicAssignment(zarTopicId, 4, 5, 6)))
+            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(
+                mkTopicAssignment(barTopicId, 1, 2, 3)), 7))
+            .setPartitionsPendingRevocation(toAssignmentWithEpochs(mkAssignment(
+                mkTopicAssignment(zarTopicId, 4, 5, 6)), 8))
             .build();
 
         consumerGroup.updateMember(member);
@@ -247,8 +277,8 @@ public class ConsumerGroupTest {
         member = new ConsumerGroupMember.Builder("member")
             .setMemberEpoch(10)
             .setAssignedPartitions(Map.of())
-            .setPartitionsPendingRevocation(mkAssignment(
-                mkTopicAssignment(fooTopicId, 1)))
+            .setPartitionsPendingRevocation(toAssignmentWithEpochs(mkAssignment(
+                mkTopicAssignment(fooTopicId, 1)), 5))
             .build();
 
         consumerGroup.updateMember(member);
@@ -257,8 +287,8 @@ public class ConsumerGroupTest {
 
         member = new ConsumerGroupMember.Builder(member)
             .setMemberEpoch(11)
-            .setAssignedPartitions(mkAssignment(
-                mkTopicAssignment(fooTopicId, 1)))
+            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(
+                mkTopicAssignment(fooTopicId, 1)), 7))
             .setPartitionsPendingRevocation(Map.of())
             .build();
 
@@ -274,21 +304,33 @@ public class ConsumerGroupTest {
 
         ConsumerGroupMember m1 = new ConsumerGroupMember.Builder("m1")
             .setMemberEpoch(10)
-            .setAssignedPartitions(mkAssignment(
-                mkTopicAssignment(fooTopicId, 1)))
+            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(
+                mkTopicAssignment(fooTopicId, 1)), 5))
             .build();
 
         consumerGroup.updateMember(m1);
 
         ConsumerGroupMember m2 = new ConsumerGroupMember.Builder("m2")
-            .setMemberEpoch(10)
-            .setAssignedPartitions(mkAssignment(
-                mkTopicAssignment(fooTopicId, 1)))
+            .setMemberEpoch(11)
+            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(
+                mkTopicAssignment(fooTopicId, 1)), 7))
             .build();
 
-        // m2 should not be able to acquire foo-1 because the partition is
-        // still owned by another member.
-        assertThrows(IllegalStateException.class, () -> consumerGroup.updateMember(m2));
+        // m2 can acquire foo-1 because the epoch is larger than m1's epoch.
+        // This should not throw IllegalStateException.
+        consumerGroup.updateMember(m2);
+
+        ConsumerGroupMember m3 = new ConsumerGroupMember.Builder("m3")
+            .setMemberEpoch(10)
+            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(
+                mkTopicAssignment(fooTopicId, 1)), 7))
+            .build();
+
+        // m3 should not be able to acquire foo-1 because the epoch is smaller
+        // than the current partition epoch (11).
+        assertThrows(IllegalStateException.class, () -> {
+            consumerGroup.updateMember(m3);
+        });
     }
 
     @Test
@@ -296,29 +338,31 @@ public class ConsumerGroupTest {
         Uuid fooTopicId = Uuid.randomUuid();
         ConsumerGroup consumerGroup = createConsumerGroup("foo");
 
-        // Removing should fail because there is no epoch set.
-        assertThrows(IllegalStateException.class, () -> consumerGroup.removePartitionEpochs(
-            mkAssignment(
+        // Removing should be a no-op when there is no epoch set.
+        consumerGroup.removePartitionEpochs(
+            toAssignmentWithEpochs(mkAssignment(
                 mkTopicAssignment(fooTopicId, 1)
-            ),
-            10
-        ));
+            ), 5),
+            5
+        );
 
         ConsumerGroupMember m1 = new ConsumerGroupMember.Builder("m1")
             .setMemberEpoch(10)
-            .setAssignedPartitions(mkAssignment(
-                mkTopicAssignment(fooTopicId, 1)))
+            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(
+                mkTopicAssignment(fooTopicId, 1)), 5))
             .build();
 
         consumerGroup.updateMember(m1);
 
-        // Removing should fail because the expected epoch is incorrect.
-        assertThrows(IllegalStateException.class, () -> consumerGroup.removePartitionEpochs(
-            mkAssignment(
+        // Removing with incorrect epoch should do nothing.
+        // A debug message is logged, no exception is thrown.
+        consumerGroup.removePartitionEpochs(
+            toAssignmentWithEpochs(mkAssignment(
                 mkTopicAssignment(fooTopicId, 1)
-            ),
-            11
-        ));
+            ), 7),
+            7
+        );
+        assertEquals(10, consumerGroup.currentPartitionEpoch(fooTopicId, 1));
     }
 
     @Test
@@ -327,20 +371,30 @@ public class ConsumerGroupTest {
         ConsumerGroup consumerGroup = createConsumerGroup("foo");
 
         consumerGroup.addPartitionEpochs(
-            mkAssignment(
+            toAssignmentWithEpochs(mkAssignment(
                 mkTopicAssignment(fooTopicId, 1)
-            ),
+            ), 10),
             10
         );
 
-        // Changing the epoch should fail because the owner of the partition
-        // should remove it first.
-        assertThrows(IllegalStateException.class, () -> consumerGroup.addPartitionEpochs(
-            mkAssignment(
+        // Updating to a larger epoch should succeed.
+        consumerGroup.addPartitionEpochs(
+            toAssignmentWithEpochs(mkAssignment(
                 mkTopicAssignment(fooTopicId, 1)
-            ),
+            ), 11),
             11
-        ));
+        );
+        assertEquals(11, consumerGroup.currentPartitionEpoch(fooTopicId, 1));
+
+        // Updating to a smaller epoch should fail.
+        assertThrows(IllegalStateException.class, () -> {
+            consumerGroup.addPartitionEpochs(
+                toAssignmentWithEpochs(mkAssignment(
+                    mkTopicAssignment(fooTopicId, 1)
+                ), 10),
+                10
+            );
+        });
     }
 
     @Test
@@ -354,10 +408,10 @@ public class ConsumerGroupTest {
 
         member = new ConsumerGroupMember.Builder("member")
             .setMemberEpoch(10)
-            .setAssignedPartitions(mkAssignment(
-                mkTopicAssignment(fooTopicId, 1, 2, 3)))
-            .setPartitionsPendingRevocation(mkAssignment(
-                mkTopicAssignment(barTopicId, 4, 5, 6)))
+            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(
+                mkTopicAssignment(fooTopicId, 1, 2, 3)), 5))
+            .setPartitionsPendingRevocation(toAssignmentWithEpochs(mkAssignment(
+                mkTopicAssignment(barTopicId, 4, 5, 6)), 6))
             .build();
 
         consumerGroup.updateMember(member);
@@ -402,10 +456,10 @@ public class ConsumerGroupTest {
         ConsumerGroupMember member1 = new ConsumerGroupMember.Builder(memberId1)
             .setMemberEpoch(10)
             .setState(MemberState.UNRELEASED_PARTITIONS)
-            .setAssignedPartitions(mkAssignment(
-                mkTopicAssignment(fooTopicId, 1, 2, 3)))
-            .setPartitionsPendingRevocation(mkAssignment(
-                mkTopicAssignment(barTopicId, 4, 5, 6)))
+            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(
+                mkTopicAssignment(fooTopicId, 1, 2, 3)), 5))
+            .setPartitionsPendingRevocation(toAssignmentWithEpochs(mkAssignment(
+                mkTopicAssignment(barTopicId, 4, 5, 6)), 6))
             .build();
         consumerGroup.updateMember(member1);
 
@@ -413,8 +467,8 @@ public class ConsumerGroupTest {
 
         ConsumerGroupMember member2 = new ConsumerGroupMember.Builder(memberId2)
             .setMemberEpoch(10)
-            .setPartitionsPendingRevocation(mkAssignment(
-                mkTopicAssignment(zarTopicId, 7)))
+            .setPartitionsPendingRevocation(toAssignmentWithEpochs(mkAssignment(
+                mkTopicAssignment(zarTopicId, 7)), 7))
             .build();
         consumerGroup.updateMember(member2);
 
@@ -426,72 +480,112 @@ public class ConsumerGroupTest {
         ConsumerGroup consumerGroup = createConsumerGroup("foo");
         assertEquals(ConsumerGroup.ConsumerGroupState.EMPTY, consumerGroup.state());
 
-        ConsumerGroupMember member1 = new ConsumerGroupMember.Builder("member1")
-            .setState(MemberState.STABLE)
-            .setMemberEpoch(1)
-            .setPreviousMemberEpoch(0)
-            .build();
-
-        consumerGroup.updateMember(member1);
-        consumerGroup.setGroupEpoch(1);
-
-        assertEquals(MemberState.STABLE, member1.state());
-        assertEquals(ConsumerGroup.ConsumerGroupState.ASSIGNING, consumerGroup.state());
-
-        ConsumerGroupMember member2 = new ConsumerGroupMember.Builder("member2")
-            .setState(MemberState.STABLE)
-            .setMemberEpoch(1)
-            .setPreviousMemberEpoch(0)
-            .build();
-
-        consumerGroup.updateMember(member2);
+        consumerGroup.updateMember(member("member1", MemberState.STABLE, 2));
         consumerGroup.setGroupEpoch(2);
 
-        assertEquals(MemberState.STABLE, member2.state());
         assertEquals(ConsumerGroup.ConsumerGroupState.ASSIGNING, consumerGroup.state());
 
-        consumerGroup.setTargetAssignmentEpoch(2);
+        consumerGroup.updateMember(member("member2", MemberState.STABLE, 2));
+        consumerGroup.setGroupEpoch(3);
+
+        assertEquals(ConsumerGroup.ConsumerGroupState.ASSIGNING, consumerGroup.state());
+
+        consumerGroup.setTargetAssignmentMetadata(3, 12345L);
 
         assertEquals(ConsumerGroup.ConsumerGroupState.RECONCILING, consumerGroup.state());
 
-        member1 = new ConsumerGroupMember.Builder(member1)
-            .setState(MemberState.STABLE)
-            .setMemberEpoch(2)
-            .setPreviousMemberEpoch(1)
-            .build();
+        consumerGroup.updateMember(member("member1", MemberState.STABLE, 3));
 
-        consumerGroup.updateMember(member1);
-
-        assertEquals(MemberState.STABLE, member1.state());
         assertEquals(ConsumerGroup.ConsumerGroupState.RECONCILING, consumerGroup.state());
 
         // Member 2 is not stable so the group stays in reconciling state.
-        member2 = new ConsumerGroupMember.Builder(member2)
-            .setState(MemberState.UNREVOKED_PARTITIONS)
-            .setMemberEpoch(2)
-            .setPreviousMemberEpoch(1)
-            .build();
+        consumerGroup.updateMember(member("member2", MemberState.UNREVOKED_PARTITIONS, 3));
 
-        consumerGroup.updateMember(member2);
-
-        assertEquals(MemberState.UNREVOKED_PARTITIONS, member2.state());
         assertEquals(ConsumerGroup.ConsumerGroupState.RECONCILING, consumerGroup.state());
 
-        member2 = new ConsumerGroupMember.Builder(member2)
-            .setState(MemberState.STABLE)
-            .setMemberEpoch(2)
-            .setPreviousMemberEpoch(1)
-            .build();
+        consumerGroup.updateMember(member("member2", MemberState.STABLE, 3));
 
-        consumerGroup.updateMember(member2);
-
-        assertEquals(MemberState.STABLE, member2.state());
         assertEquals(ConsumerGroup.ConsumerGroupState.STABLE, consumerGroup.state());
 
         consumerGroup.removeMember("member1");
         consumerGroup.removeMember("member2");
 
         assertEquals(ConsumerGroup.ConsumerGroupState.EMPTY, consumerGroup.state());
+    }
+
+    @Test
+    public void testUpdateMemberGroupState() {
+        ConsumerGroup consumerGroup = createConsumerGroup("foo");
+        consumerGroup.setGroupEpoch(2);
+        consumerGroup.setTargetAssignmentMetadata(2, 12345L);
+        consumerGroup.updateMember(member("member1", MemberState.STABLE, 2));
+        consumerGroup.updateMember(member("member2", MemberState.STABLE, 2));
+        consumerGroup.updateMember(member("member2", MemberState.STABLE, 2));
+
+        assertEquals(ConsumerGroup.ConsumerGroupState.STABLE, consumerGroup.state());
+
+        // Member 2 is counted once although it was updated twice, so the group
+        // reconciles when member 1 is no longer stable.
+        consumerGroup.updateMember(member("member1", MemberState.UNREVOKED_PARTITIONS, 2));
+
+        assertEquals(ConsumerGroup.ConsumerGroupState.RECONCILING, consumerGroup.state());
+    }
+
+    @Test
+    public void testSetTargetAssignmentMetadataGroupState() {
+        ConsumerGroup consumerGroup = createConsumerGroup("foo");
+        consumerGroup.setGroupEpoch(3);
+        consumerGroup.updateMember(member("member1", MemberState.STABLE, 3));
+        consumerGroup.updateMember(member("member2", MemberState.STABLE, 3));
+
+        assertEquals(ConsumerGroup.ConsumerGroupState.ASSIGNING, consumerGroup.state());
+
+        consumerGroup.setTargetAssignmentMetadata(3, 12345L);
+
+        assertEquals(ConsumerGroup.ConsumerGroupState.STABLE, consumerGroup.state());
+    }
+
+    @Test
+    public void testRemoveMemberGroupState() {
+        ConsumerGroup consumerGroup = createConsumerGroup("foo");
+        consumerGroup.setGroupEpoch(2);
+        consumerGroup.setTargetAssignmentMetadata(2, 12345L);
+        consumerGroup.updateMember(member("member1", MemberState.STABLE, 2));
+        consumerGroup.updateMember(member("member2", MemberState.STABLE, 2));
+        consumerGroup.updateMember(member("member3", MemberState.UNREVOKED_PARTITIONS, 2));
+
+        assertEquals(ConsumerGroup.ConsumerGroupState.RECONCILING, consumerGroup.state());
+
+        // Member 3 is not stable so the group stays in reconciling state.
+        consumerGroup.removeMember("member1");
+
+        assertEquals(ConsumerGroup.ConsumerGroupState.RECONCILING, consumerGroup.state());
+
+        consumerGroup.removeMember("member3");
+
+        assertEquals(ConsumerGroup.ConsumerGroupState.STABLE, consumerGroup.state());
+    }
+
+    @Test
+    public void testGroupStateRevertToSnapshot() {
+        SnapshotRegistry snapshotRegistry = new SnapshotRegistry(new LogContext());
+        ConsumerGroup consumerGroup = new ConsumerGroup(new LogContext(), snapshotRegistry, "foo");
+        consumerGroup.setGroupEpoch(2);
+        consumerGroup.setTargetAssignmentMetadata(2, 12345L);
+        consumerGroup.updateMember(member("member1", MemberState.STABLE, 2));
+        consumerGroup.updateMember(member("member2", MemberState.STABLE, 2));
+        snapshotRegistry.idempotentCreateSnapshot(0);
+
+        consumerGroup.updateMember(member("member1", MemberState.UNREVOKED_PARTITIONS, 2));
+
+        assertEquals(ConsumerGroup.ConsumerGroupState.RECONCILING, consumerGroup.state());
+
+        // The group state is reverted with the snapshot too. Updating member 2
+        // computes it again from the number of stable members at the snapshot.
+        snapshotRegistry.revertToSnapshot(0);
+        consumerGroup.updateMember(member("member2", MemberState.STABLE, 2));
+
+        assertEquals(ConsumerGroup.ConsumerGroupState.STABLE, consumerGroup.state());
     }
 
     @Test
@@ -509,6 +603,7 @@ public class ConsumerGroupTest {
     @Test
     public void testPreferredServerAssignor() {
         ConsumerGroup consumerGroup = createConsumerGroup("foo");
+        List<String> assignorNames = List.of("uniform", "range");
 
         ConsumerGroupMember member1 = new ConsumerGroupMember.Builder("member1")
             .setServerAssignorName("range")
@@ -520,17 +615,18 @@ public class ConsumerGroupTest {
             .setServerAssignorName("uniform")
             .build();
 
-        // The group is empty so the preferred assignor should be empty.
+        // The group is empty so the preferred assignor should be uniform, the first
+        // configured assignor.
         assertEquals(
-            Optional.empty(),
-            consumerGroup.preferredServerAssignor()
+            "uniform",
+            consumerGroup.preferredServerAssignor(assignorNames)
         );
 
         // Member 1 has got an updated assignor but this is not reflected in the group yet so
         // we pass the updated member. The assignor should be range.
         assertEquals(
-            Optional.of("range"),
-            consumerGroup.computePreferredServerAssignor(null, member1)
+            "range",
+            consumerGroup.computePreferredServerAssignor(null, member1, assignorNames)
         );
 
         // Update the group with member 1.
@@ -538,22 +634,23 @@ public class ConsumerGroupTest {
 
         // Member 1 is in the group so the assignor should be range.
         assertEquals(
-            Optional.of("range"),
-            consumerGroup.preferredServerAssignor()
+            "range",
+            consumerGroup.preferredServerAssignor(assignorNames)
         );
 
         // Member 1 has been removed but this is not reflected in the group yet so
-        // we pass the removed member. The assignor should be range.
+        // we pass the removed member. No vote is left so the assignor should be uniform,
+        // the first configured assignor.
         assertEquals(
-            Optional.empty(),
-            consumerGroup.computePreferredServerAssignor(member1, null)
+            "uniform",
+            consumerGroup.computePreferredServerAssignor(member1, null, assignorNames)
         );
 
         // Member 2 has got an updated assignor but this is not reflected in the group yet so
         // we pass the updated member. The assignor should be range.
         assertEquals(
-            Optional.of("range"),
-            consumerGroup.computePreferredServerAssignor(null, member2)
+            "range",
+            consumerGroup.computePreferredServerAssignor(null, member2, assignorNames)
         );
 
         // Update the group with member 2.
@@ -561,8 +658,8 @@ public class ConsumerGroupTest {
 
         // Member 1 and 2 are in the group so the assignor should be range.
         assertEquals(
-            Optional.of("range"),
-            consumerGroup.preferredServerAssignor()
+            "range",
+            consumerGroup.preferredServerAssignor(assignorNames)
         );
 
         // Update the group with member 3.
@@ -570,8 +667,8 @@ public class ConsumerGroupTest {
 
         // Member 1, 2 and 3 are in the group so the assignor should be range.
         assertEquals(
-            Optional.of("range"),
-            consumerGroup.preferredServerAssignor()
+            "range",
+            consumerGroup.preferredServerAssignor(assignorNames)
         );
 
         // Members without assignors
@@ -586,18 +683,27 @@ public class ConsumerGroupTest {
             .build();
 
         // Member 1 has removed it assignor but this is not reflected in the group yet so
-        // we pass the updated member. The assignor should be range or uniform.
-        Optional<String> assignor = consumerGroup.computePreferredServerAssignor(member1, updatedMember1);
-        assertTrue(assignor.equals(Optional.of("range")) || assignor.equals(Optional.of("uniform")));
+        // we pass the updated member. Range and uniform have one vote each so the assignor
+        // should be uniform, which comes first in the configured assignors.
+        assertEquals(
+            "uniform",
+            consumerGroup.computePreferredServerAssignor(member1, updatedMember1, assignorNames)
+        );
 
         // Update the group.
         consumerGroup.updateMember(updatedMember1);
 
-        // Member 2 has removed it assignor but this is not reflected in the group yet so
-        // we pass the updated member. The assignor should be range or uniform.
+        // The assignor should be uniform.
         assertEquals(
-            Optional.of("uniform"),
-            consumerGroup.computePreferredServerAssignor(member2, updatedMember2)
+            "uniform",
+            consumerGroup.preferredServerAssignor(assignorNames)
+        );
+
+        // Member 2 has removed it assignor but this is not reflected in the group yet so
+        // we pass the updated member. The assignor should be uniform.
+        assertEquals(
+            "uniform",
+            consumerGroup.computePreferredServerAssignor(member2, updatedMember2, assignorNames)
         );
 
         // Update the group.
@@ -605,25 +711,79 @@ public class ConsumerGroupTest {
 
         // Only member 3 is left in the group so the assignor should be uniform.
         assertEquals(
-            Optional.of("uniform"),
-            consumerGroup.preferredServerAssignor()
+            "uniform",
+            consumerGroup.preferredServerAssignor(assignorNames)
         );
 
         // Member 3 has removed it assignor but this is not reflected in the group yet so
-        // we pass the updated member. The assignor should be empty.
+        // we pass the updated member. No vote is left so the assignor should be uniform,
+        // the first configured assignor.
         assertEquals(
-            Optional.empty(),
-            consumerGroup.computePreferredServerAssignor(member3, updatedMember3)
+            "uniform",
+            consumerGroup.computePreferredServerAssignor(member3, updatedMember3, assignorNames)
         );
 
         // Update the group.
         consumerGroup.updateMember(updatedMember3);
 
-        // The group is empty so the assignor should be empty as well.
+        // No vote is left in the group so the assignor should be uniform as well.
         assertEquals(
-            Optional.empty(),
-            consumerGroup.preferredServerAssignor()
+            "uniform",
+            consumerGroup.preferredServerAssignor(assignorNames)
         );
+    }
+
+    @Test
+    public void testPreferredServerAssignorWithTiedVote() {
+        ConsumerGroup consumerGroup = createConsumerGroup("foo");
+
+        ConsumerGroupMember member1 = new ConsumerGroupMember.Builder("member1")
+            .setServerAssignorName("uniform")
+            .build();
+        ConsumerGroupMember member2 = new ConsumerGroupMember.Builder("member2")
+            .setServerAssignorName("range")
+            .build();
+
+        consumerGroup.updateMember(member1);
+        consumerGroup.updateMember(member2);
+
+        // Range and uniform have one vote each so the preferred assignor should be the one
+        // that comes first in the configured assignors, whichever member is updated.
+        for (List<String> assignorNames : List.of(List.of("uniform", "range"), List.of("range", "uniform"))) {
+            String expectedAssignor = assignorNames.get(0);
+
+            assertEquals(expectedAssignor, consumerGroup.preferredServerAssignor(assignorNames));
+            assertEquals(expectedAssignor, consumerGroup.computePreferredServerAssignor(member1, member1, assignorNames));
+            assertEquals(expectedAssignor, consumerGroup.computePreferredServerAssignor(member2, member2, assignorNames));
+        }
+    }
+
+    @Test
+    public void testPreferredServerAssignorSkipsUnconfiguredAssignors() {
+        ConsumerGroup consumerGroup = createConsumerGroup("foo");
+
+        ConsumerGroupMember member1 = new ConsumerGroupMember.Builder("member1")
+            .setServerAssignorName("uniform")
+            .build();
+        ConsumerGroupMember member2 = new ConsumerGroupMember.Builder("member2")
+            .setServerAssignorName("uniform")
+            .build();
+        ConsumerGroupMember member3 = new ConsumerGroupMember.Builder("member3")
+            .setServerAssignorName("range")
+            .build();
+
+        consumerGroup.updateMember(member1);
+        consumerGroup.updateMember(member2);
+        consumerGroup.updateMember(member3);
+
+        // Uniform has the most votes but only range is configured so the assignor should be range.
+        assertEquals("range", consumerGroup.preferredServerAssignor(List.of("range")));
+        assertEquals("range", consumerGroup.computePreferredServerAssignor(member1, member1, List.of("range")));
+
+        // None of the voted assignors is configured so the assignor should be custom, the
+        // first configured assignor.
+        assertEquals("custom", consumerGroup.preferredServerAssignor(List.of("custom")));
+        assertEquals("custom", consumerGroup.computePreferredServerAssignor(member1, member1, List.of("custom")));
     }
 
     @Test
@@ -694,95 +854,12 @@ public class ConsumerGroupTest {
     }
 
     @Test
-    public void testUpdateInvertedAssignment() {
-        SnapshotRegistry snapshotRegistry = new SnapshotRegistry(new LogContext());
-        ConsumerGroup consumerGroup = new ConsumerGroup(snapshotRegistry, "test-group");
-        Uuid topicId = Uuid.randomUuid();
-        String memberId1 = "member1";
-        String memberId2 = "member2";
-
-        // Initial assignment for member1
-        Assignment initialAssignment = new Assignment(Map.of(
-            topicId,
-            Set.of(0)
-        ));
-        consumerGroup.updateTargetAssignment(memberId1, initialAssignment);
-
-        // Verify that partition 0 is assigned to member1.
-        assertEquals(
-            mkMap(
-                mkEntry(topicId, mkMap(mkEntry(0, memberId1)))
-            ),
-            consumerGroup.invertedTargetAssignment()
-        );
-
-        // New assignment for member1
-        Assignment newAssignment = new Assignment(Map.of(
-            topicId,
-            Set.of(1)
-        ));
-        consumerGroup.updateTargetAssignment(memberId1, newAssignment);
-
-        // Verify that partition 0 is no longer assigned and partition 1 is assigned to member1
-        assertEquals(
-            mkMap(
-                mkEntry(topicId, mkMap(mkEntry(1, memberId1)))
-            ),
-            consumerGroup.invertedTargetAssignment()
-        );
-
-        // New assignment for member2 to add partition 1
-        Assignment newAssignment2 = new Assignment(Map.of(
-            topicId,
-            Set.of(1)
-        ));
-        consumerGroup.updateTargetAssignment(memberId2, newAssignment2);
-
-        // Verify that partition 1 is assigned to member2
-        assertEquals(
-            mkMap(
-                mkEntry(topicId, mkMap(mkEntry(1, memberId2)))
-            ),
-            consumerGroup.invertedTargetAssignment()
-        );
-
-        // New assignment for member1 to revoke partition 1 and assign partition 0
-        Assignment newAssignment1 = new Assignment(Map.of(
-            topicId,
-            Set.of(0)
-        ));
-        consumerGroup.updateTargetAssignment(memberId1, newAssignment1);
-
-        // Verify that partition 1 is still assigned to member2 and partition 0 is assigned to member1
-        assertEquals(
-            mkMap(
-                mkEntry(topicId, mkMap(
-                    mkEntry(0, memberId1),
-                    mkEntry(1, memberId2)
-                ))
-            ),
-            consumerGroup.invertedTargetAssignment()
-        );
-
-        // Test remove target assignment for member1
-        consumerGroup.removeTargetAssignment(memberId1);
-
-        // Verify that partition 0 is no longer assigned and partition 1 is still assigned to member2
-        assertEquals(
-            mkMap(
-                mkEntry(topicId, mkMap(mkEntry(1, memberId2)))
-            ),
-            consumerGroup.invertedTargetAssignment()
-        );
-    }
-
-    @Test
     public void testMetadataRefreshDeadline() {
         MockTime time = new MockTime();
         ConsumerGroup group = createConsumerGroup("group-foo");
 
-        // Group epoch starts at 0.
-        assertEquals(0, group.groupEpoch());
+        // Group epoch starts at 1.
+        assertEquals(1, group.groupEpoch());
 
         // The refresh time deadline should be empty when the group is created or loaded.
         assertTrue(group.hasMetadataExpired(time.milliseconds()));
@@ -888,17 +965,6 @@ public class ConsumerGroupTest {
         assertThrows(UnknownMemberIdException.class, () ->
             group.validateOffsetCommit("", null, -1, isTransactional, version));
 
-        // The member epoch is stale.
-        if (version >= 9) {
-            assertThrows(StaleMemberEpochException.class, () ->
-                group.validateOffsetCommit("new-protocol-member-id", "", 10, isTransactional, version));
-        } else {
-            assertThrows(UnsupportedVersionException.class, () ->
-                group.validateOffsetCommit("new-protocol-member-id", "", 10, isTransactional, version));
-        }
-        assertThrows(IllegalGenerationException.class, () ->
-            group.validateOffsetCommit("old-protocol-member-id", "", 10, isTransactional, version));
-
         // This should succeed.
         if (version >= 9) {
             group.validateOffsetCommit("new-protocol-member-id", "", 0, isTransactional, version);
@@ -908,13 +974,190 @@ public class ConsumerGroupTest {
         }
     }
 
+    @ParameterizedTest
+    @MethodSource("offsetCommitEpochValidationParams")
+    public void testValidateOffsetCommitWithEpochValidation(boolean isTransactional, short version, PartitionAssignmentType assignmentType) {
+        Uuid topicId = Uuid.randomUuid();
+
+        ConsumerGroup group = createConsumerGroup("group-foo");
+
+        ConsumerGroupMember.Builder memberBuilder = new ConsumerGroupMember.Builder("member-id")
+            .setMemberEpoch(10);
+
+        if (assignmentType == PartitionAssignmentType.ASSIGNED) {
+            memberBuilder.setAssignedPartitions(mkAssignmentWithEpochs(
+                mkTopicAssignmentWithEpochs(topicId, 7, 0)));
+        } else {
+            memberBuilder.setPartitionsPendingRevocation(mkAssignmentWithEpochs(
+                mkTopicAssignmentWithEpochs(topicId, 7, 0)));
+        }
+        group.updateMember(memberBuilder.build());
+
+        // When client epoch (11) > broker epoch (10), throw StaleMemberEpochException.
+        if (isTransactional || version >= 9) {
+            assertThrows(StaleMemberEpochException.class, () ->
+                group.validateOffsetCommit("member-id", "", 11, isTransactional, version));
+        } else {
+            assertThrows(UnsupportedVersionException.class, () ->
+                group.validateOffsetCommit("member-id", "", 11, isTransactional, version));
+        }
+
+        // When client epoch (10) == broker epoch (10), no exception thrown.
+        if (isTransactional || version >= 9) {
+            var validator = group.validateOffsetCommit("member-id", "", 10, isTransactional, version);
+            assertDoesNotThrow(() -> validator.validate("foo", topicId, 0));
+        } else {
+            assertThrows(UnsupportedVersionException.class, () ->
+                group.validateOffsetCommit("member-id", "", 10, isTransactional, version));
+        }
+
+        // When assignment epoch (7) <= client epoch (7) <= broker epoch (10), no exception thrown.
+        if (isTransactional || version >= 9) {
+            var validator = group.validateOffsetCommit("member-id", "", 7, isTransactional, version);
+            assertDoesNotThrow(() -> validator.validate("foo", topicId, 0));
+        } else {
+            assertThrows(UnsupportedVersionException.class, () ->
+                group.validateOffsetCommit("member-id", "", 7, isTransactional, version));
+        }
+
+        // When client epoch (6) != broker epoch (10) and client epoch (6) < assignment epoch (7),
+        // stale member epoch exception thrown from assignment epoch validator.
+        if (isTransactional || version >= 9) {
+            var validator = group.validateOffsetCommit("member-id", "", 6, isTransactional, version);
+            StaleMemberEpochException ex = assertThrows(StaleMemberEpochException.class, () ->
+                validator.validate("foo", topicId, 0));
+            assertEquals(
+                "Received member epoch 6 is older than assignment epoch 7 for partition foo-0.",
+                ex.getMessage()
+            );
+        } else {
+            assertThrows(UnsupportedVersionException.class, () ->
+                group.validateOffsetCommit("member-id", "", 6, isTransactional, version));
+        }
+    }
+
+    private enum PartitionAssignmentType {
+        ASSIGNED,
+        PENDING_REVOCATION
+    }
+
+    private static Stream<Arguments> offsetCommitEpochValidationParams() {
+        Stream.Builder<Arguments> builder = Stream.builder();
+
+        for (short version = ApiKeys.OFFSET_COMMIT.oldestVersion(); version <= ApiKeys.OFFSET_COMMIT.latestVersion(true); version++) {
+            for (PartitionAssignmentType type : PartitionAssignmentType.values()) {
+                builder.add(Arguments.of(false, version, type));
+            }
+        }
+        for (short version = ApiKeys.TXN_OFFSET_COMMIT.oldestVersion(); version <= ApiKeys.TXN_OFFSET_COMMIT.latestVersion(); version++) {
+            for (PartitionAssignmentType type : PartitionAssignmentType.values()) {
+                builder.add(Arguments.of(true, version, type));
+            }
+        }
+
+        return builder.build();
+    }
+
+    @ParameterizedTest
+    @MethodSource("offsetCommitVersionsAndTransactionalParams")
+    public void testValidateOffsetCommitWithClassicProtocolMember(boolean isTransactional, short version) {
+        Uuid topicId = Uuid.randomUuid();
+
+        ConsumerGroup group = createConsumerGroup("group-foo");
+
+        group.updateMember(new ConsumerGroupMember.Builder("member-id")
+            .setMemberEpoch(10)
+            .setClassicMemberMetadata(new ConsumerGroupMemberMetadataValue.ClassicMemberMetadata())
+            .setAssignedPartitions(mkAssignmentWithEpochs(
+                mkTopicAssignmentWithEpochs(topicId, 7, 0)))
+            .build());
+
+        // When client epoch (11) > broker epoch (10), throw IllegalGenerationException.
+        assertThrows(IllegalGenerationException.class, () ->
+            group.validateOffsetCommit("member-id", "", 11, isTransactional, version)
+        );
+
+        // When client epoch (10) == broker epoch (10), no exception thrown and NO_OP validator returned.
+        var validator = group.validateOffsetCommit("member-id", "", 10, isTransactional, version);
+        assertEquals(CommitPartitionValidator.NO_OP, validator);
+
+        // When assignment epoch (7) <= client epoch (7) <= broker epoch (10), no exception thrown.
+        var newValidator = group.validateOffsetCommit("member-id", "", 7, isTransactional, version);
+        assertDoesNotThrow(() -> newValidator.validate("foo", topicId, 0));
+
+        // When client epoch (6) != broker epoch (10) and client epoch (6) < assignment epoch (7),
+        // IllegalGenerationException thrown from assignment epoch validator.
+        var staleValidator = group.validateOffsetCommit("member-id", "", 6, isTransactional, version);
+        assertThrows(IllegalGenerationException.class, () ->
+            staleValidator.validate("foo", topicId, 0));
+    }
+
+    @ParameterizedTest
+    @MethodSource("offsetCommitVersionsAndTransactionalParams")
+    public void testValidateOffsetCommitWithUnassignedTopicOrPartition(boolean isTransactional, short version) {
+        Uuid assignedTopicId = Uuid.randomUuid();
+        Uuid unassignedTopicId = Uuid.randomUuid();
+
+        ConsumerGroup group = createConsumerGroup("group-foo");
+
+        group.updateMember(new ConsumerGroupMember.Builder("member-id")
+            .setMemberEpoch(10)
+            .setAssignedPartitions(mkAssignmentWithEpochs(
+                mkTopicAssignmentWithEpochs(assignedTopicId, 7, 0)))
+            .setPartitionsPendingRevocation(mkAssignmentWithEpochs(
+                mkTopicAssignmentWithEpochs(assignedTopicId, 7, 1)))
+            .build());
+
+        // Commit an unassigned topic
+        if (isTransactional || version >= 9) {
+            var validator = group.validateOffsetCommit("member-id", "", 7, isTransactional, version);
+            StaleMemberEpochException ex = assertThrows(StaleMemberEpochException.class, () ->
+                validator.validate("bar", unassignedTopicId, 0));
+            assertEquals(
+                "Partition bar-0 is not assigned or pending revocation for member.",
+                ex.getMessage()
+            );
+        } else {
+            assertThrows(UnsupportedVersionException.class, () ->
+                group.validateOffsetCommit("member-id", "", 7, isTransactional, version));
+        }
+
+        // Commit to an unassigned partition of an existing topic
+        if (isTransactional || version >= 9) {
+            var validator = group.validateOffsetCommit("member-id", "", 7, isTransactional, version);
+            StaleMemberEpochException ex = assertThrows(StaleMemberEpochException.class, () ->
+                validator.validate("foo", assignedTopicId, 2));
+            assertEquals(
+                "Partition foo-2 is not assigned or pending revocation for member.",
+                ex.getMessage()
+            );
+        } else {
+            assertThrows(UnsupportedVersionException.class, () ->
+                group.validateOffsetCommit("member-id", "", 7, isTransactional, version));
+        }
+    }
+
+    private static Stream<Arguments> offsetCommitVersionsAndTransactionalParams() {
+        Stream.Builder<Arguments> builder = Stream.builder();
+
+        for (short version = ApiKeys.OFFSET_COMMIT.oldestVersion(); version <= ApiKeys.OFFSET_COMMIT.latestVersion(true); version++) {
+            builder.add(Arguments.of(false, version));
+        }
+        for (short version = ApiKeys.TXN_OFFSET_COMMIT.oldestVersion(); version <= ApiKeys.TXN_OFFSET_COMMIT.latestVersion(); version++) {
+            builder.add(Arguments.of(true, version));
+        }
+
+        return builder.build();
+    }
+
     @Test
     public void testAsListedGroup() {
         SnapshotRegistry snapshotRegistry = new SnapshotRegistry(new LogContext());
-        ConsumerGroup group = new ConsumerGroup(snapshotRegistry, "group-foo");
+        ConsumerGroup group = new ConsumerGroup(new LogContext(), snapshotRegistry, "group-foo");
         snapshotRegistry.idempotentCreateSnapshot(0);
         assertEquals(ConsumerGroup.ConsumerGroupState.EMPTY.toString(), group.stateAsString(0));
         group.updateMember(new ConsumerGroupMember.Builder("member1")
+            .setMemberEpoch(1)
             .setSubscribedTopicNames(List.of("foo"))
             .build());
         snapshotRegistry.idempotentCreateSnapshot(1);
@@ -926,6 +1169,7 @@ public class ConsumerGroupTest {
     public void testValidateOffsetFetch() {
         SnapshotRegistry snapshotRegistry = new SnapshotRegistry(new LogContext());
         ConsumerGroup group = new ConsumerGroup(
+            new LogContext(), 
             snapshotRegistry,
             "group-foo"
         );
@@ -961,7 +1205,7 @@ public class ConsumerGroupTest {
         assertDoesNotThrow(consumerGroup::validateDeleteGroup);
 
         ConsumerGroupMember member1 = new ConsumerGroupMember.Builder("member1")
-            .setMemberEpoch(1)
+            .setMemberEpoch(2)
             .setPreviousMemberEpoch(0)
             .build();
         consumerGroup.updateMember(member1);
@@ -969,12 +1213,12 @@ public class ConsumerGroupTest {
         assertEquals(ConsumerGroup.ConsumerGroupState.RECONCILING, consumerGroup.state());
         assertThrows(GroupNotEmptyException.class, consumerGroup::validateDeleteGroup);
 
-        consumerGroup.setGroupEpoch(1);
+        consumerGroup.setGroupEpoch(2);
 
         assertEquals(ConsumerGroup.ConsumerGroupState.ASSIGNING, consumerGroup.state());
         assertThrows(GroupNotEmptyException.class, consumerGroup::validateDeleteGroup);
 
-        consumerGroup.setTargetAssignmentEpoch(1);
+        consumerGroup.setTargetAssignmentMetadata(2, 12345L);
 
         assertEquals(ConsumerGroup.ConsumerGroupState.STABLE, consumerGroup.state());
         assertThrows(GroupNotEmptyException.class, consumerGroup::validateDeleteGroup);
@@ -986,7 +1230,7 @@ public class ConsumerGroupTest {
         long commitTimestamp = 20000L;
         long offsetsRetentionMs = 10000L;
         OffsetAndMetadata offsetAndMetadata = new OffsetAndMetadata(15000L, OptionalInt.empty(), "", commitTimestamp, OptionalLong.empty(), Uuid.ZERO_UUID);
-        ConsumerGroup group = new ConsumerGroup(new SnapshotRegistry(new LogContext()), "group-id");
+        ConsumerGroup group = new ConsumerGroup(new LogContext(), new SnapshotRegistry(new LogContext()), "group-id");
 
         Optional<OffsetExpirationCondition> offsetExpirationCondition = group.offsetExpirationCondition();
         assertTrue(offsetExpirationCondition.isPresent());
@@ -1023,36 +1267,41 @@ public class ConsumerGroupTest {
     @Test
     public void testAsDescribedGroup() {
         SnapshotRegistry snapshotRegistry = new SnapshotRegistry(new LogContext());
-        ConsumerGroup group = new ConsumerGroup(snapshotRegistry, "group-id-1");
+        ConsumerGroup group = new ConsumerGroup(new LogContext(), snapshotRegistry, "group-id-1");
         snapshotRegistry.idempotentCreateSnapshot(0);
         assertEquals(ConsumerGroup.ConsumerGroupState.EMPTY.toString(), group.stateAsString(0));
 
         group.updateMember(new ConsumerGroupMember.Builder("member1")
+                .setMemberEpoch(1)
                 .setSubscribedTopicNames(List.of("foo"))
                 .setServerAssignorName("assignorName")
                 .build());
         group.updateMember(new ConsumerGroupMember.Builder("member2")
+                .setMemberEpoch(1)
                 .build());
         snapshotRegistry.idempotentCreateSnapshot(1);
 
         ConsumerGroupDescribeResponseData.DescribedGroup expected = new ConsumerGroupDescribeResponseData.DescribedGroup()
             .setGroupId("group-id-1")
             .setGroupState(ConsumerGroup.ConsumerGroupState.STABLE.toString())
-            .setGroupEpoch(0)
-            .setAssignmentEpoch(0)
+            .setGroupEpoch(1)
+            .setAssignmentEpoch(1)
             .setAssignorName("assignorName")
             .setMembers(Arrays.asList(
                 new ConsumerGroupDescribeResponseData.Member()
                     .setMemberId("member1")
+                    .setMemberEpoch(1)
                     .setSubscribedTopicNames(List.of("foo"))
                     .setSubscribedTopicRegex("")
                     .setMemberType((byte) 1),
-                new ConsumerGroupDescribeResponseData.Member().setMemberId("member2")
+                new ConsumerGroupDescribeResponseData.Member()
+                    .setMemberId("member2")
+                    .setMemberEpoch(1)
                     .setSubscribedTopicRegex("")
                     .setMemberType((byte) 1)
             ));
-        ConsumerGroupDescribeResponseData.DescribedGroup actual = group.asDescribedGroup(1, "",
-            new KRaftCoordinatorMetadataImage(new MetadataImageBuilder().build()));
+        ConsumerGroupDescribeResponseData.DescribedGroup actual = group.asDescribedGroup(1,
+            List.of("assignorName"), new KRaftCoordinatorMetadataImage(new MetadataImageBuilder().build()));
 
         assertEquals(expected, actual);
     }
@@ -1060,12 +1309,13 @@ public class ConsumerGroupTest {
     @Test
     public void testIsInStatesCaseInsensitive() {
         SnapshotRegistry snapshotRegistry = new SnapshotRegistry(new LogContext());
-        ConsumerGroup group = new ConsumerGroup(snapshotRegistry, "group-foo");
+        ConsumerGroup group = new ConsumerGroup(new LogContext(), snapshotRegistry, "group-foo");
         snapshotRegistry.idempotentCreateSnapshot(0);
         assertTrue(group.isInStates(Set.of("empty"), 0));
         assertFalse(group.isInStates(Set.of("Empty"), 0));
 
         group.updateMember(new ConsumerGroupMember.Builder("member1")
+            .setMemberEpoch(1)
             .setSubscribedTopicNames(List.of("foo"))
             .build());
         snapshotRegistry.idempotentCreateSnapshot(1);
@@ -1232,115 +1482,6 @@ public class ConsumerGroupTest {
         }
 
         assertEquals(expectedResult, consumerGroup.allMembersUseClassicProtocolExcept(removedMembers));
-    }
-
-    @Test
-    public void testFromClassicGroup() {
-        MockTime time = new MockTime();
-        LogContext logContext = new LogContext();
-        String groupId = "group-id";
-        String memberId = Uuid.randomUuid().toString();
-
-        Uuid fooTopicId = Uuid.randomUuid();
-        String fooTopicName = "foo";
-        Uuid barTopicId = Uuid.randomUuid();
-        String barTopicName = "bar";
-
-        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
-            .addTopic(fooTopicId, fooTopicName, 1)
-            .addTopic(barTopicId, barTopicName, 1)
-            .addRacks()
-            .buildCoordinatorMetadataImage();
-
-        ClassicGroup classicGroup = new ClassicGroup(
-            logContext,
-            groupId,
-            STABLE,
-            time,
-            10,
-            Optional.of(ConsumerProtocol.PROTOCOL_TYPE),
-            Optional.of("range"),
-            Optional.empty(),
-            Optional.of(time.milliseconds())
-        );
-
-        ClassicGroupMember member = new ClassicGroupMember(
-            memberId,
-            Optional.empty(),
-            "client-id",
-            "client-host",
-            5000,
-            500,
-            ConsumerProtocol.PROTOCOL_TYPE,
-            new JoinGroupRequestData.JoinGroupRequestProtocolCollection(List.of(
-                new JoinGroupRequestData.JoinGroupRequestProtocol()
-                    .setName("range")
-                    .setMetadata(Utils.toArray(ConsumerProtocol.serializeSubscription(new ConsumerPartitionAssignor.Subscription(
-                            Arrays.asList(fooTopicName, barTopicName),
-                            null,
-                            Arrays.asList(
-                                new TopicPartition(fooTopicName, 0),
-                                new TopicPartition(barTopicName, 0))))))
-            ).iterator()),
-            Utils.toArray(ConsumerProtocol.serializeAssignment(new ConsumerPartitionAssignor.Assignment(Arrays.asList(
-                new TopicPartition(fooTopicName, 0),
-                new TopicPartition(barTopicName, 0)
-            ))))
-        );
-        classicGroup.add(member);
-
-        ConsumerGroup consumerGroup = ConsumerGroup.fromClassicGroup(
-            new SnapshotRegistry(logContext),
-            classicGroup,
-            new HashMap<>(),
-            metadataImage
-        );
-
-        ConsumerGroup expectedConsumerGroup = new ConsumerGroup(
-            new SnapshotRegistry(logContext),
-            groupId
-        );
-        expectedConsumerGroup.setGroupEpoch(10);
-        expectedConsumerGroup.setTargetAssignmentEpoch(10);
-        expectedConsumerGroup.updateTargetAssignment(memberId, new Assignment(mkAssignment(
-            mkTopicAssignment(fooTopicId, 0)
-        )));
-        expectedConsumerGroup.setMetadataHash(computeGroupHash(Map.of(
-            fooTopicName, computeTopicHash(fooTopicName, metadataImage),
-            barTopicName, computeTopicHash(barTopicName, metadataImage)
-        )));
-        expectedConsumerGroup.updateMember(new ConsumerGroupMember.Builder(memberId)
-            .setMemberEpoch(classicGroup.generationId())
-            .setState(MemberState.STABLE)
-            .setPreviousMemberEpoch(classicGroup.generationId())
-            .setInstanceId(null)
-            .setRackId(null)
-            .setRebalanceTimeoutMs(member.rebalanceTimeoutMs())
-            .setClientId(member.clientId())
-            .setClientHost(member.clientHost())
-            .setSubscribedTopicNames(Arrays.asList(fooTopicName, barTopicName))
-            .setAssignedPartitions(mkAssignment(
-                mkTopicAssignment(fooTopicId, 0),
-                mkTopicAssignment(barTopicId, 0)))
-            .setClassicMemberMetadata(
-                new ConsumerGroupMemberMetadataValue.ClassicMemberMetadata()
-                    .setSessionTimeoutMs(member.sessionTimeoutMs())
-                    .setSupportedProtocols(List.of(
-                        new ConsumerGroupMemberMetadataValue.ClassicProtocol()
-                            .setName("range")
-                            .setMetadata(Utils.toArray(ConsumerProtocol.serializeSubscription(new ConsumerPartitionAssignor.Subscription(
-                                Arrays.asList(fooTopicName, barTopicName),
-                                null,
-                                Arrays.asList(
-                                    new TopicPartition(fooTopicName, 0),
-                                    new TopicPartition(barTopicName, 0)))))))))
-            .build());
-
-        assertEquals(expectedConsumerGroup.groupId(), consumerGroup.groupId());
-        assertEquals(expectedConsumerGroup.groupEpoch(), consumerGroup.groupEpoch());
-        assertEquals(expectedConsumerGroup.state(), consumerGroup.state());
-        assertEquals(expectedConsumerGroup.preferredServerAssignor(), consumerGroup.preferredServerAssignor());
-        assertEquals(expectedConsumerGroup.members(), consumerGroup.members());
     }
 
     @Test
@@ -1717,24 +1858,28 @@ public class ConsumerGroupTest {
         ConsumerGroup consumerGroup = createConsumerGroup("foo");
         consumerGroup.setGroupEpoch(10);
 
+        Uuid topicId1 = Uuid.randomUuid();
+        Uuid topicId2 = Uuid.randomUuid();
+        Uuid topicId3 = Uuid.randomUuid();
+
         ConsumerGroupMember member1 = new ConsumerGroupMember.Builder("member1")
             .setMemberEpoch(10)
             .setSubscribedTopicNames(Arrays.asList("foo", "bar", "zar"))
-            .setAssignedPartitions(mkAssignment(mkTopicAssignment(Uuid.randomUuid(), 0, 1, 2)))
+            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(mkTopicAssignment(topicId1, 0, 1, 2)), 5))
             .build();
         consumerGroup.updateMember(member1);
 
         ConsumerGroupMember member2 = new ConsumerGroupMember.Builder("member2")
             .setMemberEpoch(10)
             .setSubscribedTopicNames(Arrays.asList("foo", "bar"))
-            .setAssignedPartitions(mkAssignment(mkTopicAssignment(Uuid.randomUuid(), 0, 1, 2)))
+            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(mkTopicAssignment(topicId2, 0, 1, 2)), 6))
             .build();
         consumerGroup.updateMember(member2);
 
         ConsumerGroupMember member3 = new ConsumerGroupMember.Builder("member3")
             .setMemberEpoch(10)
             .setSubscribedTopicRegex("foo*")
-            .setAssignedPartitions(mkAssignment(mkTopicAssignment(Uuid.randomUuid(), 0, 1, 2)))
+            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(mkTopicAssignment(topicId3, 0, 1, 2)), 7))
             .build();
         consumerGroup.updateMember(member3);
 
@@ -1775,7 +1920,7 @@ public class ConsumerGroupTest {
                     GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentTombstoneRecord("foo", "member3")
                 ),
                 List.of(
-                    GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentEpochTombstoneRecord("foo")
+                    GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataTombstoneRecord("foo")
                 ),
                 List.of(
                     GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionTombstoneRecord("foo", "member1"),
@@ -1801,24 +1946,28 @@ public class ConsumerGroupTest {
         ConsumerGroup consumerGroup = createConsumerGroup("foo");
         consumerGroup.setGroupEpoch(10);
 
+        Uuid topicId1 = Uuid.randomUuid();
+        Uuid topicId2 = Uuid.randomUuid();
+        Uuid topicId3 = Uuid.randomUuid();
+
         ConsumerGroupMember member1 = new ConsumerGroupMember.Builder("member1")
             .setMemberEpoch(10)
             .setSubscribedTopicNames(Arrays.asList("foo", "bar", "zar"))
-            .setAssignedPartitions(mkAssignment(mkTopicAssignment(Uuid.randomUuid(), 0, 1, 2)))
+            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(mkTopicAssignment(topicId1, 0, 1, 2)), 5))
             .build();
         consumerGroup.updateMember(member1);
 
         ConsumerGroupMember member2 = new ConsumerGroupMember.Builder("member2")
             .setMemberEpoch(10)
             .setSubscribedTopicNames(Arrays.asList("foo", "bar"))
-            .setAssignedPartitions(mkAssignment(mkTopicAssignment(Uuid.randomUuid(), 0, 1, 2)))
+            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(mkTopicAssignment(topicId2, 0, 1, 2)), 6))
             .build();
         consumerGroup.updateMember(member2);
 
         ConsumerGroupMember member3 = new ConsumerGroupMember.Builder("member3")
             .setMemberEpoch(10)
             .setSubscribedTopicRegex("foo*")
-            .setAssignedPartitions(mkAssignment(mkTopicAssignment(Uuid.randomUuid(), 0, 1, 2)))
+            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(mkTopicAssignment(topicId3, 0, 1, 2)), 7))
             .build();
         consumerGroup.updateMember(member3);
 
@@ -1859,7 +2008,7 @@ public class ConsumerGroupTest {
                     GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentTombstoneRecord("foo", "member4")
                 ),
                 List.of(
-                    GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentEpochTombstoneRecord("foo")
+                    GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataTombstoneRecord("foo")
                 ),
                 List.of(
                     GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionTombstoneRecord("foo", "member1"),

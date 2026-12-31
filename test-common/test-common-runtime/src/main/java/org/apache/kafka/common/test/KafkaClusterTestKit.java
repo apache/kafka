@@ -17,7 +17,6 @@
 
 package org.apache.kafka.common.test;
 
-import kafka.raft.KafkaRaftManager;
 import kafka.server.BrokerServer;
 import kafka.server.ControllerServer;
 import kafka.server.FaultHandlerFactory;
@@ -26,26 +25,36 @@ import kafka.server.KafkaRaftServer;
 import kafka.server.SharedServer;
 
 import org.apache.kafka.clients.CommonClientConfigs;
+import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.config.AbstractConfig;
+import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.config.ConfigTransformer;
+import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
+import org.apache.kafka.common.metadata.FeatureLevelRecord;
+import org.apache.kafka.common.metadata.UserScramCredentialRecord;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.test.api.TestKitDefaults;
-import org.apache.kafka.common.utils.ThreadUtils;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.ThreadUtils;
 import org.apache.kafka.controller.Controller;
 import org.apache.kafka.metadata.authorizer.StandardAuthorizer;
 import org.apache.kafka.metadata.properties.MetaPropertiesEnsemble;
 import org.apache.kafka.metadata.storage.Formatter;
 import org.apache.kafka.network.SocketServerConfigs;
 import org.apache.kafka.raft.DynamicVoters;
+import org.apache.kafka.raft.KRaftConfigs;
 import org.apache.kafka.raft.MetadataLogConfig;
 import org.apache.kafka.raft.QuorumConfig;
+import org.apache.kafka.server.KafkaRaftManager;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
-import org.apache.kafka.server.config.KRaftConfigs;
+import org.apache.kafka.server.common.MetadataVersion;
+import org.apache.kafka.server.config.AbstractKafkaConfig;
 import org.apache.kafka.server.config.ServerConfigs;
 import org.apache.kafka.server.fault.FaultHandler;
 import org.apache.kafka.storage.internals.log.CleanerConfig;
@@ -66,21 +75,29 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Optional;
-import java.util.Properties;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.stream.Collectors;
 
 import static org.apache.kafka.server.config.ReplicationConfigs.INTER_BROKER_LISTENER_NAME_CONFIG;
 import static org.apache.kafka.server.config.ServerLogConfigs.LOG_DIRS_CONFIG;
 
 
+/**
+ * An in-process Kafka cluster for integration testing.
+ *
+ * <p>This class starts real {@link BrokerServer} and {@link ControllerServer} instances
+ * inside the test JVM (no Docker required), providing fast startup and direct access
+ * to server internals. It is the backing implementation for {@code @ClusterTest}.
+ *
+ * @see org.apache.kafka.common.test.api.ClusterTest
+ */
 public class KafkaClusterTestKit implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(KafkaClusterTestKit.class);
 
@@ -117,7 +134,6 @@ public class KafkaClusterTestKit implements AutoCloseable {
         private final String controllerSecurityProtocol;
         private boolean standalone;
         private Optional<Map<Integer, Uuid>> initialVoterSet = Optional.empty();
-        private boolean deleteOnClose;
 
         public Builder(TestKitNodes nodes) {
             this.nodes = nodes;
@@ -125,7 +141,6 @@ public class KafkaClusterTestKit implements AutoCloseable {
             this.controllerListenerName = nodes.controllerListenerName().value();
             this.brokerSecurityProtocol = nodes.brokerListenerProtocol().name;
             this.controllerSecurityProtocol = nodes.controllerListenerProtocol().name;
-            this.deleteOnClose = true;
         }
 
         public Builder setConfigProp(String key, Object value) {
@@ -143,7 +158,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
             return this;
         }
 
-        private KafkaConfig createNodeConfig(TestKitNode node) throws IOException {
+        private KafkaConfig createNodeConfig(TestKitNode node, Map<String, Object> sslConfig) throws IOException {
             TestKitNode brokerNode = nodes.brokerNodes().get(node.id());
             TestKitNode controllerNode = nodes.controllerNodes().get(node.id());
 
@@ -151,13 +166,13 @@ public class KafkaClusterTestKit implements AutoCloseable {
             props.put(KRaftConfigs.SERVER_MAX_STARTUP_TIME_MS_CONFIG,
                     Long.toString(TimeUnit.MINUTES.toMillis(10)));
             props.put(KRaftConfigs.PROCESS_ROLES_CONFIG, roles(node.id()));
-            props.put(KRaftConfigs.NODE_ID_CONFIG,
-                    Integer.toString(node.id()));
+            props.put(KRaftConfigs.NODE_ID_CONFIG, Integer.toString(node.id()));
+
             // In combined mode, always prefer the metadata log directory of the controller node.
             if (controllerNode != null) {
                 props.put(MetadataLogConfig.METADATA_LOG_DIR_CONFIG,
                         controllerNode.metadataDirectory());
-                setSecurityProtocolProps(props, controllerSecurityProtocol);
+                setSecurityProtocolProps(props, controllerSecurityProtocol, sslConfig);
             } else {
                 props.put(MetadataLogConfig.METADATA_LOG_DIR_CONFIG,
                         node.metadataDirectory());
@@ -166,7 +181,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 // Set the log.dirs according to the broker node setting (if there is a broker node)
                 props.put(LOG_DIRS_CONFIG,
                         String.join(",", brokerNode.logDataDirectories()));
-                setSecurityProtocolProps(props, brokerSecurityProtocol);
+                setSecurityProtocolProps(props, brokerSecurityProtocol, sslConfig);
             } else {
                 // Set log.dirs equal to the metadata directory if there is just a controller.
                 props.put(LOG_DIRS_CONFIG,
@@ -223,57 +238,81 @@ public class KafkaClusterTestKit implements AutoCloseable {
             if (controllerNode != null) {
                 props.putAll(controllerNode.propertyOverrides());
             }
+            maybeSetPlainJaasConfig(props);
             props.putIfAbsent(ServerConfigs.UNSTABLE_FEATURE_VERSIONS_ENABLE_CONFIG, "true");
             props.putIfAbsent(ServerConfigs.UNSTABLE_API_VERSIONS_ENABLE_CONFIG, "true");
             return new KafkaConfig(props, false);
         }
 
-        private void setSecurityProtocolProps(Map<String, Object> props, String securityProtocol) {
+        private void setSecurityProtocolProps(
+            Map<String, Object> props,
+            String securityProtocol,
+            Map<String, Object> sslConfig
+        ) {
             if (securityProtocol.equals(SecurityProtocol.SASL_PLAINTEXT.name)) {
                 props.putIfAbsent(BrokerSecurityConfigs.SASL_ENABLED_MECHANISMS_CONFIG, "PLAIN");
                 props.putIfAbsent(BrokerSecurityConfigs.SASL_MECHANISM_INTER_BROKER_PROTOCOL_CONFIG, "PLAIN");
                 props.putIfAbsent(KRaftConfigs.SASL_MECHANISM_CONTROLLER_PROTOCOL_CONFIG, "PLAIN");
+                maybeSetPlainAuthorizerProps(props);
+            } else if (securityProtocol.equals(SecurityProtocol.SASL_SSL.name)) {
+                props.putIfAbsent(BrokerSecurityConfigs.SASL_ENABLED_MECHANISMS_CONFIG, "PLAIN");
+                props.putIfAbsent(BrokerSecurityConfigs.SASL_MECHANISM_INTER_BROKER_PROTOCOL_CONFIG, "PLAIN");
+                props.putIfAbsent(KRaftConfigs.SASL_MECHANISM_CONTROLLER_PROTOCOL_CONFIG, "PLAIN");
+                maybeSetPlainAuthorizerProps(props);
+                sslConfig.forEach(props::putIfAbsent);
+            } else if (securityProtocol.equals(SecurityProtocol.SSL.name)) {
+                sslConfig.forEach(props::putIfAbsent);
+            }
+        }
+
+        private void maybeSetPlainAuthorizerProps(Map<String, Object> props) {
+            if (isPlainSaslMechanism(props)) {
                 props.putIfAbsent(ServerConfigs.AUTHORIZER_CLASS_NAME_CONFIG, StandardAuthorizer.class.getName());
                 props.putIfAbsent(StandardAuthorizer.ALLOW_EVERYONE_IF_NO_ACL_IS_FOUND_CONFIG, "false");
                 props.putIfAbsent(StandardAuthorizer.SUPER_USERS_CONFIG, "User:" + JaasUtils.KAFKA_PLAIN_ADMIN);
             }
         }
 
-        private Optional<File> maybeSetupJaasFile() throws Exception {
-            if (brokerSecurityProtocol.equals(SecurityProtocol.SASL_PLAINTEXT.name)) {
-                File file = JaasUtils.writeJaasContextsToFile(Set.of(
-                    new JaasUtils.JaasSection(JaasUtils.KAFKA_SERVER_CONTEXT_NAME,
-                        List.of(
-                            JaasModule.plainLoginModule(
-                                JaasUtils.KAFKA_PLAIN_ADMIN, 
-                                JaasUtils.KAFKA_PLAIN_ADMIN_PASSWORD,
-                                true,
-                                Map.of(
-                                    JaasUtils.KAFKA_PLAIN_USER1, JaasUtils.KAFKA_PLAIN_USER1_PASSWORD,
-                                    JaasUtils.KAFKA_PLAIN_ADMIN, JaasUtils.KAFKA_PLAIN_ADMIN_PASSWORD)
-                            )
-                        )
-                    )
-                ));
-                JaasUtils.refreshJavaLoginConfigParam(file);
-                return Optional.of(file);
+        private boolean isPlainSaslMechanism(Map<String, Object> props) {
+            Object mechanism = props.get(BrokerSecurityConfigs.SASL_ENABLED_MECHANISMS_CONFIG);
+            if (mechanism == null) return true;
+            for (String m : mechanism.toString().split(",")) {
+                if (m.trim().equalsIgnoreCase("PLAIN")) return true;
             }
-            return Optional.empty();
+            return false;
         }
 
-        public Builder setDeleteOnClose(boolean deleteOnClose) {
-            this.deleteOnClose = deleteOnClose;
-            return this;
+        private static void maybeSetPlainJaasConfig(Map<String, Object> props) {
+            String key = SocketServerConfigs.LISTENER_SECURITY_PROTOCOL_MAP_CONFIG;
+            String protocols = (String) ConfigDef.parseType(key, props.get(key), ConfigDef.Type.STRING);
+            if (protocols != null && ConfigTransformer.DEFAULT_PATTERN.matcher(protocols).find()) {
+                // Use the same resolved mapping for JAAS defaults and the node's KafkaConfig.
+                var resolved = new AbstractConfig(new ConfigDef(), Map.of(key, protocols), props, false);
+                protocols = resolved.originalsStrings().get(key);
+                props.put(key, protocols);
+            }
+            // Include listeners used only for outbound connections, such as the controller listener on a broker.
+            AbstractKafkaConfig.getMap(key, protocols).forEach((name, protocol) -> {
+                if (SecurityProtocol.SASL_PLAINTEXT.name.equalsIgnoreCase(protocol) ||
+                    SecurityProtocol.SASL_SSL.name.equalsIgnoreCase(protocol)) {
+                    String prefix = ListenerName.normalised(name).saslMechanismConfigPrefix("PLAIN");
+                    props.putIfAbsent(prefix + SaslConfigs.SASL_JAAS_CONFIG, JaasUtils.PLAIN_SERVER_JAAS_CONFIG);
+                }
+            });
         }
 
         public KafkaClusterTestKit build() throws Exception {
             Map<Integer, ControllerServer> controllers = new HashMap<>();
             Map<Integer, BrokerServer> brokers = new HashMap<>();
             Map<Integer, SharedServer> jointServers = new HashMap<>();
-            File baseDirectory = null;
-            Optional<File> jaasFile = maybeSetupJaasFile();
+            SslManager sslManager = new SslManager();
+            Map<String, Object> sslConfig = sslManager.createSslConfig();
+            AutoCloseable cleanup = () -> {
+                sslManager.close();
+                nodes.deleteTemporaryBaseDirectory();
+            };
             try {
-                baseDirectory = new File(nodes.baseDirectory());
+                var baseDirectory = new File(nodes.baseDirectory());
                 for (TestKitNode node : nodes.controllerNodes().values()) {
                     socketFactoryManager.getOrCreatePortForListener(node.id(), controllerListenerName);
                 }
@@ -282,7 +321,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 }
                 for (TestKitNode node : nodes.controllerNodes().values()) {
                     setupNodeDirectories(baseDirectory, node.metadataDirectory(), List.of());
-                    KafkaConfig config = createNodeConfig(node);
+                    KafkaConfig config = createNodeConfig(node, sslConfig);
                     SharedServer sharedServer = new SharedServer(
                         config,
                         node.initialMetaPropertiesEnsemble(),
@@ -310,7 +349,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 for (TestKitNode node : nodes.brokerNodes().values()) {
                     SharedServer sharedServer = jointServers.get(node.id());
                     if (sharedServer == null) {
-                        KafkaConfig config = createNodeConfig(node);
+                        KafkaConfig config = createNodeConfig(node, sslConfig);
                         sharedServer = new SharedServer(
                             config,
                             node.initialMetaPropertiesEnsemble(),
@@ -340,9 +379,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 for (ControllerServer controller : controllers.values()) {
                     controller.shutdown();
                 }
-                if (baseDirectory != null) {
-                    Utils.delete(baseDirectory);
-                }
+                cleanup.close();
                 socketFactoryManager.close();
                 throw e;
             }
@@ -350,13 +387,12 @@ public class KafkaClusterTestKit implements AutoCloseable {
                     nodes,
                     controllers,
                     brokers,
-                    baseDirectory,
                     faultHandlerFactory,
                     socketFactoryManager,
-                    jaasFile,
+                    sslManager,
+                    cleanup,
                     standalone,
-                    initialVoterSet,
-                    deleteOnClose);
+                    initialVoterSet);
         }
 
         private String listeners(int node) {
@@ -396,26 +432,24 @@ public class KafkaClusterTestKit implements AutoCloseable {
     private final TestKitNodes nodes;
     private final Map<Integer, ControllerServer> controllers;
     private final Map<Integer, BrokerServer> brokers;
-    private final File baseDirectory;
     private final SimpleFaultHandlerFactory faultHandlerFactory;
     private final PreboundSocketFactoryManager socketFactoryManager;
     private final String controllerListenerName;
-    private final Optional<File> jaasFile;
+    private final SslManager sslManager;
+    private final AutoCloseable cleanup;
     private final boolean standalone;
     private final Optional<Map<Integer, Uuid>> initialVoterSet;
-    private final boolean deleteOnClose;
 
     private KafkaClusterTestKit(
         TestKitNodes nodes,
         Map<Integer, ControllerServer> controllers,
         Map<Integer, BrokerServer> brokers,
-        File baseDirectory,
         SimpleFaultHandlerFactory faultHandlerFactory,
         PreboundSocketFactoryManager socketFactoryManager,
-        Optional<File> jaasFile,
+        SslManager sslManager,
+        AutoCloseable cleanup,
         boolean standalone,
-        Optional<Map<Integer, Uuid>> initialVoterSet,
-        boolean deleteOnClose
+        Optional<Map<Integer, Uuid>> initialVoterSet
     ) {
         /*
           Number of threads = Total number of brokers + Total number of controllers + Total number of Raft Managers
@@ -426,27 +460,27 @@ public class KafkaClusterTestKit implements AutoCloseable {
         this.executorService = Executors.newFixedThreadPool(numOfExecutorThreads, threadFactory);
         this.nodes = nodes;
         this.controllers = controllers;
-        this.brokers = brokers;
-        this.baseDirectory = baseDirectory;
+        this.brokers = new ConcurrentHashMap<>(brokers);
         this.faultHandlerFactory = faultHandlerFactory;
         this.socketFactoryManager = socketFactoryManager;
         this.controllerListenerName = nodes.controllerListenerName().value();
-        this.jaasFile = jaasFile;
+        this.sslManager = sslManager;
+        this.cleanup = cleanup;
         this.standalone = standalone;
         this.initialVoterSet = initialVoterSet;
-        this.deleteOnClose = deleteOnClose;
     }
 
     public void format() throws Exception {
         List<Future<?>> futures = new ArrayList<>();
         try {
             for (ControllerServer controller : controllers.values()) {
-                futures.add(executorService.submit(() -> formatNode(controller.sharedServer().metaPropsEnsemble(), true)));
+                futures.add(executorService.submit(() -> formatNode(controller.sharedServer().metaPropsEnsemble())));
             }
             for (Entry<Integer, BrokerServer> entry : brokers.entrySet()) {
                 BrokerServer broker = entry.getValue();
-                futures.add(executorService.submit(() -> formatNode(broker.sharedServer().metaPropsEnsemble(),
-                    !nodes.isCombined(nodes().brokerNodes().get(entry.getKey()).id()))));
+                if (!nodes.isCombined(nodes().brokerNodes().get(entry.getKey()).id())) {
+                    futures.add(executorService.submit(() -> formatNode(broker.sharedServer().metaPropsEnsemble())));
+                }
             }
             for (Future<?> future: futures) {
                 future.get();
@@ -460,21 +494,14 @@ public class KafkaClusterTestKit implements AutoCloseable {
     }
 
     private void formatNode(
-        MetaPropertiesEnsemble ensemble,
-        boolean writeMetadataDirectory
+        MetaPropertiesEnsemble ensemble
     ) {
         try {
             final var nodeId = ensemble.nodeId().getAsInt();
             Formatter formatter = new Formatter();
             formatter.setNodeId(nodeId);
             formatter.setClusterId(ensemble.clusterId().get());
-            if (writeMetadataDirectory) {
-                formatter.setDirectories(ensemble.logDirProps().keySet());
-            } else {
-                formatter.setDirectories(ensemble.logDirProps().keySet().stream().
-                    filter(d -> !ensemble.metadataLogDir().get().equals(d)).
-                    collect(Collectors.toSet()));
-            }
+            formatter.setDirectories(ensemble.logDirProps().keySet());
             if (formatter.directories().isEmpty()) {
                 return;
             }
@@ -482,11 +509,26 @@ public class KafkaClusterTestKit implements AutoCloseable {
             formatter.setUnstableFeatureVersionsEnabled(true);
             formatter.setIgnoreFormatted(false);
             formatter.setControllerListenerName(controllerListenerName);
-            if (writeMetadataDirectory) {
-                formatter.setMetadataLogDirectory(ensemble.metadataLogDir().get());
-            } else {
-                formatter.setMetadataLogDirectory(Optional.empty());
+            formatter.setMetadataLogDirectory(ensemble.metadataLogDir().get());
+
+            List<ApiMessageAndVersion> additionalRecords = new ArrayList<>();
+            for (ApiMessageAndVersion record : nodes.bootstrapMetadata().records()) {
+                if (record.message() instanceof FeatureLevelRecord featureRecord) {
+                    if (!featureRecord.name().equals(MetadataVersion.FEATURE_NAME)) {
+                        formatter.setFeatureLevel(featureRecord.name(), featureRecord.featureLevel());
+                    }
+                } else if (!(record.message() instanceof UserScramCredentialRecord)) {
+                    additionalRecords.add(record);
+                } else {
+                    throw new IllegalStateException("UserScramCredentialRecord is not supported in " +
+                        "bootstrap metadata. Use Formatter.setScramArguments() instead.");
+                }
             }
+            for (String disabledFeature : nodes.disabledFeatures()) {
+                formatter.setFeatureLevel(disabledFeature, (short) 0);
+            }
+            formatter.setAdditionalBootstrapRecords(additionalRecords);
+
             StringBuilder dynamicVotersBuilder = new StringBuilder();
             String prefix = "";
             if (standalone) {
@@ -532,84 +574,189 @@ public class KafkaClusterTestKit implements AutoCloseable {
     }
 
     public void startup() throws ExecutionException, InterruptedException {
-        List<Future<?>> futures = new ArrayList<>();
+        List<Future<?>> controllerFutures = new ArrayList<>();
+        List<Future<?>> brokerFutures = new ArrayList<>();
         try {
-            // Note the startup order here is chosen to be consistent with
-            // `KafkaRaftServer`. See comments in that class for an explanation.
+            // Startup order matches `KafkaRaftServer`: controllers before brokers.
+            // Submit all controllers concurrently (avoids deadlocking a multi-controller
+            // quorum), then await them before starting brokers so a broker can't fail
+            // catching up to a not-yet-ready controller and leak threads (KAFKA-15104).
             for (ControllerServer controller : controllers.values()) {
-                futures.add(executorService.submit(controller::startup));
+                controllerFutures.add(executorService.submit(controller::startup));
+            }
+            for (Future<?> future : controllerFutures) {
+                future.get();
             }
             for (BrokerServer broker : brokers.values()) {
-                futures.add(executorService.submit(broker::startup));
+                brokerFutures.add(executorService.submit(broker::startup));
             }
-            for (Future<?> future: futures) {
+            for (Future<?> future : brokerFutures) {
                 future.get();
             }
         } catch (Exception e) {
-            for (Future<?> future: futures) {
-                future.cancel(true);
-            }
+            brokerFutures.forEach(future -> future.cancel(true));
+            controllerFutures.forEach(future -> future.cancel(true));
             throw e;
         }
+        waitForReadyBrokers();
+        waitForRegisteredControllers();
     }
 
     /**
-     * Wait for a controller to mark all the brokers as ready (registered and unfenced).
-     * And also wait for the metadata cache up-to-date in each broker server.
+     * Shuts down the given broker (if it isn't already) and starts it back up with a possibly
+     * modified static configuration. This allows tests to change read-only configs, such as
+     * {@code log.dirs}, which can only be applied when the broker process (re)starts.
+     * <p>
+     * The broker keeps its identity (node ID, cluster metadata, bound ports): a new
+     * {@link SharedServer}/{@link BrokerServer} pair is created from the previous broker's
+     * {@link MetaPropertiesEnsemble} and socket factory, but with a {@link KafkaConfig} derived
+     * from the previous one with {@code propOverrides} applied on top. A listener moves to a
+     * different port only if {@code propOverrides} sets a non-zero port for it. An override of
+     * {@code listeners} replaces the whole value, so it must list every listener of the broker.
+     *
+     * @param nodeId         The ID of the broker to restart.
+     * @param propOverrides  Configs to override in the broker's static configuration.
+     * @return A future which completes once the broker has started up and all the live brokers are ready.
      */
-    public void waitForReadyBrokers() throws ExecutionException, InterruptedException {
+    public CompletableFuture<Void> restartBroker(int nodeId, Map<String, Object> propOverrides) {
+        var broker = brokers.get(nodeId);
+        if (broker == null) {
+            throw new IllegalArgumentException("Unknown broker ID " + nodeId);
+        }
+        return CompletableFuture.runAsync(() -> {
+            if (!broker.isShutdown()) {
+                broker.shutdown();
+            }
+            broker.awaitShutdown();
+            var props = new HashMap<>(broker.config().originals());
+            props.putAll(propOverrides);
+            Builder.maybeSetPlainJaasConfig(props);
+            var newConfig = new KafkaConfig(props, false);
+            var sharedServer = new SharedServer(
+                newConfig,
+                broker.sharedServer().metaPropsEnsemble(),
+                Time.SYSTEM,
+                new Metrics(),
+                CompletableFuture.completedFuture(
+                    QuorumConfig.parseVoterConnections(newConfig.quorumConfig().voters())),
+                QuorumConfig.parseBootstrapServers(newConfig.quorumConfig().bootstrapServers()),
+                faultHandlerFactory,
+                socketFactoryManager.getOrCreateSocketFactory(nodeId)
+            );
+            var newBroker = new BrokerServer(sharedServer);
+            brokers.put(nodeId, newBroker);
+            newBroker.startup();
+            try {
+                waitForReadyBrokers();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new CompletionException(e);
+            } catch (ExecutionException e) {
+                throw new CompletionException(e.getCause());
+            }
+        }, executorService);
+    }
+
+    /**
+     * Wait for a controller to mark all the live brokers as ready (registered and unfenced).
+     * And also wait for the metadata cache up-to-date in each live broker server.
+     */
+    private void waitForReadyBrokers() throws ExecutionException, InterruptedException {
+        List<BrokerServer> liveBrokers = brokers.values().stream()
+            .filter(broker -> !broker.isShutdown())
+            .toList();
+        if (liveBrokers.isEmpty()) {
+            return;
+        }
+
         // We can choose any controller, not just the active controller.
         // If we choose a standby controller, we will wait slightly longer.
         ControllerServer controllerServer = controllers.values().iterator().next();
         Controller controller = controllerServer.controller();
-        controller.waitForReadyBrokers(brokers.size()).get();
+        controller.waitForReadyBrokers(liveBrokers.size()).get();
 
-        // make sure metadata cache in each broker server is up-to-date
+        // make sure metadata cache in each live broker server is up-to-date
         TestUtils.waitForCondition(() ->
-                brokers.values().stream().map(BrokerServer::metadataCache)
-                    .allMatch(cache -> brokers.values().stream().map(b -> b.config().brokerId()).allMatch(cache::hasAliveBroker)),
+                liveBrokers.stream().map(BrokerServer::metadataCache)
+                    .allMatch(cache -> liveBrokers.stream().map(b -> b.config().brokerId()).allMatch(cache::hasAliveBroker)),
             "Failed to wait for publisher to publish the metadata update to each broker.");
     }
 
-    public class ClientPropertiesBuilder {
-        private final Properties properties;
-        private boolean usingBootstrapControllers = false;
+    /**
+     * Wait until every controller has observed a current registration for all controllers in the
+     * quorum. Controllers register themselves asynchronously after startup, so without this wait
+     * {@link #startup()} could return before those registrations are committed.
+     */
+    private void waitForRegisteredControllers() throws InterruptedException {
+        TestUtils.waitForCondition(
+            () -> controllers.values().stream().allMatch(this::seesAllControllerRegistrations),
+            60_000,
+            "Failed to wait for all controllers to be registered.");
+    }
 
-        public ClientPropertiesBuilder() {
-            this.properties = new Properties();
+    private boolean seesAllControllerRegistrations(ControllerServer observer) {
+        // Use the finalized metadata.version rather than the bootstrap one, since the latter is
+        // ignored when the cluster starts from already formatted directories.
+        Optional<MetadataVersion> metadataVersion =
+            observer.metadataCache().currentImage().features().metadataVersion();
+        if (metadataVersion.isEmpty()) {
+            return false;
         }
-
-        public ClientPropertiesBuilder(Properties properties) {
-            this.properties = properties;
+        if (!metadataVersion.get().isControllerRegistrationSupported()) {
+            // Controllers never register themselves with this metadata.version.
+            return true;
         }
+        var registrations = observer.registrationsPublisher().controllers();
+        return controllers.entrySet().stream().allMatch(entry -> {
+            // Compare the incarnation id to ignore registrations left by previous incarnations.
+            var registration = registrations.get(entry.getKey());
+            return registration != null &&
+                registration.incarnationId().equals(entry.getValue().incarnationId());
+        });
+    }
 
-        public ClientPropertiesBuilder setUsingBootstrapControllers(boolean usingBootstrapControllers) {
-            this.usingBootstrapControllers = usingBootstrapControllers;
-            return this;
-        }
+    public Admin admin() {
+        return admin(Map.of(), false);
+    }
 
-        public Properties build() {
-            if (usingBootstrapControllers) {
-                properties.setProperty(AdminClientConfig.BOOTSTRAP_CONTROLLERS_CONFIG, bootstrapControllers());
-                properties.remove(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG);
-            } else {
-                properties.setProperty(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers());
-                properties.remove(AdminClientConfig.BOOTSTRAP_CONTROLLERS_CONFIG);
-            }
-            return properties;
+    public Admin admin(Map<String, Object> configs) {
+        return admin(configs, false);
+    }
+
+    public Admin admin(Map<String, Object> configs, boolean usingBootstrapControllers) {
+        Map<String, Object> props = new HashMap<>(configs);
+        setBootstrapConfig(props, usingBootstrapControllers);
+        setClientSaslConfig(props, usingBootstrapControllers);
+        return Admin.create(props);
+    }
+
+    private void setBootstrapConfig(Map<String, Object> props, boolean usingBootstrapControllers) {
+        if (usingBootstrapControllers) {
+            props.putIfAbsent(AdminClientConfig.BOOTSTRAP_CONTROLLERS_CONFIG, bootstrapControllers());
+            props.remove(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG);
+        } else {
+            props.putIfAbsent(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers());
+            props.remove(AdminClientConfig.BOOTSTRAP_CONTROLLERS_CONFIG);
         }
     }
 
-    public ClientPropertiesBuilder newClientPropertiesBuilder(Properties properties) {
-        return new ClientPropertiesBuilder(properties);
-    }
+    private void setClientSaslConfig(Map<String, Object> props, boolean usingBootstrapControllers) {
+        SecurityProtocol protocol = usingBootstrapControllers ?
+            nodes.controllerListenerProtocol() : nodes.brokerListenerProtocol();
 
-    public ClientPropertiesBuilder newClientPropertiesBuilder() {
-        return new ClientPropertiesBuilder();
-    }
+        props.putIfAbsent(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, protocol.name);
 
-    public Properties clientProperties() {
-        return new ClientPropertiesBuilder().build();
+        if (protocol == SecurityProtocol.SASL_PLAINTEXT) {
+            props.putIfAbsent(SaslConfigs.SASL_MECHANISM, "PLAIN");
+            props.putIfAbsent(
+                SaslConfigs.SASL_JAAS_CONFIG,
+                String.format(
+                    "org.apache.kafka.common.security.plain.PlainLoginModule required username=\"%s\" password=\"%s\";",
+                    JaasUtils.KAFKA_PLAIN_ADMIN,
+                    JaasUtils.KAFKA_PLAIN_ADMIN_PASSWORD
+                )
+            );
+        }
     }
 
     public String bootstrapServers() {
@@ -702,6 +849,10 @@ public class KafkaClusterTestKit implements AutoCloseable {
         return faultHandlerFactory.nonFatalFaultHandler();
     }
 
+    public SslManager sslManager() {
+        return sslManager;
+    }
+
     @Override
     public void close() throws Exception {
         List<Entry<String, Future<?>>> futureEntries = new ArrayList<>();
@@ -724,12 +875,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
             }
             waitForAllFutures(futureEntries);
             futureEntries.clear();
-            if (deleteOnClose) {
-                Utils.delete(baseDirectory);
-                if (jaasFile.isPresent()) {
-                    Utils.delete(jaasFile.get());
-                }
-            }
+            cleanup.close();
         } catch (Exception e) {
             for (Entry<String, Future<?>> entry : futureEntries) {
                 entry.getValue().cancel(true);

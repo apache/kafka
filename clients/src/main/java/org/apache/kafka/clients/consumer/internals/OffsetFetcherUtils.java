@@ -35,8 +35,8 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.ListOffsetsResponse;
 import org.apache.kafka.common.requests.OffsetsForLeaderEpochRequest;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.LogContext;
 
 import org.slf4j.Logger;
 
@@ -57,7 +57,7 @@ import java.util.stream.Collectors;
  */
 class OffsetFetcherUtils {
     private final ConsumerMetadata metadata;
-    private final SubscriptionState subscriptionState;
+    private final ConsumerSubscriptionState subscriptionState;
     private final Time time;
     private final long retryBackoffMs;
     private final ApiVersions apiVersions;
@@ -73,7 +73,7 @@ class OffsetFetcherUtils {
 
     OffsetFetcherUtils(LogContext logContext,
                        ConsumerMetadata metadata,
-                       SubscriptionState subscriptionState,
+                       ConsumerSubscriptionState subscriptionState,
                        Time time,
                        long retryBackoffMs,
                        ApiVersions apiVersions) {
@@ -84,7 +84,7 @@ class OffsetFetcherUtils {
 
     OffsetFetcherUtils(LogContext logContext,
                        ConsumerMetadata metadata,
-                       SubscriptionState subscriptionState,
+                       ConsumerSubscriptionState subscriptionState,
                        Time time,
                        long retryBackoffMs,
                        ApiVersions apiVersions,
@@ -171,14 +171,28 @@ class OffsetFetcherUtils {
             return new OffsetFetcherUtils.ListOffsetResult(fetchedOffsets, partitionsToRetry);
     }
 
-    <T> Map<Node, Map<TopicPartition, T>> regroupPartitionMapByNode(Map<TopicPartition, T> partitionMap) {
-        return partitionMap.entrySet()
-                .stream()
-                .collect(Collectors.groupingBy(entry -> metadata.fetch().leaderFor(entry.getKey()),
-                        Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)));
+    <T> Map<Node, Map<TopicPartition, T>> regroupPartitionMapByNode(
+            Map<TopicPartition, T> partitionMap,
+            Set<TopicPartition> partitionsToRetry) {
+        Map<Node, Map<TopicPartition, T>> partitionsByNode = new HashMap<>();
+
+        final var cluster = metadata.fetch();
+
+        partitionMap.forEach((tp, value) -> {
+            Node leader = cluster.leaderFor(tp);
+            if (leader == null) {
+                log.debug("Leader for partition {} is unknown while regrouping partition map by node", tp);
+                partitionsToRetry.add(tp);
+                return;
+            }
+            partitionsByNode.computeIfAbsent(leader, __ -> new HashMap<>())
+                .put(tp, value);
+        });
+
+        return partitionsByNode;
     }
 
-    Map<TopicPartition, SubscriptionState.FetchPosition> refreshAndGetPartitionsToValidate() {
+    Map<TopicPartition, ConsumerSubscriptionState.FetchPosition> refreshAndGetPartitionsToValidate() {
         return positionsValidator.refreshAndGetPartitionsToValidate(apiVersions);
     }
 
@@ -283,6 +297,47 @@ class OffsetFetcherUtils {
                     log.trace("Updating high watermark for partition {} to {}", partition, offset);
                     subscriptionState.updateHighWatermark(partition, offset);
                 }
+            } else {
+                if (isolationLevel == IsolationLevel.READ_COMMITTED) {
+                    log.debug("Not updating last stable offset for partition {} as it is no longer assigned", partition);
+                } else {
+                    log.debug("Not updating high watermark for partition {} as it is no longer assigned", partition);
+                }
+            }
+        }
+    }
+
+    /**
+     * The {@code LIST_OFFSETS} lag lookup is serialized, so if there's an inflight request it must finish before
+     * another request can be issued. This serialization mechanism is controlled by the 'end offset requested'
+     * flag in {@link ConsumerSubscriptionState}.
+     *
+     * @return {@code true} if the partition's end offset can be requested, {@code false} if there's already an
+     *         in-flight request
+     */
+    boolean maybeSetPartitionEndOffsetRequest(TopicPartition partition) {
+        if (subscriptionState.partitionEndOffsetRequested(partition)) {
+            log.info("Not requesting the log end offset for {} to compute lag as an outstanding request already exists", partition);
+            return false;
+        } else {
+            log.info("Requesting the log end offset for {} in order to compute lag", partition);
+            subscriptionState.requestPartitionEndOffset(partition);
+            return true;
+        }
+    }
+
+    /**
+     * If any of the given partitions are assigned, this will clear the partition's 'end offset requested' flag so
+     * that the next attempt to look up the lag will properly issue another <code>LIST_OFFSETS</code> request. This
+     * is only intended to be called when <code>LIST_OFFSETS</code> fails. Successful <code>LIST_OFFSETS</code> calls
+     * should use {@link #updateSubscriptionState(Map, IsolationLevel)}.
+     *
+     * @param partitions Partitions for which the 'end offset requested' flag should be cleared (if still assigned)
+     */
+    void clearPartitionEndOffsetRequests(Collection<TopicPartition> partitions) {
+        for (final TopicPartition partition : partitions) {
+            if (subscriptionState.maybeClearPartitionEndOffsetRequested(partition)) {
+                log.trace("Clearing end offset requested for partition {}", partition);
             }
         }
     }
@@ -319,9 +374,9 @@ class OffsetFetcherUtils {
 
 
     void onSuccessfulResponseForValidatingPositions(
-            final Map<TopicPartition, SubscriptionState.FetchPosition> fetchPositions,
+            final Map<TopicPartition, ConsumerSubscriptionState.FetchPosition> fetchPositions,
             final OffsetsForLeaderEpochUtils.OffsetForEpochResult offsetsResult) {
-        List<SubscriptionState.LogTruncation> truncations = new ArrayList<>();
+        List<ConsumerSubscriptionState.LogTruncation> truncations = new ArrayList<>();
         if (!offsetsResult.partitionsToRetry().isEmpty()) {
             subscriptionState.setNextAllowedRetry(offsetsResult.partitionsToRetry(),
                     time.milliseconds() + retryBackoffMs);
@@ -334,8 +389,8 @@ class OffsetFetcherUtils {
         // In addition, check whether the returned offset and epoch are valid. If not, then we should reset
         // its offset if reset policy is configured, or throw out of range exception.
         offsetsResult.endOffsets().forEach((topicPartition, respEndOffset) -> {
-            SubscriptionState.FetchPosition requestPosition = fetchPositions.get(topicPartition);
-            Optional<SubscriptionState.LogTruncation> truncationOpt =
+            ConsumerSubscriptionState.FetchPosition requestPosition = fetchPositions.get(topicPartition);
+            Optional<ConsumerSubscriptionState.LogTruncation> truncationOpt =
                     subscriptionState.maybeCompleteValidation(topicPartition, requestPosition,
                             respEndOffset);
             truncationOpt.ifPresent(truncations::add);
@@ -346,7 +401,7 @@ class OffsetFetcherUtils {
         }
     }
 
-    void onFailedResponseForValidatingPositions(final Map<TopicPartition, SubscriptionState.FetchPosition> fetchPositions,
+    void onFailedResponseForValidatingPositions(final Map<TopicPartition, ConsumerSubscriptionState.FetchPosition> fetchPositions,
                                                 final RuntimeException error) {
         subscriptionState.requestFailed(fetchPositions.keySet(), time.milliseconds() + retryBackoffMs);
         metadata.requestUpdate(false);
@@ -356,10 +411,10 @@ class OffsetFetcherUtils {
         }
     }
 
-    private LogTruncationException buildLogTruncationException(List<SubscriptionState.LogTruncation> truncations) {
+    private LogTruncationException buildLogTruncationException(List<ConsumerSubscriptionState.LogTruncation> truncations) {
         Map<TopicPartition, OffsetAndMetadata> divergentOffsets = new HashMap<>();
         Map<TopicPartition, Long> truncatedFetchOffsets = new HashMap<>();
-        for (SubscriptionState.LogTruncation truncation : truncations) {
+        for (ConsumerSubscriptionState.LogTruncation truncation : truncations) {
             truncation.divergentOffsetOpt.ifPresent(divergentOffset ->
                     divergentOffsets.put(truncation.topicPartition, divergentOffset));
             truncatedFetchOffsets.put(truncation.topicPartition, truncation.fetchPosition.offset);
@@ -370,7 +425,7 @@ class OffsetFetcherUtils {
     // Visible for testing
     void resetPositionIfNeeded(TopicPartition partition, AutoOffsetResetStrategy requestedResetStrategy,
                                ListOffsetData offsetData) {
-        SubscriptionState.FetchPosition position = new SubscriptionState.FetchPosition(
+        ConsumerSubscriptionState.FetchPosition position = new ConsumerSubscriptionState.FetchPosition(
                 offsetData.offset,
                 Optional.empty(), // This will ensure we skip validation
                 metadata.currentLeader(partition));
@@ -378,8 +433,8 @@ class OffsetFetcherUtils {
         subscriptionState.maybeSeekUnvalidated(partition, position, requestedResetStrategy);
     }
 
-    static Map<Node, Map<TopicPartition, SubscriptionState.FetchPosition>> regroupFetchPositionsByLeader(
-            Map<TopicPartition, SubscriptionState.FetchPosition> partitionMap) {
+    static Map<Node, Map<TopicPartition, ConsumerSubscriptionState.FetchPosition>> regroupFetchPositionsByLeader(
+            Map<TopicPartition, ConsumerSubscriptionState.FetchPosition> partitionMap) {
         return partitionMap.entrySet()
                 .stream()
                 .filter(entry -> entry.getValue().currentLeader.leader.isPresent())
@@ -416,10 +471,10 @@ class OffsetFetcherUtils {
      */
     static class ListOffsetData {
         final long offset;
-        final Long timestamp; //  null if the broker does not support returning timestamps
+        final long timestamp;
         final Optional<Integer> leaderEpoch; // empty if the leader epoch is not known
 
-        ListOffsetData(long offset, Long timestamp, Optional<Integer> leaderEpoch) {
+        ListOffsetData(long offset, long timestamp, Optional<Integer> leaderEpoch) {
             this.offset = offset;
             this.timestamp = timestamp;
             this.leaderEpoch = leaderEpoch;

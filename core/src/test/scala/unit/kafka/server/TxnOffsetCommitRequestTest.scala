@@ -17,14 +17,16 @@
 package kafka.server
 
 import kafka.utils.TestUtils
+import org.apache.kafka.common.Uuid
 import org.apache.kafka.common.errors.UnsupportedVersionException
 import org.apache.kafka.common.protocol.{ApiKeys, Errors}
 import org.apache.kafka.common.requests.{EndTxnRequest, JoinGroupRequest}
 import org.apache.kafka.common.test.ClusterInstance
 import org.apache.kafka.common.test.api.{ClusterConfigProperty, ClusterTest, ClusterTestDefaults, Type}
-import org.apache.kafka.common.utils.ProducerIdAndEpoch
+import org.apache.kafka.common.utils.internals.ProducerIdAndEpoch
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig
 import org.apache.kafka.coordinator.transaction.TransactionLogConfig
+import org.apache.kafka.server.config.ServerConfigs
 import org.junit.jupiter.api.Assertions.{assertNotEquals, assertThrows}
 
 @ClusterTestDefaults(
@@ -58,6 +60,42 @@ class TxnOffsetCommitRequestTest(cluster:ClusterInstance) extends GroupCoordinat
     testDelayedTxnOffsetCommitWithBumpedEpochIsRejected(false)
   }
 
+  @ClusterTest(
+    serverProperties = Array(
+      new ClusterConfigProperty(key = ServerConfigs.MESSAGE_MAX_BYTES_CONFIG, value = "1000")
+    )
+  )
+  def testTxnOffsetCommitExceedingMaxMessageSize(): Unit = {
+    val topic = "topic"
+    val partition = 0
+    val transactionalId = "txn"
+    val groupId = "group"
+
+    // Creates the __consumer_offsets and __transaction_state topics because it won't be created automatically
+    // in this test because it does not use FindCoordinator API.
+    createOffsetsTopic()
+    createTransactionStateTopic()
+
+    val topicId = createTopic(topic, 1)
+
+    for (version <- ApiKeys.TXN_OFFSET_COMMIT.oldestVersion to ApiKeys.TXN_OFFSET_COMMIT.latestVersion()) {
+      // Verify TXN_OFFSET_COMMIT request failed with metadata larger than message.max.bytes.
+      verifyTxnCommitAndFetch(
+        topic = topic,
+        topicId = topicId,
+        partition = partition,
+        transactionalId = transactionalId,
+        groupId = groupId,
+        memberId = JoinGroupRequest.UNKNOWN_MEMBER_ID,
+        generationId = JoinGroupRequest.UNKNOWN_GENERATION_ID,
+        offset = 100 + version,
+        metadata = "m" * 2000,
+        version = version.toShort,
+        expectedTxnCommitError = Errors.INVALID_COMMIT_OFFSET_SIZE
+      )
+    }
+  }
+
   private def testTxnOffsetCommit(useNewProtocol: Boolean): Unit = {
     val topic = "topic"
     val partition = 0
@@ -75,13 +113,14 @@ class TxnOffsetCommitRequestTest(cluster:ClusterInstance) extends GroupCoordinat
     assertNotEquals(JoinGroupRequest.UNKNOWN_MEMBER_ID, memberId)
     assertNotEquals(JoinGroupRequest.UNKNOWN_GENERATION_ID, memberEpoch)
 
-    createTopic(topic, 1)
+    val topicId = createTopic(topic, 1)
 
-    for (version <- 0 to ApiKeys.TXN_OFFSET_COMMIT.latestVersion(isUnstableApiEnabled)) {
+    for (version <- 0 to ApiKeys.TXN_OFFSET_COMMIT.latestVersion()) {
       // Verify that the TXN_OFFSET_COMMIT request is processed correctly when member id is UNKNOWN_MEMBER_ID
       // and generation id is UNKNOWN_GENERATION_ID under all api versions.
       verifyTxnCommitAndFetch(
         topic = topic,
+        topicId = topicId,
         partition = partition,
         transactionalId = transactionalId,
         groupId = groupId,
@@ -98,6 +137,7 @@ class TxnOffsetCommitRequestTest(cluster:ClusterInstance) extends GroupCoordinat
         // must not be empty from version 3 onwards.
         verifyTxnCommitAndFetch(
           topic = topic,
+          topicId = topicId,
           partition = partition,
           transactionalId = transactionalId,
           groupId = groupId,
@@ -111,6 +151,7 @@ class TxnOffsetCommitRequestTest(cluster:ClusterInstance) extends GroupCoordinat
         // Verify TXN_OFFSET_COMMIT request failed with incorrect memberId.
         verifyTxnCommitAndFetch(
           topic = topic,
+          topicId = topicId,
           partition = partition,
           transactionalId = transactionalId,
           groupId = groupId,
@@ -122,8 +163,11 @@ class TxnOffsetCommitRequestTest(cluster:ClusterInstance) extends GroupCoordinat
         )
 
         // Verify TXN_OFFSET_COMMIT request failed with incorrect generationId.
+        // Under the new consumer group protocol, v6+ returns STALE_MEMBER_EPOCH
+        // directly while v0-5 maps it to ILLEGAL_GENERATION (KIP-1319).
         verifyTxnCommitAndFetch(
           topic = topic,
+          topicId = topicId,
           partition = partition,
           transactionalId = transactionalId,
           groupId = groupId,
@@ -131,13 +175,51 @@ class TxnOffsetCommitRequestTest(cluster:ClusterInstance) extends GroupCoordinat
           generationId = 100,
           offset = 200 + version,
           version = version.toShort,
-          expectedTxnCommitError = Errors.ILLEGAL_GENERATION
+          expectedTxnCommitError =
+            if (useNewProtocol && version >= 6) Errors.STALE_MEMBER_EPOCH
+            else Errors.ILLEGAL_GENERATION
         )
+
+        // Verify TXN_OFFSET_COMMIT request failed with an unknown groupId.
+        // v6+ propagates GROUP_ID_NOT_FOUND directly while v0-5 maps it to
+        // ILLEGAL_GENERATION (KIP-1319). This applies to both protocols.
+        verifyTxnCommitAndFetch(
+          topic = topic,
+          topicId = topicId,
+          partition = partition,
+          transactionalId = transactionalId,
+          groupId = "unknown",
+          memberId = memberId,
+          generationId = memberEpoch,
+          offset = 200 + version,
+          version = version.toShort,
+          expectedTxnCommitError =
+            if (version >= 6) Errors.GROUP_ID_NOT_FOUND
+            else Errors.ILLEGAL_GENERATION
+        )
+
+        if (version >= 6) {
+          // Verify TXN_OFFSET_COMMIT request failed with UNKNOWN_TOPIC_ID for an
+          // unknown topic id. Only v6+ carries topic IDs on the wire.
+          verifyTxnCommitAndFetch(
+            topic = topic,
+            topicId = Uuid.randomUuid(),
+            partition = partition,
+            transactionalId = transactionalId,
+            groupId = groupId,
+            memberId = memberId,
+            generationId = memberEpoch,
+            offset = 200 + version,
+            version = version.toShort,
+            expectedTxnCommitError = Errors.UNKNOWN_TOPIC_ID
+          )
+        }
       } else {
         // Verify that the TXN_OFFSET_COMMIT request failed when group metadata is set under version 3.
         assertThrows(classOf[UnsupportedVersionException], () =>
           verifyTxnCommitAndFetch(
             topic = topic,
+            topicId = topicId,
             partition = partition,
             transactionalId = transactionalId,
             groupId = groupId,
@@ -154,12 +236,14 @@ class TxnOffsetCommitRequestTest(cluster:ClusterInstance) extends GroupCoordinat
 
   private def verifyTxnCommitAndFetch(
     topic: String,
+    topicId: Uuid,
     partition: Int,
     transactionalId: String,
     groupId: String,
     memberId: String,
     generationId: Int,
     offset: Long,
+    metadata: String = "",
     version: Short,
     expectedTxnCommitError: Errors
   ): Unit = {
@@ -195,8 +279,10 @@ class TxnOffsetCommitRequestTest(cluster:ClusterInstance) extends GroupCoordinat
       producerEpoch = producerIdAndEpoch.epoch,
       transactionalId = transactionalId,
       topic = topic,
+      topicId = topicId,
       partition = partition,
       offset = offset,
+      metadata = metadata,
       expectedError = expectedTxnCommitError,
       version = version
     )
@@ -239,9 +325,9 @@ class TxnOffsetCommitRequestTest(cluster:ClusterInstance) extends GroupCoordinat
     assertNotEquals(JoinGroupRequest.UNKNOWN_MEMBER_ID, memberId)
     assertNotEquals(JoinGroupRequest.UNKNOWN_GENERATION_ID, memberEpoch)
 
-    createTopic(topic, 1)
+    val topicId = createTopic(topic, 1)
 
-    for (version <- ApiKeys.TXN_OFFSET_COMMIT.oldestVersion to ApiKeys.TXN_OFFSET_COMMIT.latestVersion(isUnstableApiEnabled)) {
+    for (version <- ApiKeys.TXN_OFFSET_COMMIT.oldestVersion to ApiKeys.TXN_OFFSET_COMMIT.latestVersion()) {
       val useTV2 = version > EndTxnRequest.LAST_STABLE_VERSION_BEFORE_TRANSACTION_V2
 
       // Initialize producer. Wait until the coordinator finishes loading.
@@ -295,11 +381,12 @@ class TxnOffsetCommitRequestTest(cluster:ClusterInstance) extends GroupCoordinat
       commitTxnOffset(
         groupId = groupId,
         memberId = if (version >= 3) memberId else JoinGroupRequest.UNKNOWN_MEMBER_ID,
-        generationId = if (version >= 3) 1 else JoinGroupRequest.UNKNOWN_GENERATION_ID,
+        generationId = if (version >= 3) memberEpoch else JoinGroupRequest.UNKNOWN_GENERATION_ID,
         producerId = producerIdAndEpoch.producerId,
         producerEpoch = producerIdAndEpoch.epoch,
         transactionalId = transactionalId,
         topic = topic,
+        topicId = topicId,
         partition = partition,
         offset = offset,
         expectedError = if (useTV2) Errors.INVALID_PRODUCER_EPOCH else Errors.NONE,

@@ -50,6 +50,7 @@ class MockBlockingSender(offsets: java.util.Map[TopicPartition, EpochEndOffset],
   var fetchCount = 0
   var epochFetchCount = 0
   var listOffsetsCount = 0
+  var lastUsedListOffsetsVersion = -1
   var lastUsedOffsetForLeaderEpochVersion = -1
   var callback: Option[() => Unit] = None
   var currentOffsets: util.Map[TopicPartition, EpochEndOffset] = offsets
@@ -121,6 +122,7 @@ class MockBlockingSender(offsets: java.util.Map[TopicPartition, EpochEndOffset],
 
       case ApiKeys.LIST_OFFSETS =>
         listOffsetsCount += 1
+        lastUsedListOffsetsVersion = requestBuilder.latestAllowedVersion()
         val data = new ListOffsetsResponseData()
         listOffsets.foreach {
           case (tp, partitionResponse) =>

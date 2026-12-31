@@ -20,8 +20,13 @@ import kafka.server.BrokerServer;
 import kafka.server.ControllerServer;
 import kafka.server.KafkaBroker;
 
+import org.apache.kafka.clients.CommonClientConfigs;
+import org.apache.kafka.common.config.SaslConfigs;
+import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.network.ListenerName;
+import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.test.ClusterInstance;
+import org.apache.kafka.common.test.JaasUtils;
 import org.apache.kafka.common.test.KafkaClusterTestKit;
 import org.apache.kafka.common.test.TestKitNodes;
 import org.apache.kafka.common.test.api.ClusterConfig;
@@ -35,28 +40,31 @@ import org.apache.kafka.server.common.FeatureVersion;
 import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.fault.FaultHandlerException;
 
-import org.junit.jupiter.api.extension.AfterTestExecutionCallback;
+import org.junit.jupiter.api.extension.AfterEachCallback;
 import org.junit.jupiter.api.extension.BeforeEachCallback;
 import org.junit.jupiter.api.extension.Extension;
 import org.junit.jupiter.api.extension.TestTemplateInvocationContext;
 
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.concurrent.ExecutionException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * Wraps a {@link KafkaClusterTestKit} inside lifecycle methods for a test invocation. Each instance of this
- * class is provided with a configuration for the cluster.
+ * JUnit 5 invocation context for integration tests that run against an in-process Kafka cluster.
  *
- * This context also provides parameter resolvers for:
+ * <p>Wraps a {@link KafkaClusterTestKit} inside lifecycle methods for a test invocation.
+ * Each instance of this class is provided with a configuration for the cluster.
+ *
+ * <p>This context also provides parameter resolvers for:
  *
  * <ul>
  *     <li>ClusterConfig (the same instance passed to the constructor)</li>
@@ -77,7 +85,12 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
      */
     static void waitForCondition(final java.util.function.Supplier<Boolean> testCondition,
                                         final String conditionDetails) throws InterruptedException {
-        var maxWaitMs = 15_000L;
+        waitForCondition(testCondition, 15_000L, conditionDetails);
+    }
+
+    static void waitForCondition(final java.util.function.Supplier<Boolean> testCondition,
+                                 final long maxWaitMs,
+                                 final String conditionDetails) throws InterruptedException {
         long endTime = System.currentTimeMillis() + maxWaitMs;
 
         while (System.currentTimeMillis() < endTime) {
@@ -113,23 +126,19 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
     public List<Extension> getAdditionalExtensions() {
         RaftClusterInstance clusterInstance = new RaftClusterInstance(clusterConfig, isCombined);
         return List.of(
-                (BeforeEachCallback) context -> {
-                    clusterInstance.format();
-                    if (clusterConfig.isAutoStart()) {
-                        clusterInstance.start();
-                    }
+                (BeforeEachCallback) context -> clusterInstance.start(
+                    ClusterLifecycleHooks.beforeClusterStart(context.getRequiredTestClass(), context.getRequiredTestInstance())),
+                (AfterEachCallback) context -> {
+                    clusterInstance.stop();
+                    ClusterLifecycleHooks.afterClusterStop(context.getRequiredTestClass(), context.getRequiredTestInstance());
                 },
-                (AfterTestExecutionCallback) context -> clusterInstance.stop(),
                 new ClusterInstanceParameterResolver(clusterInstance)
         );
     }
 
     private static class RaftClusterInstance implements ClusterInstance {
 
-        private final ClusterConfig clusterConfig;
-        final AtomicBoolean started = new AtomicBoolean(false);
-        final AtomicBoolean stopped = new AtomicBoolean(false);
-        final AtomicBoolean formated = new AtomicBoolean(false);
+        private ClusterConfig clusterConfig;
         private KafkaClusterTestKit clusterTestKit;
         private final boolean isCombined;
         private final ListenerName listenerName;
@@ -176,12 +185,45 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
         }
 
         @Override
+        public Map<String, Object> setClientSslConfig(Map<String, Object> configs) {
+            Map<String, Object> props = new HashMap<>(configs);
+            if (config().brokerSecurityProtocol() == SecurityProtocol.SASL_SSL) {
+                String mechanism = clientSaslMechanism();
+                props.putIfAbsent(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, SecurityProtocol.SASL_SSL.name);
+                props.putIfAbsent(SaslConfigs.SASL_MECHANISM, mechanism);
+                if (mechanism.equalsIgnoreCase("PLAIN")) {
+                    props.putIfAbsent(
+                        SaslConfigs.SASL_JAAS_CONFIG,
+                        String.format(
+                            "org.apache.kafka.common.security.plain.PlainLoginModule required username=\"%s\" password=\"%s\";",
+                            JaasUtils.KAFKA_PLAIN_ADMIN, JaasUtils.KAFKA_PLAIN_ADMIN_PASSWORD
+                        )
+                    );
+                }
+                if (clusterTestKit.sslManager() != null) {
+                    props.putAll(clusterTestKit.sslManager().createClientSslConfig());
+                    props.put(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, "");
+                }
+            } else if (config().brokerSecurityProtocol() == SecurityProtocol.SSL) {
+                props.putIfAbsent(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, SecurityProtocol.SSL.name);
+                if (clusterTestKit.sslManager() != null) {
+                    props.putAll(clusterTestKit.sslManager().createClientSslConfig());
+                    props.put(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, "");
+                }
+            }
+            return props;
+        }
+
+        @Override
         public Type type() {
             return isCombined ? Type.CO_KRAFT : Type.KRAFT;
         }
 
         @Override
         public ClusterConfig config() {
+            if (clusterTestKit == null) {
+                throw new IllegalStateException("The cluster config is not final until the cluster starts");
+            }
             return clusterConfig;
         }
 
@@ -194,37 +236,8 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
             return clusterTestKit;
         }
 
-        @Override
-        public void start() {
-            try {
-                format();
-                if (started.compareAndSet(false, true)) {
-                    clusterTestKit.startup();
-                    waitForCondition(
-                            () -> this.clusterTestKit.brokers().values().stream().allMatch(
-                                    brokers -> brokers.brokerState() == BrokerState.RUNNING
-                            ), "Broker never made it to RUNNING state.");
-                }
-            } catch (Exception e) {
-                throw new RuntimeException("Failed to start Raft server", e);
-            }
-        }
-
-        @Override
-        public boolean started() {
-            return started.get();
-        }
-
-        @Override
         public void stop() {
-            if (stopped.compareAndSet(false, true)) {
-                Utils.closeQuietly(clusterTestKit, "cluster");
-            }
-        }
-
-        @Override
-        public boolean stopped() {
-            return stopped.get();
+            Utils.closeQuietly(clusterTestKit, "cluster");
         }
 
         @Override
@@ -238,6 +251,11 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
         }
 
         @Override
+        public CompletableFuture<Void> restartBroker(int brokerId, Map<String, Object> propOverrides) {
+            return clusterTestKit.restartBroker(brokerId, propOverrides);
+        }
+
+        @Override
         public Optional<FaultHandlerException> firstFatalException() {
             return Optional.ofNullable(clusterTestKit.fatalFaultHandler().firstException());
         }
@@ -245,15 +263,6 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
         @Override
         public Optional<FaultHandlerException> firstNonFatalException() {
             return Optional.ofNullable(clusterTestKit.nonFatalFaultHandler().firstException());
-        }
-
-        @Override
-        public void waitForReadyBrokers() throws InterruptedException {
-            try {
-                clusterTestKit.waitForReadyBrokers();
-            } catch (ExecutionException e) {
-                throw new AssertionError("Failed while waiting for brokers to become ready", e);
-            }
         }
 
         @Override
@@ -268,65 +277,91 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
             return Collections.unmodifiableMap(clusterTestKit.controllers());
         }
 
-        public void format() throws Exception {
-            if (formated.compareAndSet(false, true)) {
-                Map<String, Feature> nameToSupportedFeature = new TreeMap<>();
-                Feature.PRODUCTION_FEATURES.forEach(feature -> nameToSupportedFeature.put(feature.featureName(), feature));
-                Map<String, Short> newFeatureLevels = new TreeMap<>();
-
-                // Verify that all specified features are known to us.
-                for (Map.Entry<Feature, Short> entry : clusterConfig.features().entrySet()) {
-                    String featureName = entry.getKey().featureName();
-                    short level = entry.getValue();
-                    if (!featureName.equals(MetadataVersion.FEATURE_NAME)) {
-                        if (!nameToSupportedFeature.containsKey(featureName)) {
-                            throw new FormatterException("Unsupported feature: " + featureName +
-                                ". Supported features are: " + String.join(", ", nameToSupportedFeature.keySet()));
-                        }
-                    }
-                    newFeatureLevels.put(featureName, level);
-                }
-                newFeatureLevels.put(MetadataVersion.FEATURE_NAME, clusterConfig.metadataVersion().featureLevel());
-
-                // Add default values for features that were not specified.
-                Feature.PRODUCTION_FEATURES.forEach(supportedFeature -> {
-                    if (!newFeatureLevels.containsKey(supportedFeature.featureName())) {
-                        newFeatureLevels.put(supportedFeature.featureName(),
-                            supportedFeature.defaultLevel(clusterConfig.metadataVersion()));
-                    }
-                });
-
-                // Verify that the specified features support the given levels. This requires the full
-                // features map since there may be cross-feature dependencies.
-                for (Map.Entry<String, Short> entry : newFeatureLevels.entrySet()) {
-                    String featureName = entry.getKey();
-                    if (!featureName.equals(MetadataVersion.FEATURE_NAME)) {
-                        short level = entry.getValue();
-                        Feature supportedFeature = nameToSupportedFeature.get(featureName);
-                        FeatureVersion featureVersion =
-                            supportedFeature.fromFeatureLevel(level, true);
-                        Feature.validateVersion(featureVersion, newFeatureLevels);
-                    }
-                }
-
-                TestKitNodes nodes = new TestKitNodes.Builder()
-                        .setBootstrapMetadata(BootstrapMetadata.fromVersions(clusterConfig.metadataVersion(), newFeatureLevels, "testkit"))
-                        .setCombined(isCombined)
-                        .setNumBrokerNodes(clusterConfig.numBrokers())
-                        .setNumDisksPerBroker(clusterConfig.numDisksPerBroker())
-                        .setPerServerProperties(clusterConfig.perServerOverrideProperties())
-                        .setNumControllerNodes(clusterConfig.numControllers())
-                        .setBrokerListenerName(listenerName)
-                        .setBrokerSecurityProtocol(clusterConfig.brokerSecurityProtocol())
-                        .setControllerListenerName(clusterConfig.controllerListenerName())
-                        .setControllerSecurityProtocol(clusterConfig.controllerSecurityProtocol())
-                        .build();
-                KafkaClusterTestKit.Builder builder = new KafkaClusterTestKit.Builder(nodes);
-                // Copy properties into the TestKit builder
-                clusterConfig.serverProperties().forEach(builder::setConfigProp);
-                this.clusterTestKit = builder.build();
-                this.clusterTestKit.format();
+        @Override
+        public void ensureConsistentMetadata() throws InterruptedException {
+            Collection<KafkaBroker> brokers = aliveBrokers().values();
+            for (ControllerServer controller : controllers().values()) {
+                long controllerOffset = controller.raftManager().raftLog().endOffset().offset() - 1;
+                waitForCondition(
+                    () -> brokers.stream().allMatch(broker -> ((BrokerServer) broker).sharedServer().loader().lastAppliedOffset() >= controllerOffset),
+                    60000L, "Timeout waiting for controller metadata propagating to brokers");
             }
+        }
+
+        public void start(Map<String, String> extraServerProperties) throws Exception {
+            Map<String, String> serverProperties = new HashMap<>(clusterConfig.serverProperties());
+            serverProperties.putAll(extraServerProperties);
+            clusterConfig = ClusterConfig.builder(clusterConfig).setServerProperties(serverProperties).build();
+
+            Map<String, Feature> nameToSupportedFeature = new TreeMap<>();
+            Feature.PRODUCTION_FEATURES.forEach(feature -> nameToSupportedFeature.put(feature.featureName(), feature));
+            Map<String, Short> newFeatureLevels = new TreeMap<>();
+
+            // Verify that all specified features are known to us.
+            for (Map.Entry<Feature, Short> entry : clusterConfig.features().entrySet()) {
+                String featureName = entry.getKey().featureName();
+                short level = entry.getValue();
+                if (!featureName.equals(MetadataVersion.FEATURE_NAME)) {
+                    if (!nameToSupportedFeature.containsKey(featureName)) {
+                        throw new FormatterException("Unsupported feature: " + featureName +
+                            ". Supported features are: " + String.join(", ", nameToSupportedFeature.keySet()));
+                    }
+                }
+                newFeatureLevels.put(featureName, level);
+            }
+            newFeatureLevels.put(MetadataVersion.FEATURE_NAME, clusterConfig.metadataVersion().featureLevel());
+
+            // Add default values for features that were not specified.
+            Feature.PRODUCTION_FEATURES.forEach(supportedFeature -> {
+                if (!newFeatureLevels.containsKey(supportedFeature.featureName())) {
+                    newFeatureLevels.put(supportedFeature.featureName(),
+                        supportedFeature.defaultLevel(clusterConfig.metadataVersion()));
+                }
+            });
+
+            // Verify that the specified features support the given levels. This requires the full
+            // features map since there may be cross-feature dependencies.
+            for (Map.Entry<String, Short> entry : newFeatureLevels.entrySet()) {
+                String featureName = entry.getKey();
+                if (!featureName.equals(MetadataVersion.FEATURE_NAME)) {
+                    short level = entry.getValue();
+                    Feature supportedFeature = nameToSupportedFeature.get(featureName);
+                    FeatureVersion featureVersion =
+                        supportedFeature.fromFeatureLevel(level, true);
+                    Feature.validateVersion(featureVersion, newFeatureLevels);
+                }
+            }
+
+            Set<String> disabledFeatures = newFeatureLevels.entrySet().stream()
+                .filter(featureEntry -> featureEntry.getValue() == 0)
+                .filter(featureEntry -> !featureEntry.getKey().equals(MetadataVersion.FEATURE_NAME))
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toSet());
+
+            TestKitNodes nodes = new TestKitNodes.Builder()
+                    .setBootstrapMetadata(BootstrapMetadata.fromVersions(clusterConfig.metadataVersion(), newFeatureLevels, "testkit"))
+                    .setDisabledFeatures(disabledFeatures)
+                    .setCombined(isCombined)
+                    .setNumBrokerNodes(clusterConfig.numBrokers())
+                    .setNumDisksPerBroker(clusterConfig.numDisksPerBroker())
+                    .setPerServerProperties(clusterConfig.perServerOverrideProperties())
+                    .setNumControllerNodes(clusterConfig.numControllers())
+                    .setBrokerListenerName(listenerName)
+                    .setBrokerSecurityProtocol(clusterConfig.brokerSecurityProtocol())
+                    .setControllerListenerName(clusterConfig.controllerListenerName())
+                    .setControllerSecurityProtocol(clusterConfig.controllerSecurityProtocol())
+                    .build();
+            KafkaClusterTestKit.Builder builder = new KafkaClusterTestKit.Builder(nodes);
+            // Copy properties into the TestKit builder
+            clusterConfig.serverProperties().forEach(builder::setConfigProp);
+            builder.setStandalone(clusterConfig.standalone());
+            this.clusterTestKit = builder.build();
+            this.clusterTestKit.format();
+            this.clusterTestKit.startup();
+            waitForCondition(
+                    () -> this.clusterTestKit.brokers().values().stream().allMatch(
+                            brokers -> brokers.brokerState() == BrokerState.RUNNING
+                    ), "Broker never made it to RUNNING state.");
         }
 
         private BrokerServer findBrokerOrThrow(int brokerId) {

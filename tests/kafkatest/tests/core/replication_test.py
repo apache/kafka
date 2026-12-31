@@ -118,25 +118,40 @@ class ReplicationTest(EndToEndTest):
         """Override this since we're adding services outside of the constructor"""
         return super(ReplicationTest, self).min_cluster_size() + self.num_producers + self.num_consumers
 
-    @cluster(num_nodes=7)
+    @cluster(num_nodes=6)
     @matrix(failure_mode=["clean_shutdown", "hard_shutdown", "clean_bounce", "hard_bounce"],
             broker_type=["leader"],
             security_protocol=["PLAINTEXT"],
             enable_idempotence=[True],
             metadata_quorum=quorum.all_non_upgrade)
+    @cluster(num_nodes=6)
     @matrix(failure_mode=["clean_shutdown", "hard_shutdown", "clean_bounce", "hard_bounce"],
             broker_type=["leader"],
-            security_protocol=["PLAINTEXT", "SASL_SSL"],
+            security_protocol=["PLAINTEXT"],
             metadata_quorum=quorum.all_non_upgrade)
+    @cluster(num_nodes=7)
     @matrix(failure_mode=["clean_shutdown", "hard_shutdown", "clean_bounce", "hard_bounce"],
             broker_type=["leader"],
-            security_protocol=["PLAINTEXT", "SASL_SSL"],
+            security_protocol=["SASL_SSL"],
+            metadata_quorum=quorum.all_non_upgrade)
+    @cluster(num_nodes=5)
+    @matrix(failure_mode=["clean_shutdown", "hard_shutdown", "clean_bounce", "hard_bounce"],
+            broker_type=["leader"],
+            security_protocol=["PLAINTEXT"],
             metadata_quorum=[quorum.combined_kraft],
             num_controllers=[3])
+    @cluster(num_nodes=6)
+    @matrix(failure_mode=["clean_shutdown", "hard_shutdown", "clean_bounce", "hard_bounce"],
+            broker_type=["leader"],
+            security_protocol=["SASL_SSL"],
+            metadata_quorum=[quorum.combined_kraft],
+            num_controllers=[3])
+    @cluster(num_nodes=7)
     @matrix(failure_mode=["hard_bounce"],
             broker_type=["leader"],
             security_protocol=["SASL_SSL"], client_sasl_mechanism=["PLAIN"], interbroker_sasl_mechanism=["PLAIN", "GSSAPI"],
             metadata_quorum=quorum.all_non_upgrade)
+    @cluster(num_nodes=6)
     @matrix(failure_mode=["clean_shutdown", "hard_shutdown", "clean_bounce", "hard_bounce"],
             security_protocol=["PLAINTEXT"], broker_type=["leader"], compression_type=["gzip"], tls_version=["TLSv1.2", "TLSv1.3"],
             metadata_quorum=quorum.all_non_upgrade)

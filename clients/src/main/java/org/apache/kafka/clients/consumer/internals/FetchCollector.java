@@ -24,10 +24,10 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.apache.kafka.common.message.FetchResponseData;
 import org.apache.kafka.common.protocol.Errors;
-import org.apache.kafka.common.record.RecordBatch;
+import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.requests.FetchResponse;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.LogContext;
 
 import org.slf4j.Logger;
 
@@ -42,7 +42,7 @@ import static org.apache.kafka.clients.consumer.internals.FetchUtils.requestMeta
 
 /**
  * {@code FetchCollector} operates at the {@link RecordBatch} level, as that is what is stored in the
- * {@link FetchBuffer}. Each {@link org.apache.kafka.common.record.Record} in the {@link RecordBatch} is converted
+ * {@link FetchBuffer}. Each {@link org.apache.kafka.common.record.internal.Record} in the {@link RecordBatch} is converted
  * to a {@link ConsumerRecord} and added to the returned {@link Fetch}.
  *
  * @param <K> Record key type
@@ -52,7 +52,7 @@ public class FetchCollector<K, V> {
 
     private final Logger log;
     private final ConsumerMetadata metadata;
-    private final SubscriptionState subscriptions;
+    private final ConsumerSubscriptionState subscriptions;
     private final FetchConfig fetchConfig;
     private final Deserializers<K, V> deserializers;
     private final FetchMetricsManager metricsManager;
@@ -60,7 +60,7 @@ public class FetchCollector<K, V> {
 
     public FetchCollector(final LogContext logContext,
                           final ConsumerMetadata metadata,
-                          final SubscriptionState subscriptions,
+                          final ConsumerSubscriptionState subscriptions,
                           final FetchConfig fetchConfig,
                           final Deserializers<K, V> deserializers,
                           final FetchMetricsManager metricsManager,
@@ -78,8 +78,7 @@ public class FetchCollector<K, V> {
      * Return the fetched {@link ConsumerRecord records}, empty the {@link FetchBuffer record buffer}, and
      * update the consumed position.
      *
-     * </p>
-     *
+     * <p>
      * NOTE: returning an {@link Fetch#empty() empty} fetch guarantees the consumed position is not updated.
      *
      * @param fetchBuffer {@link FetchBuffer} from which to retrieve the {@link ConsumerRecord records}
@@ -161,7 +160,7 @@ public class FetchCollector<K, V> {
             // that are not in the subscription anymore, so we make them not fetchable.
             log.debug("Not returning fetched records for assigned partition {} since it is no longer fetchable", tp);
         } else {
-            SubscriptionState.FetchPosition position = subscriptions.position(tp);
+            ConsumerSubscriptionState.FetchPosition position = subscriptions.position(tp);
 
             if (position == null)
                 throw new IllegalStateException("Missing position for fetchable partition " + tp);
@@ -177,7 +176,7 @@ public class FetchCollector<K, V> {
                 boolean positionAdvanced = false;
 
                 if (nextInLineFetch.nextFetchOffset() > position.offset) {
-                    SubscriptionState.FetchPosition nextPosition = new SubscriptionState.FetchPosition(
+                    ConsumerSubscriptionState.FetchPosition nextPosition = new ConsumerSubscriptionState.FetchPosition(
                             nextInLineFetch.nextFetchOffset(),
                             nextInLineFetch.lastEpoch(),
                             position.currentLeader);
@@ -185,6 +184,12 @@ public class FetchCollector<K, V> {
                             position, nextPosition, tp, partRecords.size());
                     subscriptions.position(tp, nextPosition);
                     positionAdvanced = true;
+                }
+
+                // Drain after position update to ensure the background thread sees the updated position
+                // before it sees isConsumed=true. This prevents duplicate fetch requests for the old offset.
+                if (nextInLineFetch.isExhausted()) {
+                    nextInLineFetch.drain();
                 }
 
                 Long partitionLag = subscriptions.partitionLag(tp, fetchConfig.isolationLevel);
@@ -250,7 +255,7 @@ public class FetchCollector<K, V> {
 
         // we are interested in this fetch only if the beginning offset matches the
         // current consumed position
-        SubscriptionState.FetchPosition position = subscriptions.positionOrNull(tp);
+        ConsumerSubscriptionState.FetchPosition position = subscriptions.positionOrNull(tp);
         if (position == null || position.offset != fetchOffset) {
             log.debug("Discarding stale fetch response for partition {} since its offset {} does not match " +
                 "the expected offset {} or the partition has been unassigned", tp, fetchOffset, position);
@@ -338,7 +343,7 @@ public class FetchCollector<K, V> {
 
             if (clearedReplicaId.isEmpty()) {
                 // If there's no preferred replica to clear, we're fetching from the leader so handle this error normally
-                SubscriptionState.FetchPosition position = subscriptions.positionOrNull(tp);
+                ConsumerSubscriptionState.FetchPosition position = subscriptions.positionOrNull(tp);
 
                 if (position == null || fetchOffset != position.offset) {
                     log.debug("Discarding stale fetch response for partition {} since the fetched offset {} " +
