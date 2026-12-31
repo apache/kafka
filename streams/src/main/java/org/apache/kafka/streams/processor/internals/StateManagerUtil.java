@@ -71,9 +71,6 @@ final class StateManagerUtil {
         // format. Wrappers that merely advertise a format without translating bytes (e.g. the
         // in-memory timestamped markers) are intentionally NOT listed here — they are resolved by
         // the isTimestamped()/isHeadersAware() fallback below. Note that
-        // WindowToTimestampedWindowByteStoreAdapter deliberately does not implement
-        // TimestampedBytesStore: marking it without also converting in its query() would break the
-        // IQ read path.
         StateStore current = store;
         while (current != null) {
             if (current instanceof TimestampedToHeadersStoreAdapter || current instanceof TimestampedToHeadersWindowStoreAdapter) {
