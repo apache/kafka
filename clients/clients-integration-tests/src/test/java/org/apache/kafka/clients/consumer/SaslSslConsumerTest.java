@@ -49,6 +49,7 @@ import java.util.concurrent.ExecutionException;
 import static org.apache.kafka.clients.ClientsTestUtils.BaseConsumerTestcase.testClusterResourceListener;
 import static org.apache.kafka.clients.ClientsTestUtils.BaseConsumerTestcase.testCoordinatorFailover;
 import static org.apache.kafka.clients.ClientsTestUtils.BaseConsumerTestcase.testSimpleConsumption;
+import static org.apache.kafka.clients.ClientsTestUtils.kdcThreads;
 import static org.apache.kafka.clients.CommonClientConfigs.MAX_POLL_INTERVAL_MS_CONFIG;
 import static org.apache.kafka.clients.consumer.ConsumerConfig.GROUP_PROTOCOL_CONFIG;
 import static org.apache.kafka.clients.consumer.ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG;
@@ -127,11 +128,16 @@ public class SaslSslConsumerTest {
     }
 
     @AfterClusterStop
-    void stopKdc() {
+    void stopKdc() throws InterruptedException {
         if (kdc != null)
             kdc.stop();
         // Important if tests leak consumers, producers or brokers
         LoginManager.closeAll();
+        // The cluster test fails if a thread started by the test is still alive, so wait for the threads of the KDC
+        // to end.
+        // TODO: remove this wait once KAFKA-21902 adds a grace period to the thread leak detection
+        TestUtils.waitForCondition(() -> kdcThreads().isEmpty(),
+            () -> "The threads of the KDC should end, but these are alive: " + kdcThreads());
     }
 
     /**

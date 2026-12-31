@@ -48,6 +48,7 @@ import static org.apache.kafka.clients.ClientsTestUtils.BaseConsumerTestcase.BRO
 import static org.apache.kafka.clients.ClientsTestUtils.BaseConsumerTestcase.TOPIC;
 import static org.apache.kafka.clients.ClientsTestUtils.BaseConsumerTestcase.TP;
 import static org.apache.kafka.clients.ClientsTestUtils.consumeAndVerifyRecords;
+import static org.apache.kafka.clients.ClientsTestUtils.kdcThreads;
 import static org.apache.kafka.clients.ClientsTestUtils.sendAndAwaitAsyncCommit;
 import static org.apache.kafka.clients.ClientsTestUtils.sendRecords;
 import static org.apache.kafka.clients.consumer.ConsumerConfig.GROUP_PROTOCOL_CONFIG;
@@ -120,11 +121,16 @@ public class SaslMultiMechanismConsumerTest {
     }
 
     @AfterClusterStop
-    void stopKdc() {
+    void stopKdc() throws InterruptedException {
         if (kdc != null)
             kdc.stop();
         // Important if tests leak consumers, producers or brokers
         LoginManager.closeAll();
+        // The cluster test fails if a thread started by the test is still alive, so wait for the threads of the KDC
+        // to end.
+        // TODO: remove this wait once KAFKA-21902 adds a grace period to the thread leak detection
+        TestUtils.waitForCondition(() -> kdcThreads().isEmpty(),
+            () -> "The threads of the KDC should end, but these are alive: " + kdcThreads());
     }
 
     @ClusterTest(
