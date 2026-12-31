@@ -42,7 +42,7 @@ import java.util.Set;
 
 /**
  * {@code ForwardingAdmin} is the default value of {@code forwarding.admin.class} in MirrorMaker.
- * Users who wish to customize the MirrorMaker behaviour for the creation of topics and access control lists can extend this
+ * Users who wish to customize the MirrorMaker behavior for the creation of topics and access control lists can extend this
  * class without needing to provide a whole implementation of {@code Admin}.
  * The class must have a constructor with signature {@code (Map<String, Object> config)} for configuring
  * a decorated {@link KafkaAdminClient} and any other clients needed for external resource management.
@@ -319,8 +319,14 @@ public class ForwardingAdmin implements Admin {
     }
 
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(Duration timeout) {
         return delegate.clientInstanceId(timeout);
+    }
+
+    @Override
+    public Uuid clientInstanceId() {
+        return delegate.clientInstanceId();
     }
 
     @Override
