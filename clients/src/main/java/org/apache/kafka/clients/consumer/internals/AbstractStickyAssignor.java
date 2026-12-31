@@ -100,7 +100,7 @@ public abstract class AbstractStickyAssignor extends AbstractPartitionAssignor {
         RackInfo rackInfo = new RackInfo(allPartitions, subscriptions);
 
         AbstractAssignmentBuilder assignmentBuilder;
-        if (allSubscriptionsEqual(partitionsPerTopic.keySet(), subscriptions, consumerToOwnedPartitions, partitionsWithMultiplePreviousOwners)) {
+        if (allSubscriptionsEqual(partitionsPerTopic, subscriptions, consumerToOwnedPartitions, partitionsWithMultiplePreviousOwners)) {
             log.debug("Detected that all consumers were subscribed to same set of topics, invoking the "
                           + "optimized assignment algorithm");
             partitionsTransferringOwnership = new HashMap<>();
@@ -130,7 +130,7 @@ public abstract class AbstractStickyAssignor extends AbstractPartitionAssignor {
      * {@code consumerToOwnedPartitions} with each consumer's previously owned and still-subscribed partitions,
      * and the {@code partitionsWithMultiplePreviousOwners} with any partitions claimed by multiple previous owners
      */
-    private boolean allSubscriptionsEqual(Set<String> allTopics,
+    private boolean allSubscriptionsEqual(Map<String, List<PartitionInfo>> partitionsPerTopic,
                                           Map<String, Subscription> subscriptions,
                                           Map<String, List<TopicPartition>> consumerToOwnedPartitions,
                                           Set<TopicPartition> partitionsWithMultiplePreviousOwners) {
@@ -167,7 +167,8 @@ public abstract class AbstractStickyAssignor extends AbstractPartitionAssignor {
             // a partition claimed by several members goes to the newest generation, as older claims are stale;
             // a tie is invalid input, so no one keeps it
             for (final TopicPartition tp : memberData.partitions) {
-                if (allTopics.contains(tp.topic())) {
+                List<PartitionInfo> partitions = partitionsPerTopic.get(tp.topic());
+                if (partitions != null && partitions.size() > tp.partition()) {
                     String otherConsumer = allPreviousPartitionsToOwner.get(tp);
                     if (otherConsumer == null) {
                         // this partition is not owned by other consumer in the same generation
