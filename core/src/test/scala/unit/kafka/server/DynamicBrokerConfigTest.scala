@@ -34,13 +34,14 @@ import org.apache.kafka.network.{SocketServerConfigs, SocketServer => JSocketSer
 import org.apache.kafka.raft.{KRaftConfigs, QuorumConfig}
 import org.apache.kafka.server.DynamicThreadPool
 import org.apache.kafka.server.authorizer._
-import org.apache.kafka.server.config.{AbstractKafkaConfig, BrokerReconfigurable, DynamicRemoteLogConfig, ReplicationConfigs, ServerConfigs, ServerLogConfigs, DynamicBrokerConfig => JDynamicBrokerConfig}
+import org.apache.kafka.server.common.DirectoryEventHandler
+import org.apache.kafka.server.config.{AbstractKafkaConfig, BrokerReconfigurable, DynamicLogConfig, DynamicRemoteLogConfig, ReplicationConfigs, ServerConfigs, ServerLogConfigs, DynamicBrokerConfig => JDynamicBrokerConfig}
 import org.apache.kafka.server.log.remote.storage.{RemoteLogManager, RemoteLogManagerConfig}
 import org.apache.kafka.server.metrics.{ClientTelemetryExporterPlugin, KafkaYammerMetrics, MetricConfigs}
 import org.apache.kafka.server.quota.QuotaFactory
 import org.apache.kafka.server.telemetry._
 import org.apache.kafka.server.util.KafkaScheduler
-import org.apache.kafka.storage.internals.log.{CleanerConfig, LogManager, ProducerStateManagerConfig}
+import org.apache.kafka.storage.internals.log.{CleanerConfig, LogConfig, LogManager, ProducerStateManagerConfig}
 import org.apache.kafka.test.MockMetricsReporter
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.Test
@@ -1210,6 +1211,33 @@ class DynamicBrokerConfigTest {
     assertEquals("12", config.originals.get(ServerConfigs.BACKGROUND_THREADS_CONFIG))
     assertEquals(Map(ServerConfigs.BACKGROUND_THREADS_CONFIG -> "12"), config.dynamicConfig.currentDynamicBrokerConfigs)
     assertEquals(Map(ServerConfigs.NUM_IO_THREADS_CONFIG -> "10"), config.dynamicConfig.currentDynamicDefaultConfigs)
+  }
+
+  @Test
+  def testPendingDefaultConfigAppliedWhenComplementaryBrokerConfigArrives(): Unit = {
+    val staticProps = TestUtils.createBrokerConfig(0, port = 8181)
+    staticProps.put(ServerLogConfigs.LOG_RETENTION_TIME_MILLIS_CONFIG, "3600000")
+    val config = KafkaConfig(staticProps)
+    config.dynamicConfig.initialize(None)
+    val logManager = mock(classOf[LogManager])
+    when(logManager.allLogs).thenReturn(util.Collections.emptySet())
+    config.dynamicConfig.addBrokerReconfigurable(new DynamicLogConfig(logManager, DirectoryEventHandler.NOOP))
+
+    // Rejected against static log.retention.ms=3600000: must not pollute applied default configs
+    val defaultProps = new Properties()
+    defaultProps.put(RemoteLogManagerConfig.LOG_LOCAL_RETENTION_MS_PROP, "7200000")
+    config.dynamicConfig.updateDefaultConfig(defaultProps)
+    assertEquals(Map.empty, config.dynamicConfig.currentDynamicDefaultConfigs)
+    assertEquals(LogConfig.DEFAULT_LOCAL_RETENTION_MS, config.remoteLogManagerConfig.logLocalRetentionMs())
+
+    // Per-broker log.retention.ms=10800000 makes the pending cluster default valid; both should apply
+    val brokerProps = new Properties()
+    brokerProps.put(ServerLogConfigs.LOG_RETENTION_TIME_MILLIS_CONFIG, "10800000")
+    config.dynamicConfig.updateBrokerConfig(0, brokerProps)
+    assertEquals(Map(RemoteLogManagerConfig.LOG_LOCAL_RETENTION_MS_PROP -> "7200000"), config.dynamicConfig.currentDynamicDefaultConfigs)
+    assertEquals(Map(ServerLogConfigs.LOG_RETENTION_TIME_MILLIS_CONFIG -> "10800000"), config.dynamicConfig.currentDynamicBrokerConfigs)
+    assertEquals(7200000L, config.remoteLogManagerConfig.logLocalRetentionMs())
+    assertEquals(10800000L, config.logRetentionTimeMillis)
   }
 }
 
