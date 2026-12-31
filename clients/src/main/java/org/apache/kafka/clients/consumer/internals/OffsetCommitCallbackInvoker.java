@@ -57,11 +57,33 @@ public class OffsetCommitCallbackInvoker {
     }
 
     public void executeCallbacks() {
-        while (!callbackQueue.isEmpty()) {
-            OffsetCommitCallbackTask task = callbackQueue.poll();
-            if (task != null) {
+        executeCallbacks(true);
+    }
+
+    // During close, there may be no further opportunity to deliver the remaining callbacks.
+    void executeCallbacksOnClose() {
+        executeCallbacks(false);
+    }
+
+    private void executeCallbacks(boolean failFast) {
+        RuntimeException firstException = null;
+        OffsetCommitCallbackTask task;
+        while ((task = callbackQueue.poll()) != null) {
+            try {
                 task.callback.onComplete(task.offsets, task.exception);
+            } catch (RuntimeException e) {
+                if (failFast) {
+                    throw e;
+                }
+                if (firstException == null) {
+                    firstException = e;
+                } else if (firstException != e) {
+                    firstException.addSuppressed(e);
+                }
             }
+        }
+        if (firstException != null) {
+            throw firstException;
         }
     }
 

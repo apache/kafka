@@ -1289,6 +1289,43 @@ public class AsyncKafkaConsumerTest {
     }
 
     @Test
+    public void testCloseDrainsCompletedAsyncCommitCallbacksDespiteFailure() {
+        consumer = newConsumer();
+        completeUnsubscribeApplicationEventSuccessfully();
+        markOffsetsReadyForCommitEvent();
+
+        Map<TopicPartition, OffsetAndMetadata> offsets =
+            Map.of(new TopicPartition("topic", 0), new OffsetAndMetadata(10L));
+        List<Integer> invocations = new ArrayList<>();
+        RuntimeException first = new IllegalStateException("first callback failed");
+        RuntimeException second = new IllegalArgumentException("second callback failed");
+
+        consumer.commitAsync(offsets, (committed, exception) -> {
+            invocations.add(1);
+            throw first;
+        });
+        consumer.commitAsync(offsets, (committed, exception) -> {
+            invocations.add(2);
+            throw second;
+        });
+        consumer.commitAsync(offsets, (committed, exception) -> invocations.add(3));
+
+        ArgumentCaptor<AsyncCommitEvent> captor = ArgumentCaptor.forClass(AsyncCommitEvent.class);
+        verify(applicationEventHandler, times(3)).add(captor.capture());
+        captor.getAllValues().forEach(event -> event.future().complete(offsets));
+        assertTrue(invocations.isEmpty());
+
+        KafkaException thrown = assertThrows(KafkaException.class, consumer::close);
+        assertSame(first, thrown.getCause());
+        assertEquals(List.of(second), Arrays.asList(first.getSuppressed()));
+        assertEquals(List.of(1, 2, 3), invocations);
+        verify(applicationEventHandler).close(any(Duration.class));
+
+        consumer.close();
+        assertEquals(List.of(1, 2, 3), invocations);
+    }
+
+    @Test
     public void testVerifyApplicationEventOnShutdown() {
         consumer = newConsumer();
         completeUnsubscribeApplicationEventSuccessfully();
