@@ -25,6 +25,8 @@ import org.apache.kafka.common.utils.internals.Exit;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -195,6 +197,30 @@ public class EndToEndLatencyTest {
             "--record-size", "200"
         };
         assertArrayEquals(expectedArgs, convertedArgs);
+    }
+
+    @Test
+    @SuppressWarnings("removal")
+    public void testConvertLegacyArgsWithCommandConfig() throws Exception {
+        String[] legacyArgs = {"localhost:9092", "test", "100", "1", "200", "client.properties"};
+        String[] expectedArgs = {
+            "--bootstrap-server", "localhost:9092",
+            "--topic", "test",
+            "--num-records", "100",
+            "--producer-acks", "1",
+            "--record-size", "200",
+            "--command-config", "client.properties"
+        };
+
+        assertArrayEquals(expectedArgs, EndToEndLatency.convertLegacyArgsIfNeeded(legacyArgs));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"--help", "--version"})
+    @SuppressWarnings("removal")
+    public void shouldPreserveHelpAndVersionArgs(String option) throws Exception {
+        String[] args = {option};
+        assertArrayEquals(args, EndToEndLatency.convertLegacyArgsIfNeeded(args));
     }
 
     @Test
