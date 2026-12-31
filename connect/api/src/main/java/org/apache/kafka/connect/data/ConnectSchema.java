@@ -212,6 +212,9 @@ public class ConnectSchema implements Schema {
     }
 
     public static void validateValue(String field, Schema schema, Object value) {
+        // Skip building the location string, which is only used in error messages, for a valid primitive value
+        if (value != null && hasExpectedClass(schema, value) && schema.type().isPrimitive())
+            return;
         validateValue(schema, value, field == null ? "value" : "field: \"" + field + "\"");
     }
 
@@ -223,16 +226,7 @@ public class ConnectSchema implements Schema {
             return;
         }
 
-        List<Class<?>> expectedClasses = expectedClassesFor(schema);
-        boolean foundMatch = false;
-        for (Class<?> expectedClass : expectedClasses) {
-            if (expectedClass.isInstance(value)) {
-                foundMatch = true;
-                break;
-            }
-        }
-
-        if (!foundMatch) {
+        if (!hasExpectedClass(schema, value)) {
             StringBuilder exceptionMessage = new StringBuilder("Invalid Java object for schema");
             if (schema.name() != null) {
                 exceptionMessage.append(" \"").append(schema.name()).append("\"");
@@ -278,6 +272,15 @@ public class ConnectSchema implements Schema {
             throw new DataException("No schema defined for " + location);
         }
         return schema;
+    }
+
+    private static boolean hasExpectedClass(Schema schema, Object value) {
+        for (Class<?> expectedClass : expectedClassesFor(schema)) {
+            if (expectedClass.isInstance(value)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static List<Class<?>> expectedClassesFor(Schema schema) {
