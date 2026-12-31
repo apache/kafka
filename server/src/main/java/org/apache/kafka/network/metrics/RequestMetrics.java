@@ -148,7 +148,7 @@ public class RequestMetrics {
         String softwareName = clientInformation.softwareName();
         String softwareVersion = clientInformation.softwareVersion();
         if (softwareName.length() <= MAX_CLIENT_INFORMATION_TAG_LENGTH && softwareVersion.length() <= MAX_CLIENT_INFORMATION_TAG_LENGTH) {
-            return clientInformation;
+            return clientInformation.withoutFrameworkInformation();
         }
         return new ClientInformation(truncated(softwareName), truncated(softwareVersion));
     }

@@ -880,6 +880,54 @@ public class SelectorTest {
         }
     }
 
+    @Test
+    public void testConnectionsByClientMetricIgnoresFrameworkInformation() throws Exception {
+        Map<String, String> unknownNameAndVersion = softwareNameAndVersionTags(
+            ClientInformation.UNKNOWN_NAME_OR_VERSION, ClientInformation.UNKNOWN_NAME_OR_VERSION);
+        Map<String, String> knownNameAndVersion = softwareNameAndVersionTags("A", "B");
+
+        try (ServerSocketChannel ss = ServerSocketChannel.open()) {
+            ss.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            InetSocketAddress serverAddress = (InetSocketAddress) ss.getLocalAddress();
+
+            String[] nodes = {"0", "1", "2"};
+            for (String node : nodes) {
+                Thread sender = createSender(serverAddress, randomPayload(1));
+                sender.start();
+                SocketChannel channel = ss.accept();
+                channel.configureBlocking(false);
+                selector.register(node, channel);
+            }
+            assertEquals(3, getMetric("connections", unknownNameAndVersion).metricValue());
+
+            // Connections with the same software name and version share one metric, whatever their framework information
+            ClientInformation noFramework = new ClientInformation("A", "B");
+            ClientInformation framework1 = new ClientInformation("A", "B",
+                Optional.of("framework"), Optional.of("1.0"), Optional.of("app-1"));
+            ClientInformation framework2 = new ClientInformation("A", "B",
+                Optional.of("framework"), Optional.of("1.0"), Optional.of("app-2"));
+            selector.channel("0").channelMetadataRegistry().registerClientInformation(noFramework);
+            selector.channel("1").channelMetadataRegistry().registerClientInformation(framework1);
+            selector.channel("2").channelMetadataRegistry().registerClientInformation(framework2);
+            assertEquals(0, getMetric("connections", unknownNameAndVersion).metricValue());
+            assertEquals(3, getMetric("connections", knownNameAndVersion).metricValue());
+
+            // The full client information is still retained for the channel
+            assertEquals(framework1, selector.channel("1").channelMetadataRegistry().clientInformation());
+            assertEquals(framework2, selector.channel("2").channelMetadataRegistry().clientInformation());
+
+            // Changing only the framework information leaves the count unchanged
+            selector.channel("0").channelMetadataRegistry().registerClientInformation(framework1);
+            assertEquals(framework1, selector.channel("0").channelMetadataRegistry().clientInformation());
+            assertEquals(3, getMetric("connections", knownNameAndVersion).metricValue());
+
+            for (String node : nodes) {
+                selector.close(node);
+            }
+            assertEquals(0, getMetric("connections", knownNameAndVersion).metricValue());
+        }
+    }
+
     private Map<String, String> softwareNameAndVersionTags(String clientSoftwareName, String clientSoftwareVersion) {
         Map<String, String> tags = new HashMap<>(2);
         tags.put("clientSoftwareName", clientSoftwareName);

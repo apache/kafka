@@ -1091,6 +1091,7 @@ public class Selector implements Selectable, AutoCloseable {
     class SelectorChannelMetadataRegistry implements ChannelMetadataRegistry {
         private CipherInformation cipherInformation;
         private ClientInformation clientInformation;
+        private ClientInformation clientSoftwareInformationForMetrics;
         private Uuid clientInstanceId;
 
         @Override
@@ -1115,11 +1116,12 @@ public class Selector implements Selectable, AutoCloseable {
             if (this.clientInformation != null) {
                 if (this.clientInformation.equals(clientInformation))
                     return;
-                sensors.connectionsByClient.decrement(this.clientInformation);
+                sensors.connectionsByClient.decrement(this.clientSoftwareInformationForMetrics);
             }
 
             this.clientInformation = clientInformation;
-            sensors.connectionsByClient.increment(clientInformation);
+            this.clientSoftwareInformationForMetrics = clientInformation.withoutFrameworkInformation();
+            sensors.connectionsByClient.increment(clientSoftwareInformationForMetrics);
         }
 
         @Override
@@ -1145,7 +1147,8 @@ public class Selector implements Selectable, AutoCloseable {
             }
 
             if (this.clientInformation != null) {
-                sensors.connectionsByClient.decrement(this.clientInformation);
+                sensors.connectionsByClient.decrement(this.clientSoftwareInformationForMetrics);
+                this.clientSoftwareInformationForMetrics = null;
                 this.clientInformation = null;
             }
 

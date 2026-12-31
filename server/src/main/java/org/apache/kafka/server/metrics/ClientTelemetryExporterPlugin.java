@@ -17,6 +17,7 @@
 package org.apache.kafka.server.metrics;
 
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.network.ClientInformation;
 import org.apache.kafka.common.requests.PushTelemetryRequest;
 import org.apache.kafka.common.requests.RequestContext;
 import org.apache.kafka.common.utils.Time;
@@ -38,6 +39,7 @@ import java.util.concurrent.atomic.AtomicLong;
 @SuppressWarnings({"overloads", "removal"})
 public class ClientTelemetryExporterPlugin {
 
+    private final int nodeId;
     private static final Logger log = LoggerFactory.getLogger(ClientTelemetryExporterPlugin.class);
     // Visible for testing
     static final long EXPORT_ERROR_LOG_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
@@ -48,7 +50,8 @@ public class ClientTelemetryExporterPlugin {
     private final Map<String, AtomicLong> lastExportErrorLogMs;
     private final Time time;
 
-    public ClientTelemetryExporterPlugin(Time time) {
+    public ClientTelemetryExporterPlugin(int nodeId, Time time) {
+        this.nodeId = nodeId;
         this.receivers = new ConcurrentHashMap<>();
         this.exporters = new ConcurrentHashMap<>();
         this.lastExportErrorLogMs = new ConcurrentHashMap<>();
@@ -73,7 +76,7 @@ public class ClientTelemetryExporterPlugin {
         lastExportErrorLogMs.remove(name);
     }
 
-    public DefaultClientTelemetryPayload getPayLoad(PushTelemetryRequest request, Uuid clientInstanceId, int maxDecompressedBytes) {
+    public DefaultClientTelemetryPayload getPayload(PushTelemetryRequest request, Uuid clientInstanceId, int maxDecompressedBytes) {
         return new DefaultClientTelemetryPayload(request, clientInstanceId, maxDecompressedBytes);
     }
 
@@ -86,7 +89,7 @@ public class ClientTelemetryExporterPlugin {
      *                          client can't be decompressed or exceed {@code maxDecompressedBytes}
      */
     public int exportMetrics(RequestContext context, PushTelemetryRequest request, Uuid clientInstanceId, int pushIntervalMs, int maxDecompressedBytes) {
-        DefaultClientTelemetryPayload payload = getPayLoad(request, clientInstanceId, maxDecompressedBytes);
+        DefaultClientTelemetryPayload payload = getPayload(request, clientInstanceId, maxDecompressedBytes);
         int failures = 0;
 
         // Export to deprecated receivers
@@ -101,7 +104,22 @@ public class ClientTelemetryExporterPlugin {
 
         // Export to new exporters with push interval context
         if (!exporters.isEmpty()) {
-            DefaultClientTelemetryContext telemetryContext = new DefaultClientTelemetryContext(pushIntervalMs, context);
+            ClientInformation clientInformation = context.clientInformation;
+            if (clientInformation == null) {
+                clientInformation = ClientInformation.EMPTY;
+            }
+            DefaultClientTelemetryContext telemetryContext = new DefaultClientTelemetryContext(pushIntervalMs,
+                context,
+                context.clientId(),
+                clientInstanceId,
+                clientInformation.softwareName(),
+                clientInformation.softwareVersion(),
+                clientInformation.frameworkName(),
+                clientInformation.frameworkVersion(),
+                clientInformation.frameworkId(),
+                context.clientAddress.getHostAddress(),
+                context.clientPort.orElse(0),
+                nodeId);
             for (Map.Entry<String, ClientTelemetryExporter> exporter : exporters.entrySet()) {
                 try {
                     exporter.getValue().exportMetrics(telemetryContext, payload);

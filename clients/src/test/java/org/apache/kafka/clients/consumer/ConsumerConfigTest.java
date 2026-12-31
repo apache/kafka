@@ -234,6 +234,39 @@ public class ConsumerConfigTest {
         assertTrue(ce.getMessage().contains(ConsumerConfig.METADATA_RECOVERY_STRATEGY_CONFIG));
     }
 
+    @Test
+    public void testValidClientFrameworkInformation() {
+        Map<String, Object> configs = new HashMap<>();
+        configs.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, keyDeserializerClass);
+        configs.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, valueDeserializerClass);
+        configs.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092");
+        configs.put(ConsumerConfig.CLIENT_FRAMEWORK_NAME_CONFIG, "apache-kafka");
+        configs.put(ConsumerConfig.CLIENT_FRAMEWORK_VERSION_CONFIG, "4.5.0");
+        ConsumerConfig consumerConfig = new ConsumerConfig(configs);
+        assertEquals("apache-kafka", consumerConfig.getString(ConsumerConfig.CLIENT_FRAMEWORK_NAME_CONFIG));
+        assertEquals("4.5.0", consumerConfig.getString(ConsumerConfig.CLIENT_FRAMEWORK_VERSION_CONFIG));
+        // The client framework information is optional
+        assertNull(consumerConfig.getString(ConsumerConfig.CLIENT_FRAMEWORK_ID_CONFIG));
+    }
+
+    @Test
+    public void testInvalidClientFrameworkInformation() {
+        String[] configNames = {
+            ConsumerConfig.CLIENT_FRAMEWORK_NAME_CONFIG,
+            ConsumerConfig.CLIENT_FRAMEWORK_VERSION_CONFIG,
+            ConsumerConfig.CLIENT_FRAMEWORK_ID_CONFIG
+        };
+        for (String configName : configNames) {
+            Map<String, Object> configs = new HashMap<>();
+            configs.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, keyDeserializerClass);
+            configs.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, valueDeserializerClass);
+            configs.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092");
+            configs.put(configName, "@invalid@");
+            ConfigException ce = assertThrows(ConfigException.class, () -> new ConsumerConfig(configs));
+            assertTrue(ce.getMessage().contains(configName));
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({"consumer, true", "classic, true", "Consumer, true", "Classic, true", "invalid, false"})
     public void testProtocolConfigValidation(String protocol, boolean isValid) {

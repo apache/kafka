@@ -16,13 +16,26 @@
  */
 package org.apache.kafka.server.metrics;
 
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.server.authorizer.AuthorizableRequestContext;
 import org.apache.kafka.server.telemetry.ClientTelemetryContext;
+
+import java.util.Optional;
 
 /**
  * Default implementation of {@link ClientTelemetryContext}.
  */
 public record DefaultClientTelemetryContext(int pushIntervalMs,
-                                            AuthorizableRequestContext authorizableRequestContext) implements ClientTelemetryContext {
+                                            AuthorizableRequestContext authorizableRequestContext,
+                                            String clientId,
+                                            Uuid clientInstanceId,
+                                            String clientSoftwareName,
+                                            String clientSoftwareVersion,
+                                            Optional<String> clientFrameworkName,
+                                            Optional<String> clientFrameworkVersion,
+                                            Optional<String> clientFrameworkId,
+                                            String clientSourceAddress,
+                                            int clientSourcePort,
+                                            int nodeId) implements ClientTelemetryContext {
 
 }

@@ -895,8 +895,31 @@ public class RequestResponseTest {
         testInvalidClientFrameworkInformationCase("apache-kafka-java", "0.0.0", "id@host");
     }
 
-    private void testInvalidClientFrameworkInformationCase(String name, String version, String id) {
+    @Test
+    public void testApiVersionsClientFrameworkInformationLengthLimit() {
+        String maxLength = "a".repeat(249);
+        String tooLong = "a".repeat(250);
+
         ApiVersionsRequest request = new ApiVersionsRequest(new ApiVersionsRequestData()
+            .setClientSoftwareName("apache-kafka-java")
+            .setClientSoftwareVersion("0.0.0-SNAPSHOT")
+            .setClientFrameworkName(maxLength)
+            .setClientFrameworkVersion(maxLength)
+            .setClientFrameworkId(maxLength),
+            API_VERSIONS.latestVersion()
+        );
+        assertTrue(request.isValid());
+
+        testInvalidClientFrameworkInformationCase(tooLong, "0.0.0", "0.0.0");
+        testInvalidClientFrameworkInformationCase("apache-kafka-java", tooLong, "0.0.0");
+        testInvalidClientFrameworkInformationCase("apache-kafka-java", "0.0.0", tooLong);
+    }
+
+    private void testInvalidClientFrameworkInformationCase(String name, String version, String id) {
+        // The client software name and version are valid, so only the client framework information can be at fault
+        ApiVersionsRequest request = new ApiVersionsRequest(new ApiVersionsRequestData()
+            .setClientSoftwareName("apache-kafka-java")
+            .setClientSoftwareVersion("0.0.0-SNAPSHOT")
             .setClientFrameworkName(name)
             .setClientFrameworkVersion(version)
             .setClientFrameworkId(id),

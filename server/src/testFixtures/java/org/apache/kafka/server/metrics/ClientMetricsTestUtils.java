@@ -86,6 +86,20 @@ public class ClientMetricsTestUtils {
             false);
     }
 
+    public static RequestContext requestContextWithClientFrameworkInfo() throws UnknownHostException {
+        return new RequestContext(
+            new RequestHeader(ApiKeys.GET_TELEMETRY_SUBSCRIPTIONS, (short) 0, "producer-1", 0),
+            TestUtils.randomString(5),
+            InetAddress.getLocalHost(),
+            Optional.of(CLIENT_PORT),
+            KafkaPrincipal.ANONYMOUS,
+            ListenerName.forSecurityProtocol(SecurityProtocol.PLAINTEXT),
+            SecurityProtocol.PLAINTEXT,
+            new ClientInformation("apache-kafka-java", "3.5.2",
+                Optional.of("framework"), Optional.of("1.0"), Optional.of("app-1")),
+            false);
+    }
+
     public static RequestContext requestContextWithNullClientInfo() throws UnknownHostException {
         return new RequestContext(
             new RequestHeader(ApiKeys.GET_TELEMETRY_SUBSCRIPTIONS, (short) 0, "producer-1", 0),
@@ -130,9 +144,11 @@ public class ClientMetricsTestUtils {
         public List<ByteBuffer> metricsData = new ArrayList<>();
         public List<Integer> pushIntervals = new ArrayList<>();
         public List<Uuid> clientInstanceIds = new ArrayList<>();
+        public List<ClientTelemetryContext> contexts = new ArrayList<>();
 
         @Override
         public void exportMetrics(ClientTelemetryContext context, ClientTelemetryPayload payload) {
+            contexts.add(context);
             exportMetricsInvokedCount += 1;
             metricsData.add(payload.data());
             pushIntervals.add(context.pushIntervalMs());
