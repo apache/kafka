@@ -1204,12 +1204,10 @@ class ShareGroupDLQStateManagerTest {
         CompletableFuture<Void> result = stateManager.dlq(param());
         // Brief wait so the disconnect response can be processed; the future should remain
         // pending because the retry has been scheduled rather than completing exceptionally.
-        try {
-            result.get(500, TimeUnit.MILLISECONDS);
-            fail("Expected the future to remain incomplete while retry is pending");
-        } catch (TimeoutException expected) {
-            assertFalse(result.isDone());
-        }
+        assertThrows(TimeoutException.class,
+            () -> result.get(500, TimeUnit.MILLISECONDS),
+            "Expected the future to remain incomplete while retry is pending");
+        assertFalse(result.isDone());
         // The first attempt did go out to the wire, so recordDLQProduce fired once. The retry is
         // still pending in the timer, so neither success nor failure metrics should have landed.
         verify(mockMetrics, times(1)).recordDLQProduce(GROUP_ID);

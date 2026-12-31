@@ -26,8 +26,8 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 @Timeout(120)
 public class StructRegistryTest {
@@ -88,13 +88,10 @@ public class StructRegistryTest {
                 "  ]",
                 "}")), MessageSpec.class);
         StructRegistry structRegistry = new StructRegistry();
-        try {
-            structRegistry.register(testMessageSpec);
-            fail("Expected StructRegistry#registry to fail");
-        } catch (RuntimeException e) {
-            assertTrue(e.getMessage().contains("Can't re-specify the common struct TestCommonStruct " +
-                    "as an inline struct."));
-        }
+        RuntimeException e = assertThrows(RuntimeException.class, () -> structRegistry.register(testMessageSpec),
+                "Expected StructRegistry#register to fail");
+        assertTrue(e.getMessage().contains("Can't re-specify the common struct TestCommonStruct " +
+                "as an inline struct."));
     }
 
     @Test
@@ -119,12 +116,9 @@ public class StructRegistryTest {
                 "  ]",
                 "}")), MessageSpec.class);
         StructRegistry structRegistry = new StructRegistry();
-        try {
-            structRegistry.register(testMessageSpec);
-            fail("Expected StructRegistry#registry to fail");
-        } catch (RuntimeException e) {
-            assertTrue(e.getMessage().contains("Common struct TestCommonStruct was specified twice."));
-        }
+        RuntimeException e = assertThrows(RuntimeException.class, () -> structRegistry.register(testMessageSpec),
+                "Expected StructRegistry#register to fail");
+        assertTrue(e.getMessage().contains("Common struct TestCommonStruct was specified twice."));
     }
 
     @Test
