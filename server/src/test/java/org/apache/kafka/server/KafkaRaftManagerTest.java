@@ -119,7 +119,7 @@ class KafkaRaftManagerTest {
     private static KafkaRaftManager<String> createRaftManager(
         AbstractKafkaConfig config
     ) throws IOException {
-        return createRaftManager(config, Uuid.randomUuid(), new Metrics(Time.SYSTEM));
+        return createRaftManager(config, Uuid.randomUuid(), Metrics.Internal.of(Time.SYSTEM));
     }
 
     private static KafkaRaftManager<String> createRaftManager(
@@ -298,7 +298,7 @@ class KafkaRaftManagerTest {
     @Test
     void testConstructorReleasesResourcesWhenRaftClientCreationFails() throws Exception {
         Path metadataDir = TestUtils.tempDirectory().toPath();
-        try (Metrics metrics = new Metrics(Time.SYSTEM)) {
+        try (Metrics metrics = Metrics.Internal.of(Time.SYSTEM)) {
             AbstractKafkaConfig config = createConfig(Set.of(ProcessRole.ControllerRole), 1, List.of(), metadataDir);
             // The zero uuid makes the KafkaRaftClient constructor fail, after the network channel,
             // the expiration timer and the expiration service have been created

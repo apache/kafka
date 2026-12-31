@@ -37,6 +37,7 @@ import org.apache.kafka.common.utils.MockTime;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -48,6 +49,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -55,6 +57,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import static java.util.Collections.emptyList;
 import static java.util.Collections.singletonList;
@@ -64,6 +67,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 
 public class MetricsTest {
     private static final Logger log = LoggerFactory.getLogger(MetricsTest.class);
@@ -76,7 +81,7 @@ public class MetricsTest {
 
     @BeforeEach
     public void setup() {
-        this.metrics = new Metrics(config, singletonList(new JmxReporter()), time, true);
+        this.metrics = Metrics.Internal.of(config, singletonList(new JmxReporter()), time, true, new KafkaMetricsContext(""));
     }
 
     @AfterEach
@@ -86,6 +91,42 @@ public class MetricsTest {
             executorService.awaitTermination(5, TimeUnit.SECONDS);
         }
         this.metrics.close();
+    }
+
+    @Test
+    public void testReporterReceivesContextBeforeInitAndBuiltInMetric() {
+        MetricsReporter reporter = mock(MetricsReporter.class);
+        MetricsContext context = new KafkaMetricsContext("test");
+
+        try (Metrics metrics = new Metrics(config, List.of(reporter), false, context)) {
+            KafkaMetric builtInCount = metrics.metric(metrics.metricName("count", "kafka-metrics-count"));
+
+            InOrder callbacks = inOrder(reporter);
+            callbacks.verify(reporter).contextChange(context);
+            callbacks.verify(reporter).init(List.of());
+            callbacks.verify(reporter).metricChange(builtInCount);
+        }
+    }
+
+    @Test
+    public void testSensorExpiryThreadStartsOnlyWhenExpirationIsEnabled() {
+        assertEquals(1, countStartedSensorExpiryThreads(true));
+        assertEquals(0, countStartedSensorExpiryThreads(false));
+    }
+
+    private int countStartedSensorExpiryThreads(boolean enableExpiration) {
+        Set<Thread> existingThreads = sensorExpiryThreads();
+        try (Metrics metrics = new Metrics(config, List.of(), enableExpiration, new KafkaMetricsContext("test"))) {
+            Set<Thread> startedThreads = sensorExpiryThreads();
+            startedThreads.removeAll(existingThreads);
+            return startedThreads.size();
+        }
+    }
+
+    private static Set<Thread> sensorExpiryThreads() {
+        return Thread.getAllStackTraces().keySet().stream()
+            .filter(thread -> thread.getName().equals("SensorExpiryThread"))
+            .collect(Collectors.toSet());
     }
 
     @Test
@@ -678,7 +719,7 @@ public class MetricsTest {
         Map<String, String> childTagsWithValues = new HashMap<>();
         childTagsWithValues.put("child-tag", "child-tag-value");
 
-        try (Metrics inherited = new Metrics(new MetricConfig().tags(parentTagsWithValues), singletonList(new JmxReporter()), time, true)) {
+        try (Metrics inherited = Metrics.Internal.of(new MetricConfig().tags(parentTagsWithValues), singletonList(new JmxReporter()), time, true, new KafkaMetricsContext(""))) {
             MetricName inheritedMetric = inherited.metricInstance(SampleMetrics.METRIC_WITH_INHERITED_TAGS, childTagsWithValues);
 
             Map<String, String> filledOutTags = inheritedMetric.tags();
@@ -708,7 +749,7 @@ public class MetricsTest {
         final Random random = new Random();
         final Deque<Sensor> sensors = new ConcurrentLinkedDeque<>();
         metrics.close();
-        metrics = new Metrics(new MockTime(10));
+        metrics = Metrics.Internal.of(new MockTime(10));
         SensorCreator sensorCreator = new SensorCreator(metrics);
 
         final AtomicBoolean alive = new AtomicBoolean(true);
@@ -772,7 +813,7 @@ public class MetricsTest {
 
         final LockingReporter reporter = new LockingReporter();
         this.metrics.close();
-        this.metrics = new Metrics(config, singletonList(reporter), new MockTime(10), true);
+        this.metrics = Metrics.Internal.of(config, singletonList(reporter), new MockTime(10), true, new KafkaMetricsContext(""));
         final Deque<Sensor> sensors = new ConcurrentLinkedDeque<>();
         SensorCreator sensorCreator = new SensorCreator(metrics);
 

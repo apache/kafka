@@ -49,6 +49,12 @@ public class InterfaceAudience {
      * Intended for internal use within Apache Kafka. Classes and members marked {@code @Private}
      * carry no compatibility guarantees and may change or be removed at any time without notice.
      * This is also the assumed audience when no annotation is present.
+     *
+     * <p>When Kafka code in another package needs access to internal members of a {@link Public}
+     * class, provide that access through a nested accessor class. The accessor class must have both
+     * {@code @InterfaceAudience.Private} and the Javadoc tag {@code @hidden}. The annotation keeps
+     * the accessor class out of the public API. The tag excludes it from the published Javadoc.
+     * For an example, see the source code of {@link org.apache.kafka.common.metrics.Metrics}.
      */
     @Documented
     @Retention(RetentionPolicy.RUNTIME)
