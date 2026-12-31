@@ -62,7 +62,7 @@ public class Time {
         Calendar calendar = Calendar.getInstance(UTC);
         calendar.setTime(value);
         long unixMillis = calendar.getTimeInMillis();
-        if (unixMillis < 0 || unixMillis > MILLIS_PER_DAY) {
+        if (unixMillis < 0 || unixMillis >= MILLIS_PER_DAY) {
             throw new DataException("Kafka Connect Time type should not have any date fields set to non-zero values.");
         }
         return (int) unixMillis;
@@ -76,8 +76,8 @@ public class Time {
     public static java.util.Date toLogical(Schema schema, int value) {
         if (!(LOGICAL_NAME.equals(schema.name())))
             throw new DataException("Requested conversion of Date object but the schema does not match.");
-        if (value  < 0 || value > MILLIS_PER_DAY)
-            throw new DataException("Time values must use number of milliseconds greater than 0 and less than 86400000");
+        if (value < 0 || value >= MILLIS_PER_DAY)
+            throw new DataException("Time values must be between 0 (inclusive) and 86400000 (exclusive) milliseconds");
         return new java.util.Date(value);
     }
 }
