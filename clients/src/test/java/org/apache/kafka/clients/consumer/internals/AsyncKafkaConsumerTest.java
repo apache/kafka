@@ -545,6 +545,33 @@ public class AsyncKafkaConsumerTest {
         assertTrue(elapsed < 500, "Wakeup should interrupt promptly, took " + elapsed + "ms");
     }
 
+    @Test
+    public void testWakeupWhileWaitingOnReconciliationCheckDoesNotCompleteCheck() {
+        final TopicPartition tp = new TopicPartition("topic1", 0);
+        final ConsumerRecord<String, String> record = new ConsumerRecord<>(tp.topic(), tp.partition(), 0, "key", "value");
+        consumer = newConsumer();
+        completeTopicSubscriptionChangeEventSuccessfully();
+        consumer.subscribe(singleton(tp.topic()));
+        consumer.subscriptions().assignFromSubscribed(singleton(tp));
+        consumer.subscriptions().seek(tp, 0);
+        doReturn(-1).when(metadata).updateVersion();
+        doReturn(Fetch.forPartition(tp, singletonList(record), true, new OffsetAndMetadata(1)))
+            .when(fetchCollector).collectFetch(any(FetchBuffer.class));
+        consumer.setHasPendingReconciliation(true);
+
+        AtomicReference<AsyncPollEvent> pollEvent = new AtomicReference<>();
+        doAnswer(invocation -> {
+            pollEvent.set(invocation.getArgument(0));
+            consumer.wakeup();
+            return null;
+        }).when(applicationEventHandler).add(ArgumentMatchers.isA(AsyncPollEvent.class));
+
+        assertThrows(WakeupException.class, () -> consumer.poll(Duration.ofMillis(1)));
+        assertTrue(consumer.poll(Duration.ZERO).isEmpty());
+        pollEvent.get().markReconciliationCheckComplete();
+        assertEquals(1, consumer.poll(Duration.ZERO).count());
+    }
+
     /**
      * When a single {@link AsyncKafkaConsumer#poll(Duration)} call runs multiple internal iterations (because
      * fetches keep coming back empty), the consumer must keep a fetch request pending on the broker: if the
