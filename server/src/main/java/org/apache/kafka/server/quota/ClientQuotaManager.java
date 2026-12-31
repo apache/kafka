@@ -763,7 +763,7 @@ public class ClientQuotaManager {
 
         private Quota findUserClientQuota(UserEntity userEntity, ClientIdEntity clientIdEntity) {
             // /config/users/<user>/clients/<client-id>
-            var quota = overriddenQuotas.get(new KafkaQuotaEntity(userEntity, clientIdEntity));
+            var quota = clientIdQuota(userEntity, clientIdEntity);
             if (quota != null) return quota;
 
             // /config/users/<user>/clients/<default>
@@ -771,7 +771,7 @@ public class ClientQuotaManager {
             if (quota != null) return quota;
 
             // /config/users/<default>/clients/<client-id>
-            quota = overriddenQuotas.get(new KafkaQuotaEntity(DEFAULT_USER_ENTITY, clientIdEntity));
+            quota = clientIdQuota(DEFAULT_USER_ENTITY, clientIdEntity);
             if (quota != null) return quota;
 
             // /config/users/<default>/clients/<default>
@@ -789,11 +789,16 @@ public class ClientQuotaManager {
 
         private Quota findClientQuota(ClientIdEntity clientIdEntity) {
             // /config/clients/<client-id>
-            var quota = overriddenQuotas.get(new KafkaQuotaEntity(null, clientIdEntity));
+            var quota = clientIdQuota(null, clientIdEntity);
             if (quota != null) return quota;
 
             // /config/clients/<default>
             return overriddenQuotas.get(DEFAULT_CLIENT_ID_QUOTA_ENTITY);
+        }
+
+        private Quota clientIdQuota(ClientQuotaEntity.ConfigEntity userEntity, ClientIdEntity clientIdEntity) {
+            if (EMPTY_CLIENT_ID_TAG.equals(clientIdEntity.clientId())) return null;
+            return overriddenQuotas.get(new KafkaQuotaEntity(userEntity, clientIdEntity));
         }
 
         @Override
@@ -852,7 +857,7 @@ public class ClientQuotaManager {
                     clientIdTag = quotaClientId;
 
                     // 2) /config/users/<user>/clients/<default>
-                    if (overriddenQuotas.containsKey(new KafkaQuotaEntity(userEntity, clientIdEntity))) break;
+                    if (clientIdQuota(userEntity, clientIdEntity) != null) break;
                     userTag = sanitizedUser;
                     clientIdTag = quotaClientId;
 
@@ -867,7 +872,7 @@ public class ClientQuotaManager {
                     clientIdTag = quotaClientId;
 
                     // 5) /config/users/<default>/clients/<default>
-                    if (overriddenQuotas.containsKey(new KafkaQuotaEntity(DEFAULT_USER_ENTITY, clientIdEntity))) break;
+                    if (clientIdQuota(DEFAULT_USER_ENTITY, clientIdEntity) != null) break;
                     userTag = sanitizedUser;
                     clientIdTag = quotaClientId;
 
