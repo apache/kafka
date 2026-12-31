@@ -123,6 +123,7 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
+import static org.apache.kafka.raft.RaftUtil.hasValidListenerNames;
 import static org.apache.kafka.raft.RaftUtil.hasValidTopicPartition;
 import static org.apache.kafka.snapshot.Snapshots.BOOTSTRAP_SNAPSHOT_ID;
 
@@ -1113,6 +1114,10 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             return new BeginQuorumEpochResponseData().setErrorCode(Errors.INVALID_REQUEST.code());
         }
 
+        if (!hasValidListenerNames(request)) {
+            return new BeginQuorumEpochResponseData().setErrorCode(Errors.INVALID_REQUEST.code());
+        }
+
         BeginQuorumEpochRequestData.PartitionData partitionRequest =
             request.topics().get(0).partitions().get(0);
 
@@ -1266,6 +1271,10 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
 
         if (!hasValidTopicPartition(request, log.topicPartition())) {
             // Until we support multi-raft, we treat topic partition mismatches as invalid requests
+            return new EndQuorumEpochResponseData().setErrorCode(Errors.INVALID_REQUEST.code());
+        }
+
+        if (!hasValidListenerNames(request)) {
             return new EndQuorumEpochResponseData().setErrorCode(Errors.INVALID_REQUEST.code());
         }
 
@@ -1953,6 +1962,10 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             return FetchSnapshotResponse.withTopLevelError(Errors.INVALID_REQUEST);
         }
 
+        if (data.maxBytes() < 0) {
+            return FetchSnapshotResponse.withTopLevelError(Errors.INVALID_REQUEST);
+        }
+
         Optional<FetchSnapshotRequestData.PartitionSnapshot> partitionSnapshotOpt = FetchSnapshotRequest
             .forTopicPartition(data, log.topicPartition());
         if (partitionSnapshotOpt.isEmpty()) {
@@ -2303,6 +2316,14 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             );
         }
 
+        if (!hasValidListenerNames(data)) {
+            return completedFuture(
+                new AddRaftVoterResponseData()
+                    .setErrorCode(Errors.INVALID_REQUEST.code())
+                    .setErrorMessage("Add voter request contains a listener with an empty name")
+            );
+        }
+
         Endpoints newVoterEndpoints = Endpoints.fromAddVoterRequest(data.listeners());
         if (newVoterEndpoints.address(channel.listenerName()).isEmpty()) {
             return completedFuture(
@@ -2553,6 +2574,17 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             supportedKraftVersions.maxSupportedVersion() < 0 ||
             supportedKraftVersions.maxSupportedVersion() < supportedKraftVersions.minSupportedVersion()
         ) {
+            return completedFuture(
+                RaftUtil.updateVoterResponse(
+                    Errors.INVALID_REQUEST,
+                    requestMetadata.listenerName(),
+                    quorum.leaderAndEpoch(),
+                    quorum.leaderEndpoints()
+                )
+            );
+        }
+
+        if (!hasValidListenerNames(data)) {
             return completedFuture(
                 RaftUtil.updateVoterResponse(
                     Errors.INVALID_REQUEST,

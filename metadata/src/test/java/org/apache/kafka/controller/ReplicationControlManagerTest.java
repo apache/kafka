@@ -1038,6 +1038,15 @@ public class ReplicationControlManagerTest {
             topicIdPartition.topicId(), invalidIsrRecoveryRequest);
         assertAlterPartitionResponse(invalidIsrRecoveryResult, topicIdPartition, Errors.INVALID_REQUEST);
 
+        // Invalid leader recovery state
+        PartitionData invalidLeaderRecoveryStateRequest = newAlterPartition(
+            replicationControl, topicIdPartition, isrWithDefaultEpoch(0), LeaderRecoveryState.RECOVERED)
+            .setLeaderRecoveryState((byte) 2);
+        ControllerResult<AlterPartitionResponseData> invalidLeaderRecoveryStateResult = sendAlterPartition(
+            replicationControl, leaderId, ctx.currentBrokerEpoch(leaderId),
+            topicIdPartition.topicId(), invalidLeaderRecoveryStateRequest);
+        assertAlterPartitionResponse(invalidLeaderRecoveryStateResult, topicIdPartition, Errors.INVALID_REQUEST);
+
         // Invalid recovery state transition from RECOVERED to RECOVERING
         PartitionData invalidRecoveryRequest = newAlterPartition(
             replicationControl, topicIdPartition, isrWithDefaultEpoch(0), LeaderRecoveryState.RECOVERING);

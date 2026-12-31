@@ -21,6 +21,7 @@ import org.apache.kafka.common.errors.RecordBatchTooLargeException;
 import org.apache.kafka.common.memory.MemoryPool;
 import org.apache.kafka.common.message.DescribeQuorumResponseData;
 import org.apache.kafka.common.message.DescribeQuorumResponseData.ReplicaState;
+import org.apache.kafka.common.message.EndQuorumEpochRequestData;
 import org.apache.kafka.common.message.EndQuorumEpochResponseData;
 import org.apache.kafka.common.message.FetchRequestData;
 import org.apache.kafka.common.message.FetchResponseData;
@@ -1159,6 +1160,59 @@ class KafkaRaftClientTest {
             leaderEpoch,
             OptionalInt.of(leader.id())
         );
+    }
+
+    @Test
+    public void testHandleBeginQuorumRequestWithBlankListenerName() throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+        ReplicaKey leader = replicaKey(local.id() + 1, true);
+        int leaderEpoch = 3;
+
+        VoterSet voters = VoterSetTest.voterSet(Stream.of(local, leader));
+
+        RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
+            .withStaticVoters(voters)
+            .withElectedLeader(leaderEpoch, leader.id())
+            .withKip853Rpc(true)
+            .build();
+
+        context.poll();
+
+        HashMap<ListenerName, InetSocketAddress> leaderListenersMap = new HashMap<>(1);
+        leaderListenersMap.put(
+            new ListenerName(""),
+            InetSocketAddress.createUnresolved("localhost", 9990 + leader.id())
+        );
+        Endpoints leaderEndpoints = Endpoints.fromInetSocketAddresses(leaderListenersMap);
+
+        context.deliverRequest(context.beginEpochRequest(leaderEpoch, leader.id(), leaderEndpoints));
+        context.poll();
+        context.assertSentBeginQuorumEpochResponse(Errors.INVALID_REQUEST);
+    }
+
+    @Test
+    public void testHandleEndQuorumRequestWithBlankListenerName() throws Exception {
+        int localId = randomReplicaId();
+        int leaderId = localId + 1;
+        int epoch = 5;
+        Set<Integer> voters = Set.of(localId, leaderId);
+
+        RaftClientTestContext context = new RaftClientTestContext.Builder(localId, voters)
+            .withElectedLeader(epoch, leaderId)
+            .withKip853Rpc(true)
+            .build();
+
+        EndQuorumEpochRequestData request = context.endEpochRequest(epoch, leaderId, List.of(context.localReplicaKey()));
+        request.leaderEndpoints().add(
+            new EndQuorumEpochRequestData.LeaderEndpoint()
+                .setName("")
+                .setHost("localhost")
+                .setPort(9990 + leaderId)
+        );
+
+        context.deliverRequest(request);
+        context.poll();
+        context.assertSentEndQuorumEpochResponse(Errors.INVALID_REQUEST);
     }
 
     @ParameterizedTest

@@ -43,6 +43,7 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ApiMessage;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.internal.UnalignedMemoryRecords;
+import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.server.common.OffsetAndEpoch;
 
 import java.net.InetSocketAddress;
@@ -738,6 +739,22 @@ public class RaftUtil {
                    data.topics().get(0).topicName().equals(topicPartition.topic()) &&
                    data.topics().get(0).partitions().size() == 1 &&
                    data.topics().get(0).partitions().get(0).partitionIndex() == topicPartition.partition();
+    }
+
+    static boolean hasValidListenerNames(BeginQuorumEpochRequestData data) {
+        return data.leaderEndpoints().stream().noneMatch(endpoint -> Utils.isBlank(endpoint.name()));
+    }
+
+    static boolean hasValidListenerNames(EndQuorumEpochRequestData data) {
+        return data.leaderEndpoints().stream().noneMatch(endpoint -> Utils.isBlank(endpoint.name()));
+    }
+
+    static boolean hasValidListenerNames(AddRaftVoterRequestData data) {
+        return data.listeners().stream().noneMatch(listener -> Utils.isBlank(listener.name()));
+    }
+
+    static boolean hasValidListenerNames(UpdateRaftVoterRequestData data) {
+        return data.listeners().stream().noneMatch(listener -> Utils.isBlank(listener.name()));
     }
 
     static boolean hasValidTopicPartition(BeginQuorumEpochRequestData data, TopicPartition topicPartition) {
