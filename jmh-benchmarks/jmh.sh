@@ -23,7 +23,7 @@ elif [ ${base_dir##./} == "${jmh_project_name}" ]; then
      gradlew_dir="."
 else
     echo "JMH Benchmarks need to be run from the root of the kafka repository or the 'jmh-benchmarks' directory"
-    exit
+    exit 1
 fi
 
 gradleCmd="${gradlew_dir}/gradlew"
@@ -31,12 +31,12 @@ libDir="${base_dir}/build/libs"
 
 echo "running gradlew :jmh-benchmarks:clean :jmh-benchmarks:shadowJar"
 
-$gradleCmd  :jmh-benchmarks:clean :jmh-benchmarks:shadowJar
+"$gradleCmd" :jmh-benchmarks:clean :jmh-benchmarks:shadowJar || exit $?
 
 echo "gradle build done"
 
 echo "running JMH with args: $@"
 
-java -jar ${libDir}/kafka-jmh-benchmarks-*.jar "$@"
+java -jar "$libDir"/kafka-jmh-benchmarks-*.jar "$@" || exit $?
 
 echo "JMH benchmarks done"
