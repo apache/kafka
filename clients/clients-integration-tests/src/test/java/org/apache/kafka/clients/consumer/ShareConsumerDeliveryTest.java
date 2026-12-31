@@ -33,6 +33,7 @@ import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTestDefaults;
 import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.coordinator.group.GroupConfig;
+import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig;
 import org.apache.kafka.test.TestUtils;
 
 import java.time.Duration;
@@ -338,6 +339,46 @@ public class ShareConsumerDeliveryTest extends ShareConsumerTestBase {
             ConsumerRecords<byte[], byte[]> records = waitedPoll(shareConsumer, 2500L, 1);
             assertEquals(1, records.count());
             assertEquals((short) 3, records.records(tp).get(0).deliveryCount().get());
+        }
+    }
+
+    @ClusterTest
+    public void testReleaseBackoffAboveDynamicBrokerMaximumIsRejected() throws InterruptedException {
+        alterClusterBrokerConfig(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, "10000");
+        ConfigResource configResource = new ConfigResource(ConfigResource.Type.GROUP, "group1");
+        try (Admin adminClient = createAdminClient()) {
+            // The controller validates group configs against the new maximum once it has applied it. Each attempt
+            // sets another value, because only the values which are changed are validated against the maximum.
+            AtomicInteger releaseBackoffMs = new AtomicInteger(20000);
+            waitForCondition(() -> {
+                Map<ConfigResource, Collection<AlterConfigOp>> alterEntries = Map.of(configResource, List.of(new AlterConfigOp(
+                    new ConfigEntry(GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, Integer.toString(releaseBackoffMs.incrementAndGet())),
+                    AlterConfigOp.OpType.SET)));
+                try {
+                    adminClient.incrementalAlterConfigs(alterEntries).all().get();
+                    return false;
+                } catch (ExecutionException e) {
+                    return e.getCause() instanceof InvalidConfigurationException;
+                }
+            }, DEFAULT_MAX_WAIT_MS, 100L, () -> "A release backoff above the dynamic broker maximum was not rejected");
+
+            // A value within the new maximum is accepted.
+            Map<ConfigResource, Collection<AlterConfigOp>> alterEntries = Map.of(configResource, List.of(new AlterConfigOp(
+                new ConfigEntry(GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "10000"), AlterConfigOp.OpType.SET)));
+            assertDoesNotThrow(() -> adminClient.incrementalAlterConfigs(alterEntries).all().get());
+        }
+    }
+
+    @ClusterTest
+    public void testReleaseBackoffAboveBrokerMaximumIsRejected() {
+        // The default of the broker's maximum release backoff, group.share.max.release.backoff.ms, is 60000.
+        ConfigResource configResource = new ConfigResource(ConfigResource.Type.GROUP, "group1");
+        Map<ConfigResource, Collection<AlterConfigOp>> alterEntries = Map.of(configResource, List.of(new AlterConfigOp(
+            new ConfigEntry(GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "60001"), AlterConfigOp.OpType.SET)));
+        try (Admin adminClient = createAdminClient()) {
+            ExecutionException e = assertThrows(ExecutionException.class, () ->
+                adminClient.incrementalAlterConfigs(alterEntries).all().get());
+            assertInstanceOf(InvalidConfigurationException.class, e.getCause());
         }
     }
 

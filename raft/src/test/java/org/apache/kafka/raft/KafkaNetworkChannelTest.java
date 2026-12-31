@@ -39,6 +39,7 @@ import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AbstractRequest;
 import org.apache.kafka.common.requests.AbstractResponse;
 import org.apache.kafka.common.requests.AddRaftVoterResponse;
+import org.apache.kafka.common.requests.ApiVersionsRequest;
 import org.apache.kafka.common.requests.ApiVersionsResponse;
 import org.apache.kafka.common.requests.BeginQuorumEpochRequest;
 import org.apache.kafka.common.requests.BeginQuorumEpochResponse;
@@ -61,12 +62,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class KafkaNetworkChannelTest {
@@ -108,7 +111,8 @@ public class KafkaNetworkChannelTest {
         ListenerName.normalised("NAME"),
         client,
         requestTimeoutMs,
-        "test-raft"
+        "test-raft",
+        true
     );
 
     private Node nodeWithId(boolean withId) {
@@ -184,6 +188,31 @@ public class KafkaNetworkChannelTest {
         }
     }
 
+    @Test
+    public void testOutboundRequestRequiresDestination() {
+        assertThrows(
+            NullPointerException.class,
+            () -> new RaftRequest.Outbound(
+                channel.newCorrelationId(),
+                buildTestRequest(ApiKeys.FETCH),
+                null,
+                time.milliseconds()
+            )
+        );
+    }
+
+    @Test
+    public void testInboundResponseRequiresSource() {
+        assertThrows(
+            NullPointerException.class,
+            () -> new RaftResponse.Inbound(
+                channel.newCorrelationId(),
+                buildTestErrorResponse(ApiKeys.FETCH, Errors.NONE),
+                null
+            )
+        );
+    }
+
     private void assertBrokerNotAvailable(Node destination) throws ExecutionException, InterruptedException {
         for (ApiKeys apiKey : RAFT_APIS) {
             sendAndAssertErrorResponse(apiKey, destination, Errors.BROKER_NOT_AVAILABLE);
@@ -212,6 +241,45 @@ public class KafkaNetworkChannelTest {
         for (ApiKeys apiKey : RAFT_APIS) {
             client.prepareUnsupportedVersionResponse(request -> request.apiKey() == apiKey);
             sendAndAssertErrorResponse(apiKey, destinationNode, Errors.UNSUPPORTED_VERSION);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testLatestRequestVersionsFollowEnableUnstableLastVersion(boolean enableUnstableLastVersion) throws InterruptedException {
+        KafkaNetworkChannel networkChannel = new KafkaNetworkChannel(
+            time,
+            ListenerName.normalised("NAME"),
+            client,
+            requestTimeoutMs,
+            "test-raft",
+            enableUnstableLastVersion
+        );
+
+        try {
+            Node destination = nodeWithId(true);
+            List<ApiKeys> apiKeys = new ArrayList<>(RAFT_APIS);
+            apiKeys.add(ApiKeys.API_VERSIONS);
+
+            for (ApiKeys apiKey : apiKeys) {
+                List<Short> sentVersions = new ArrayList<>();
+                client.prepareResponseFrom(
+                    request -> sentVersions.add(request.version()),
+                    buildResponse(buildTestErrorResponse(apiKey, Errors.NONE)),
+                    destination
+                );
+                networkChannel.send(new RaftRequest.Outbound(
+                    networkChannel.newCorrelationId(),
+                    buildTestRequest(apiKey),
+                    destination,
+                    time.milliseconds()
+                ));
+                networkChannel.pollOnce();
+
+                assertEquals(List.of(apiKey.latestVersion(enableUnstableLastVersion)), sentVersions);
+            }
+        } finally {
+            networkChannel.close();
         }
     }
 
@@ -343,6 +411,9 @@ public class KafkaNetworkChannelTest {
                     ReplicaKey.of(1, ReplicaKey.NO_DIRECTORY_ID)
                 );
 
+            case API_VERSIONS:
+                return new ApiVersionsRequest.Builder().build().data();
+
             default:
                 throw new AssertionError("Unexpected api " + key);
         }
@@ -374,6 +445,7 @@ public class KafkaNetworkChannelTest {
             case UPDATE_RAFT_VOTER -> new UpdateRaftVoterResponseData().setErrorCode(error.code());
             case ADD_RAFT_VOTER -> new AddRaftVoterResponseData().setErrorCode(error.code());
             case REMOVE_RAFT_VOTER -> new RemoveRaftVoterResponseData().setErrorCode(error.code());
+            case API_VERSIONS -> new ApiVersionsResponseData().setErrorCode(error.code());
             default -> throw new AssertionError("Unexpected api " + key);
         };
     }
@@ -420,6 +492,8 @@ public class KafkaNetworkChannelTest {
             return new AddRaftVoterResponse((AddRaftVoterResponseData) responseData);
         } else if (responseData instanceof RemoveRaftVoterResponseData) {
             return new RemoveRaftVoterResponse((RemoveRaftVoterResponseData) responseData);
+        } else if (responseData instanceof ApiVersionsResponseData) {
+            return new ApiVersionsResponse((ApiVersionsResponseData) responseData);
         } else {
             throw new IllegalArgumentException("Unexpected type for responseData: " + responseData);
         }

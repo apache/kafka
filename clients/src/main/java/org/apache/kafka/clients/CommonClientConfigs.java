@@ -237,7 +237,7 @@ public class CommonClientConfigs {
                                                            + "consumer's session stays active and to facilitate rebalancing when new consumers join or leave the group. "
                                                            + "This config is only supported if <code>group.protocol</code> is set to \"classic\". In that case, "
                                                            + "the value must be set lower than <code>session.timeout.ms</code>, but typically should be set no higher "
-                                                           + "than 1/3 of that value. It can be adjusted even lower to control the expected time for normal rebalances."
+                                                           + "than 1/3 of that value. It can be adjusted even lower to control the expected time for normal rebalances. "
                                                            + "If <code>group.protocol</code> is set to \"consumer\", this config is not supported, as "
                                                            + "the heartbeat interval is controlled by the broker with <code>group.consumer.heartbeat.interval.ms</code>.";
 

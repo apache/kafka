@@ -208,9 +208,16 @@ public abstract class ConsumerWrapper implements Consumer<byte[], byte[]> {
         return delegate.committed(partitions, timeout);
     }
 
+    @Deprecated(since = "4.5", forRemoval = true)
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(final Duration timeout) {
         return delegate.clientInstanceId(timeout);
+    }
+
+    @Override
+    public Uuid clientInstanceId() {
+        return delegate.clientInstanceId();
     }
 
     @Override

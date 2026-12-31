@@ -304,9 +304,16 @@ class OffsetValidationTest(VerifiableConsumerTest):
         # and reloaded successfully
         self.rolling_bounce_brokers(consumer, num_bounces=1)
 
-    @cluster(num_nodes=10)
+    @cluster(num_nodes=8)
     @matrix(
-        num_conflict_consumers=[1, 2],
+        num_conflict_consumers=[1],
+        fencing_stage=["stable", "all"],
+        metadata_quorum=[quorum.isolated_kraft],
+        group_protocol=consumer_group.all_group_protocols
+    )
+    @cluster(num_nodes=9)
+    @matrix(
+        num_conflict_consumers=[2],
         fencing_stage=["stable", "all"],
         metadata_quorum=[quorum.isolated_kraft],
         group_protocol=consumer_group.all_group_protocols

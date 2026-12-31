@@ -2696,6 +2696,47 @@ public class KafkaAdminClientConsumerGroupTest extends KafkaAdminClientTestBase 
     }
 
     @Test
+    public void testDescribeClassicGroupsWithMalformedAssignment() throws Exception {
+        try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(mockCluster(1, 0))) {
+            env.kafkaClient().setNodeApiVersions(NodeApiVersions.create());
+            env.kafkaClient().prepareResponse(prepareFindCoordinatorResponse(Errors.NONE, env.cluster().controller()));
+
+            final List<TopicPartition> topicPartitions = List.of(new TopicPartition("my_topic", 0));
+            final ByteBuffer memberAssignment = ConsumerProtocol.serializeAssignment(new ConsumerPartitionAssignor.Assignment(topicPartitions));
+            final byte[] memberAssignmentBytes = new byte[memberAssignment.remaining()];
+            memberAssignment.get(memberAssignmentBytes);
+
+            // Version 0 followed by a bogus array length, as seen with custom assignment formats.
+            DescribeGroupsResponseData.DescribedGroupMember malformedMember = new DescribeGroupsResponseData.DescribedGroupMember()
+                .setMemberId("0")
+                .setClientId("clientId0")
+                .setClientHost("clientHost")
+                .setMemberAssignment(new byte[]{0, 0, 0x71, 0x75, 0x69, 0x63, 0x6b});
+            DescribeGroupsResponseData.DescribedGroupMember validMember = new DescribeGroupsResponseData.DescribedGroupMember()
+                .setMemberId("1")
+                .setClientId("clientId1")
+                .setClientHost("clientHost")
+                .setMemberAssignment(memberAssignmentBytes);
+
+            DescribeGroupsResponseData data = new DescribeGroupsResponseData();
+            data.groups().add(new DescribeGroupsResponseData.DescribedGroup()
+                .setGroupId(GROUP_ID)
+                .setProtocolType(ConsumerProtocol.PROTOCOL_TYPE)
+                .setGroupState(ClassicGroupState.STABLE.toString())
+                .setMembers(List.of(malformedMember, validMember)));
+            env.kafkaClient().prepareResponse(new DescribeGroupsResponse(data));
+
+            final DescribeClassicGroupsResult result = env.adminClient().describeClassicGroups(List.of(GROUP_ID));
+            final ClassicGroupDescription groupDescription = result.describedGroups().get(GROUP_ID).get();
+
+            List<MemberDescription> expectedMemberDescriptions = List.of(
+                convertToMemberDescriptions(malformedMember, new MemberAssignment(Set.of())),
+                convertToMemberDescriptions(validMember, new MemberAssignment(new HashSet<>(topicPartitions))));
+            assertEquals(expectedMemberDescriptions, new ArrayList<>(groupDescription.members()));
+        }
+    }
+
+    @Test
     public void testDescribeClassicGroupsWithAuthorizedOperationsOmitted() throws Exception {
         try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(mockCluster(1, 0))) {
             env.kafkaClient().setNodeApiVersions(NodeApiVersions.create());

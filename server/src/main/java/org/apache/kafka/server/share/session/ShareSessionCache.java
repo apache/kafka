@@ -114,6 +114,7 @@ public class ShareSessionCache {
         numMembersPerGroup.clear();
         numPartitions = 0;
         // Avoid cleaning up connectionIdToSessionMap as that map is cleaned when the client disconnects.
+        connectionIdToSessionMap.values().forEach(SessionKeyAndState::markStale);
     }
 
     public synchronized long totalPartitions() {
@@ -255,6 +256,17 @@ public class ShareSessionCache {
 
     public synchronized void registerShareGroupListener(ShareGroupListener shareGroupListener) {
         this.shareGroupListener = shareGroupListener;
+    }
+
+    /**
+     * Get the key of the active share session for the client connection.
+     *
+     * @param connectionId The client connection id.
+     * @return The share session key, or null if the connection has no active share session.
+     */
+    public synchronized ShareSessionKey connectionShareSessionKey(String connectionId) {
+        SessionKeyAndState sessionKeyAndState = connectionIdToSessionMap.get(connectionId);
+        return sessionKeyAndState == null || sessionKeyAndState.stale() ? null : sessionKeyAndState.shareSessionKey();
     }
 
     /**

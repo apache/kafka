@@ -234,24 +234,25 @@ public class MockConsumer<K, V> implements Consumer<K, V> {
 
         ensureNotClosed();
         committed.clear();
-        if (listener != null)
-            subscriptions.setRebalanceListener(listener, this);
+        subscriptions.setRebalanceListenerFromSubscribe(listener, this);
         subscriptions.subscribe(pattern);
     }
 
     private synchronized void subscribeInternal(Collection<String> topics, RebalanceListener listener) {
         ensureNotClosed();
-        committed.clear();
-        if (listener != null)
-            subscriptions.setRebalanceListener(listener, this);
-        subscriptions.subscribe(new HashSet<>(topics));
+        if (topics.isEmpty()) {
+            unsubscribe();
+        } else {
+            committed.clear();
+            subscriptions.setRebalanceListenerFromSubscribe(listener, this);
+            subscriptions.subscribe(new HashSet<>(topics));
+        }
     }
 
     private synchronized void subscribeInternal(Pattern pattern, RebalanceListener listener) {
         ensureNotClosed();
         committed.clear();
-        if (listener != null)
-            subscriptions.setRebalanceListener(listener, this);
+        subscriptions.setRebalanceListenerFromSubscribe(listener, this);
         subscriptions.subscribe(pattern);
         Set<String> topicsToSubscribe = new HashSet<>();
         for (String topic: partitions.keySet()) {
@@ -569,6 +570,7 @@ public class MockConsumer<K, V> implements Consumer<K, V> {
     }
 
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(Duration timeout) {
         if (telemetryDisabled) {
             throw new IllegalStateException();
@@ -582,6 +584,18 @@ public class MockConsumer<K, V> implements Consumer<K, V> {
                 --injectTimeoutExceptionCounter;
             }
             throw new TimeoutException();
+        }
+
+        return clientInstanceId;
+    }
+
+    @Override
+    public Uuid clientInstanceId() {
+        if (telemetryDisabled) {
+            throw new IllegalStateException();
+        }
+        if (clientInstanceId == null) {
+            throw new UnsupportedOperationException("clientInstanceId not set");
         }
 
         return clientInstanceId;

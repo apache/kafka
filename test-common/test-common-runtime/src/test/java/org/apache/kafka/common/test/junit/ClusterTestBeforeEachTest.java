@@ -18,40 +18,26 @@
 package org.apache.kafka.common.test.junit;
 
 import org.apache.kafka.common.test.ClusterInstance;
-import org.apache.kafka.common.test.api.AutoStart;
 import org.apache.kafka.common.test.api.ClusterTest;
+import org.apache.kafka.metadata.BrokerState;
 
 import org.junit.jupiter.api.BeforeEach;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ClusterTestBeforeEachTest {
     private final ClusterInstance clusterInstance;
 
-    ClusterTestBeforeEachTest(ClusterInstance clusterInstance) {     // Constructor injections
+    ClusterTestBeforeEachTest(ClusterInstance clusterInstance) {
         this.clusterInstance = clusterInstance;
     }
 
     @BeforeEach
     void before() {
-        assertNotNull(clusterInstance);
-        if (!clusterInstance.started()) {
-            clusterInstance.start();
-        }
-        assertDoesNotThrow(clusterInstance::waitForReadyBrokers);
+        assertTrue(clusterInstance.brokers().values().stream().allMatch(broker -> broker.brokerState() == BrokerState.RUNNING));
     }
 
     @ClusterTest
     public void testDefault() {
-        assertTrue(true);
-        assertNotNull(clusterInstance);
-    }
-
-    @ClusterTest(autoStart = AutoStart.NO)
-    public void testNoAutoStart() {
-        assertTrue(true);
-        assertNotNull(clusterInstance);
     }
 }

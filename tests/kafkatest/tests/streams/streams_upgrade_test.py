@@ -105,7 +105,7 @@ class StreamsUpgradeTest(Test):
             node.version = KafkaVersion(to_version)
             self.kafka.start_node(node)
 
-    @cluster(num_nodes=6)
+    @cluster(num_nodes=5)
     @matrix(from_version=metadata_2_versions, metadata_quorum=[quorum.combined_kraft])
     @matrix(from_version=fk_join_versions, metadata_quorum=[quorum.combined_kraft])
     def test_rolling_upgrade_with_2_bounces(self, from_version, metadata_quorum):
@@ -146,7 +146,7 @@ class StreamsUpgradeTest(Test):
 
         self.stop_and_await()
 
-    @cluster(num_nodes=6)
+    @cluster(num_nodes=5)
     @matrix(metadata_quorum=[quorum.combined_kraft])
     def test_version_probing_upgrade(self, metadata_quorum):
         """
@@ -174,7 +174,7 @@ class StreamsUpgradeTest(Test):
 
         self.stop_and_await()
 
-    @cluster(num_nodes=6)
+    @cluster(num_nodes=5)
     @matrix(from_version=[str(LATEST_3_7), str(LATEST_3_8), str(LATEST_3_9), str(LATEST_4_0), str(LATEST_4_1)],
             upgrade=[True, False],
             metadata_quorum=[quorum.combined_kraft])
