@@ -2056,10 +2056,6 @@ kafka.server.MultipleListenersWithAdditionalJaasContextTest:
 - testProduceConsume
 kafka.server.MultipleListenersWithDefaultJaasContextTest:
 - testProduceConsume
-kafka.server.OffsetCommitRequestTest:
-- testOffsetCommitExceedingMaxMessageSize
-- testOffsetCommitWithNewConsumerGroupProtocol
-- testOffsetCommitWithOldConsumerGroupProtocol
 kafka.server.OffsetDeleteRequestTest:
 - testOffsetDeleteWithNewConsumerGroupProtocol
 - testOffsetDeleteWithOldConsumerGroupProtocol

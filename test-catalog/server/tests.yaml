@@ -698,6 +698,10 @@ org.apache.kafka.server.requests.MetadataRequestTest:
 - testRack
 - testReplicaDownResponse
 - testTopicIdsInResponse
+org.apache.kafka.server.requests.OffsetCommitRequestTest:
+- testOffsetCommitExceedingMaxMessageSize
+- testOffsetCommitWithNewConsumerGroupProtocol
+- testOffsetCommitWithOldConsumerGroupProtocol
 org.apache.kafka.server.requests.ProduceRequestTest:
 - testBrokerDefaultMaxDecompressedMessageBytesAppliesToTopicWithoutOverride
 - testBrokerDefaultMaxDecompressedMessageBytesIsDynamicallyReconfigurable
