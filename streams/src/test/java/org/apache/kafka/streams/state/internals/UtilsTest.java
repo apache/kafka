@@ -43,6 +43,7 @@ import static org.apache.kafka.streams.state.internals.Utils.rawHeadersTimestamp
 import static org.apache.kafka.streams.state.internals.Utils.rawPlainValue;
 import static org.apache.kafka.streams.state.internals.Utils.rawTimestampedValue;
 import static org.apache.kafka.streams.state.internals.Utils.rawValueTimestampHeaders;
+import static org.apache.kafka.streams.state.internals.Utils.rawValueTimestampHeadersFromValueWithHeaders;
 import static org.apache.kafka.streams.state.internals.Utils.rawValueWithHeaders;
 import static org.apache.kafka.streams.state.internals.Utils.readBytes;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -282,6 +283,42 @@ public class UtilsTest {
     @Test
     public void shouldReturnNullWhenBuildingFromNullPlainValueWithHeaders() {
         assertNull(rawValueTimestampHeaders(null, TIMESTAMP, new RecordHeaders()));
+    }
+
+    @Test
+    public void shouldInsertTimestampIntoValueWithHeaders() {
+        final Headers headers = new RecordHeaders(new Header[]{new RecordHeader("h", "hv".getBytes(StandardCharsets.UTF_8))});
+
+        assertArrayEquals(
+            rawValueTimestampHeaders(VALUE, TIMESTAMP, headers),
+            rawValueTimestampHeadersFromValueWithHeaders(rawValueWithHeaders(VALUE, headers), TIMESTAMP));
+        assertArrayEquals(
+            timestampedValueWithEmptyHeaders(VALUE),
+            rawValueTimestampHeadersFromValueWithHeaders(rawValueWithHeaders(VALUE, new RecordHeaders()), TIMESTAMP));
+    }
+
+    @Test
+    public void shouldInsertTimestampIntoValueWithHeadersAndEmptyValue() {
+        final byte[] empty = new byte[0];
+
+        assertArrayEquals(
+            rawValueTimestampHeaders(empty, TIMESTAMP),
+            rawValueTimestampHeadersFromValueWithHeaders(rawValueWithHeaders(empty, null), TIMESTAMP));
+    }
+
+    @Test
+    public void shouldReturnNullWhenInsertingTimestampIntoNullValueWithHeaders() {
+        assertNull(rawValueTimestampHeadersFromValueWithHeaders(null, TIMESTAMP));
+    }
+
+    @Test
+    public void shouldThrowWhenInsertingTimestampIntoValueWithHeadersWithInvalidHeadersSize() {
+        // headers size says 10 bytes, but only 2 bytes follow
+        final ByteBuffer buffer = ByteBuffer.allocate(ByteUtils.sizeOfVarint(10) + 2);
+        ByteUtils.writeVarint(10, buffer);
+        buffer.put(new byte[2]);
+
+        assertThrows(SerializationException.class, () -> rawValueTimestampHeadersFromValueWithHeaders(buffer.array(), TIMESTAMP));
     }
 
     private static byte[] timestampedValueWithEmptyHeaders(final byte[] value) {

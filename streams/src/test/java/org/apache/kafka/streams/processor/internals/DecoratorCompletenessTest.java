@@ -25,6 +25,7 @@ import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.Ti
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.TimestampedWindowStoreReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.TimestampedWindowStoreWithHeadersReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.VersionedKeyValueStoreReadOnlyDecorator;
+import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.VersionedKeyValueStoreWithHeadersReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.WindowStoreReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.KeyValueStoreReadWriteDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.SessionStoreReadWriteDecorator;
@@ -34,6 +35,7 @@ import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.T
 import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.TimestampedWindowStoreReadWriteDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.TimestampedWindowStoreWithHeadersReadWriteDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.VersionedKeyValueStoreReadWriteDecorator;
+import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.VersionedKeyValueStoreWithHeadersReadWriteDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.WindowStoreReadWriteDecorator;
 import org.apache.kafka.streams.state.KeyValueStore;
 import org.apache.kafka.streams.state.SessionStore;
@@ -43,6 +45,7 @@ import org.apache.kafka.streams.state.TimestampedKeyValueStoreWithHeaders;
 import org.apache.kafka.streams.state.TimestampedWindowStore;
 import org.apache.kafka.streams.state.TimestampedWindowStoreWithHeaders;
 import org.apache.kafka.streams.state.VersionedKeyValueStore;
+import org.apache.kafka.streams.state.VersionedKeyValueStoreWithHeaders;
 import org.apache.kafka.streams.state.WindowStore;
 
 import org.junit.jupiter.api.Test;
@@ -100,6 +103,8 @@ public class DecoratorCompletenessTest {
             Arguments.of(TimestampedKeyValueStoreReadWriteDecorator.class, TimestampedKeyValueStore.class, readWrite),
             Arguments.of(TimestampedKeyValueStoreReadWriteDecoratorWithHeaders.class, TimestampedKeyValueStoreWithHeaders.class, readWrite),
             Arguments.of(VersionedKeyValueStoreReadWriteDecorator.class, VersionedKeyValueStore.class, readWrite),
+            // VersionedKeyValueStoreWithHeaders extends only StateStore, so it has no readOnly(IsolationLevel)
+            Arguments.of(VersionedKeyValueStoreWithHeadersReadWriteDecorator.class, VersionedKeyValueStoreWithHeaders.class, Set.of(FLUSH)),
             Arguments.of(WindowStoreReadWriteDecorator.class, WindowStore.class, readWriteWindow),
             Arguments.of(TimestampedWindowStoreReadWriteDecorator.class, TimestampedWindowStore.class, readWriteWindow),
             Arguments.of(TimestampedWindowStoreWithHeadersReadWriteDecorator.class, TimestampedWindowStoreWithHeaders.class, readWriteWindow),
@@ -109,6 +114,7 @@ public class DecoratorCompletenessTest {
             Arguments.of(TimestampedKeyValueStoreReadOnlyDecorator.class, TimestampedKeyValueStore.class, readOnly),
             Arguments.of(TimestampedKeyValueStoreReadOnlyDecoratorWithHeaders.class, TimestampedKeyValueStoreWithHeaders.class, readOnly),
             Arguments.of(VersionedKeyValueStoreReadOnlyDecorator.class, VersionedKeyValueStore.class, readOnly),
+            Arguments.of(VersionedKeyValueStoreWithHeadersReadOnlyDecorator.class, VersionedKeyValueStoreWithHeaders.class, Set.of()),
             Arguments.of(WindowStoreReadOnlyDecorator.class, WindowStore.class, readOnlyWindow),
             Arguments.of(TimestampedWindowStoreReadOnlyDecorator.class, TimestampedWindowStore.class, readOnlyWindow),
             Arguments.of(TimestampedWindowStoreWithHeadersReadOnlyDecorator.class, TimestampedWindowStoreWithHeaders.class, readOnlyWindow),

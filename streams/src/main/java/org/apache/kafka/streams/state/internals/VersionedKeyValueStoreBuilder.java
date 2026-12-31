@@ -19,6 +19,7 @@ package org.apache.kafka.streams.state.internals;
 import org.apache.kafka.common.serialization.Serde;
 import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.streams.state.HeadersBytesStore;
 import org.apache.kafka.streams.state.KeyValueStore;
 import org.apache.kafka.streams.state.StoreBuilder;
 import org.apache.kafka.streams.state.VersionedBytesStore;
@@ -51,6 +52,11 @@ public class VersionedKeyValueStoreBuilder<K, V>
         final KeyValueStore<Bytes, byte[]> store = storeSupplier.get();
         if (!(store instanceof VersionedBytesStore)) {
             throw new IllegalStateException("VersionedBytesStoreSupplier.get() must return an instance of VersionedBytesStore");
+        }
+        // a store with headers keeps values in a different format, which this store's layers cannot read
+        if (store instanceof HeadersBytesStore) {
+            throw new IllegalStateException("VersionedBytesStoreSupplier.get() returned a HeadersBytesStore;"
+                + " use Stores.versionedKeyValueStoreWithHeadersBuilder() to build a VersionedKeyValueStoreWithHeaders");
         }
 
         return new MeteredVersionedKeyValueStore<>(

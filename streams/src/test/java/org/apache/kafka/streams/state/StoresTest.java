@@ -21,12 +21,14 @@ import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.state.internals.InMemoryKeyValueStore;
 import org.apache.kafka.streams.state.internals.MemoryNavigableLRUCache;
+import org.apache.kafka.streams.state.internals.MeteredVersionedKeyValueStoreWithHeaders;
 import org.apache.kafka.streams.state.internals.RocksDBSegmentedBytesStore;
 import org.apache.kafka.streams.state.internals.RocksDBSessionStore;
 import org.apache.kafka.streams.state.internals.RocksDBStore;
 import org.apache.kafka.streams.state.internals.RocksDBTimestampedSegmentedBytesStore;
 import org.apache.kafka.streams.state.internals.RocksDBTimestampedStore;
 import org.apache.kafka.streams.state.internals.RocksDBWindowStore;
+import org.apache.kafka.streams.state.internals.RocksDbVersionedKeyValueBytesStoreSupplier;
 import org.apache.kafka.streams.state.internals.WrappedStateStore;
 
 import org.junit.jupiter.api.Test;
@@ -385,6 +387,72 @@ public class StoresTest {
         final Exception e = assertThrows(NullPointerException.class,
             () -> Stores.sessionStoreWithHeadersBuilder(null, Serdes.String(), Serdes.String()));
         assertEquals("supplier cannot be null", e.getMessage());
+    }
+
+    @Test
+    public void shouldThrowIfPersistentVersionedKeyValueStoreWithHeadersStoreNameIsNull() {
+        Exception e = assertThrows(NullPointerException.class, () -> Stores.persistentVersionedKeyValueStoreWithHeaders(null, ZERO));
+        assertEquals("name cannot be null", e.getMessage());
+
+        e = assertThrows(NullPointerException.class, () -> Stores.persistentVersionedKeyValueStoreWithHeaders(null, ZERO, ofMillis(1)));
+        assertEquals("name cannot be null", e.getMessage());
+    }
+
+    @Test
+    public void shouldThrowIfPersistentVersionedKeyValueStoreWithHeadersHistoryRetentionIsNegative() {
+        Exception e = assertThrows(IllegalArgumentException.class, () -> Stores.persistentVersionedKeyValueStoreWithHeaders("anyName", ofMillis(-1)));
+        assertEquals("historyRetention cannot be negative", e.getMessage());
+
+        e = assertThrows(IllegalArgumentException.class, () -> Stores.persistentVersionedKeyValueStoreWithHeaders("anyName", ofMillis(-1), ofMillis(1)));
+        assertEquals("historyRetention cannot be negative", e.getMessage());
+    }
+
+    @Test
+    public void shouldThrowIfPersistentVersionedKeyValueStoreWithHeadersSegmentIntervalIsZeroOrNegative() {
+        Exception e = assertThrows(IllegalArgumentException.class, () -> Stores.persistentVersionedKeyValueStoreWithHeaders("anyName", ZERO, ZERO));
+        assertEquals("segmentInterval cannot be zero or negative", e.getMessage());
+
+        e = assertThrows(IllegalArgumentException.class, () -> Stores.persistentVersionedKeyValueStoreWithHeaders("anyName", ZERO, ofMillis(-1)));
+        assertEquals("segmentInterval cannot be zero or negative", e.getMessage());
+    }
+
+    @Test
+    public void shouldThrowIfSupplierIsNullForVersionedKeyValueStoreWithHeadersBuilder() {
+        final Exception e = assertThrows(NullPointerException.class,
+            () -> Stores.versionedKeyValueStoreWithHeadersBuilder(null, Serdes.String(), Serdes.String()));
+        assertEquals("supplier cannot be null", e.getMessage());
+    }
+
+    @Test
+    public void shouldCreatePersistentVersionedKeyValueStoreWithHeadersSupplier() {
+        final VersionedBytesStoreSupplier supplier = Stores.persistentVersionedKeyValueStoreWithHeaders("store", ofMillis(100L));
+        assertEquals("store", supplier.name());
+        assertEquals("rocksdb", supplier.metricsScope());
+        assertEquals(100L, supplier.historyRetentionMs());
+        assertInstanceOf(HeadersBytesStoreSupplier.class, supplier);
+        final KeyValueStore<Bytes, byte[]> store = supplier.get();
+        assertInstanceOf(VersionedBytesStore.class, store);
+        assertInstanceOf(HeadersBytesStore.class, store);
+        assertTrue(store.persistent());
+    }
+
+    @Test
+    public void shouldCreatePersistentVersionedKeyValueStoreWithHeadersSupplierWithSegmentInterval() {
+        final VersionedBytesStoreSupplier supplier =
+            Stores.persistentVersionedKeyValueStoreWithHeaders("store", ofMillis(100L), ofMillis(10L));
+        assertEquals(100L, supplier.historyRetentionMs());
+        assertEquals(10L, ((RocksDbVersionedKeyValueBytesStoreSupplier) supplier).segmentIntervalMs());
+        assertInstanceOf(HeadersBytesStore.class, supplier.get());
+    }
+
+    @Test
+    public void shouldBuildVersionedKeyValueStoreWithHeaders() {
+        final VersionedKeyValueStoreWithHeaders<String, String> store = Stores.versionedKeyValueStoreWithHeadersBuilder(
+            Stores.persistentVersionedKeyValueStoreWithHeaders("name", ofMillis(1)),
+            Serdes.String(),
+            Serdes.String()
+        ).build();
+        assertInstanceOf(MeteredVersionedKeyValueStoreWithHeaders.class, store);
     }
 
     @Test

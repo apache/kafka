@@ -34,7 +34,9 @@ import org.apache.kafka.streams.state.TimestampedWindowStoreWithHeaders;
 import org.apache.kafka.streams.state.ValueAndTimestamp;
 import org.apache.kafka.streams.state.ValueTimestampHeaders;
 import org.apache.kafka.streams.state.VersionedKeyValueStore;
+import org.apache.kafka.streams.state.VersionedKeyValueStoreWithHeaders;
 import org.apache.kafka.streams.state.VersionedRecord;
+import org.apache.kafka.streams.state.VersionedRecordWithHeaders;
 import org.apache.kafka.streams.state.WindowStore;
 import org.apache.kafka.streams.state.WindowStoreIterator;
 import org.apache.kafka.streams.state.internals.WrappedStateStore;
@@ -71,6 +73,8 @@ abstract class AbstractReadWriteDecorator<T extends StateStore, K, V> extends Wr
             return new TimestampedKeyValueStoreReadWriteDecoratorWithHeaders<>((TimestampedKeyValueStoreWithHeaders<?, ?>) store);
         } else if (store instanceof TimestampedKeyValueStore) {
             return new TimestampedKeyValueStoreReadWriteDecorator<>((TimestampedKeyValueStore<?, ?>) store);
+        } else if (store instanceof VersionedKeyValueStoreWithHeaders) {
+            return new VersionedKeyValueStoreWithHeadersReadWriteDecorator<>((VersionedKeyValueStoreWithHeaders<?, ?>) store);
         } else if (store instanceof VersionedKeyValueStore) {
             return new VersionedKeyValueStoreReadWriteDecorator<>((VersionedKeyValueStore<?, ?>) store);
         } else if (store instanceof KeyValueStore) {
@@ -193,6 +197,35 @@ abstract class AbstractReadWriteDecorator<T extends StateStore, K, V> extends Wr
 
         @Override
         public VersionedRecord<V> get(final K key, final long asOfTimestamp) {
+            return wrapped().get(key, asOfTimestamp);
+        }
+    }
+
+    static class VersionedKeyValueStoreWithHeadersReadWriteDecorator<K, V>
+        extends AbstractReadWriteDecorator<VersionedKeyValueStoreWithHeaders<K, V>, K, V>
+        implements VersionedKeyValueStoreWithHeaders<K, V> {
+
+        VersionedKeyValueStoreWithHeadersReadWriteDecorator(final VersionedKeyValueStoreWithHeaders<K, V> inner) {
+            super(inner);
+        }
+
+        @Override
+        public long put(final K key, final ValueTimestampHeaders<V> value) {
+            return wrapped().put(key, value);
+        }
+
+        @Override
+        public VersionedRecordWithHeaders<V> delete(final K key, final long timestamp) {
+            return wrapped().delete(key, timestamp);
+        }
+
+        @Override
+        public VersionedRecordWithHeaders<V> get(final K key) {
+            return wrapped().get(key);
+        }
+
+        @Override
+        public VersionedRecordWithHeaders<V> get(final K key, final long asOfTimestamp) {
             return wrapped().get(key, asOfTimestamp);
         }
     }

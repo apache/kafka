@@ -203,6 +203,24 @@ public class StateManagerUtilConverterTest {
         assertArrayEquals(Utils.rawValueWithHeaders(value, headers), converted.value());
     }
 
+    // end to end: the store that Stores builds must restore values with their headers, with and without logging
+    @Test
+    public void shouldReturnVersionedHeadersConverterForBuiltVersionedKeyValueStoreWithHeaders() {
+        final StateStore logged = Stores.versionedKeyValueStoreWithHeadersBuilder(
+            Stores.persistentVersionedKeyValueStoreWithHeaders("store", Duration.ofMillis(1000L)),
+            Serdes.String(),
+            Serdes.String()
+        ).build();
+        final StateStore unlogged = Stores.versionedKeyValueStoreWithHeadersBuilder(
+            Stores.persistentVersionedKeyValueStoreWithHeaders("store", Duration.ofMillis(1000L)),
+            Serdes.String(),
+            Serdes.String()
+        ).withLoggingDisabled().build();
+
+        assertEquals(rawValueToVersionedHeadersValue(), StateManagerUtil.converterForStore(logged));
+        assertEquals(rawValueToVersionedHeadersValue(), StateManagerUtil.converterForStore(unlogged));
+    }
+
     // the RocksDB versioned store implements VersionedKeyValueStore, not VersionedBytesStore, so it must
     // be recognized as versioned also when no adapter is in the chain, e.g. when it is registered directly
     @Test

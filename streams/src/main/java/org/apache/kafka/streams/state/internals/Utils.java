@@ -172,6 +172,36 @@ public class Utils {
     }
 
     /**
+     * Build a serialized ValueTimestampHeaders from a serialized value-with-headers and a timestamp,
+     * by inserting the timestamp between the headers and the value. The headers are not deserialized.
+     *
+     * Format conversion:
+     * Input:  [headersSize(varint)][headers][value], timestamp
+     * Output: [headersSize(varint)][headers][timestamp(8)][value]
+     */
+    public static byte[] rawValueTimestampHeadersFromValueWithHeaders(final byte[] rawValueWithHeaders,
+                                                                      final long timestamp) {
+        if (rawValueWithHeaders == null) {
+            return null;
+        }
+
+        final ByteBuffer input = ByteBuffer.wrap(rawValueWithHeaders);
+        final int headersSize = ByteUtils.readVarint(input);
+        if (headersSize < 0 || headersSize > input.remaining()) {
+            throw new SerializationException(
+                "Invalid format: headers size " + headersSize + ", but buffer size " + input.remaining()
+            );
+        }
+        final int prefixLength = input.position() + headersSize;
+
+        return ByteBuffer.allocate(rawValueWithHeaders.length + StateSerdes.TIMESTAMP_SIZE)
+            .put(rawValueWithHeaders, 0, prefixLength)
+            .putLong(timestamp)
+            .put(rawValueWithHeaders, prefixLength, rawValueWithHeaders.length - prefixLength)
+            .array();
+    }
+
+    /**
      * Extract the headers-and-timestamp prefix of a serialized ValueTimestampHeaders, i.e. exactly
      * the part that {@link #rawPlainValue(byte[])} strips off. Splitting a value this way lets the
      * plain value bytes and their headers/timestamp be stored or transmitted separately and then

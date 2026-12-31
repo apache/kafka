@@ -23,6 +23,7 @@ import org.apache.kafka.streams.state.internals.SessionStoreWithHeadersBuilder;
 import org.apache.kafka.streams.state.internals.TimestampedWindowStoreBuilder;
 import org.apache.kafka.streams.state.internals.TimestampedWindowStoreWithHeadersBuilder;
 import org.apache.kafka.streams.state.internals.VersionedKeyValueStoreBuilder;
+import org.apache.kafka.streams.state.internals.VersionedKeyValueStoreWithHeadersBuilder;
 import org.apache.kafka.streams.state.internals.WindowStoreBuilder;
 
 import java.util.HashSet;
@@ -86,6 +87,8 @@ public class StoreBuilderWrapper implements StoreFactory {
     public long historyRetention() {
         if (builder instanceof VersionedKeyValueStoreBuilder) {
             return ((VersionedKeyValueStoreBuilder<?, ?>) builder).historyRetention();
+        } else if (builder instanceof VersionedKeyValueStoreWithHeadersBuilder) {
+            return ((VersionedKeyValueStoreWithHeadersBuilder<?, ?>) builder).historyRetention();
         } else {
             throw new IllegalStateException("historyRetention is not supported when not a versioned store");
         }
@@ -117,7 +120,8 @@ public class StoreBuilderWrapper implements StoreFactory {
 
     @Override
     public boolean isVersionedStore() {
-        return builder instanceof VersionedKeyValueStoreBuilder;
+        return builder instanceof VersionedKeyValueStoreBuilder
+            || builder instanceof VersionedKeyValueStoreWithHeadersBuilder;
     }
 
     @Override

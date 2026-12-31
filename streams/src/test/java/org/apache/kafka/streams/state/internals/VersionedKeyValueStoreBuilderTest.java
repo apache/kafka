@@ -19,6 +19,7 @@ package org.apache.kafka.streams.state.internals;
 import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.state.HeadersBytesStore;
 import org.apache.kafka.streams.state.VersionedBytesStore;
 import org.apache.kafka.streams.state.VersionedBytesStoreSupplier;
 import org.apache.kafka.streams.state.VersionedKeyValueStore;
@@ -35,7 +36,9 @@ import java.util.Collections;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.STRICT_STUBS)
@@ -110,6 +113,14 @@ public class VersionedKeyValueStoreBuilderTest {
         final StateStore next = ((WrappedStateStore) store).wrapped();
         assertInstanceOf(ChangeLoggingVersionedKeyValueBytesStore.class, next);
         assertEquals(inner, ((WrappedStateStore) next).wrapped());
+    }
+
+    @Test
+    public void shouldThrowIfSupplierReturnsHeadersBytesStore() {
+        when(supplier.get()).thenReturn(mock(VersionedBytesStore.class, withSettings().extraInterfaces(HeadersBytesStore.class)));
+        setUpWithoutInner();
+
+        assertThrows(IllegalStateException.class, () -> builder.build());
     }
 
     @Test
