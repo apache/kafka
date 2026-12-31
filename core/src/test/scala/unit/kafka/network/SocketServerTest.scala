@@ -93,7 +93,7 @@ class SocketServerTest {
   private val kafkaLogger = LogManager.getLogger("kafka")
   private var logLevelToRestore: Level = _
   def endpoint: Endpoint = {
-    KafkaConfig.fromProps(props, doLog = false).dataPlaneListeners.head
+    KafkaConfig.fromProps(props, doLog = false).dataPlaneListeners.get(0)
   }
   def listener: String = endpoint.listener
   val uncaughtExceptions = new AtomicInteger(0)
@@ -372,7 +372,7 @@ class SocketServerTest {
     val correlationId = 57
     val version: Short = 0
     val header = new RequestHeader(ApiKeys.VOTE, version, "", correlationId)
-    val request = new VoteRequest.Builder(new VoteRequestData()).build(version)
+    val request = new VoteRequest.Builder(new VoteRequestData(), true).build(version)
     val serializedBytes = Utils.toArray(request.serializeWithHeader(header))
 
     val socket = connect()
@@ -2139,7 +2139,7 @@ class SocketServerTest {
       testableAcceptor.processors(0).asInstanceOf[TestableProcessor]
 
     def testableAcceptor: TestableAcceptor = {
-      val endpoint = this.config.dataPlaneListeners.head
+      val endpoint = this.config.dataPlaneListeners.get(0)
       dataPlaneAcceptors.get(endpoint).asInstanceOf[TestableAcceptor]
     }
 

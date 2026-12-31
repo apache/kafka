@@ -58,7 +58,10 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 public class ConsumerSubscriptionStateTest {
@@ -599,6 +602,42 @@ public class ConsumerSubscriptionStateTest {
         state.subscribe(Set.of(topic));
         state.unsubscribe();
         assertTrue(state.hasRebalanceListener());
+    }
+
+    @Test
+    public void testSubscribeWithoutListenerRemovesListenerFromDeprecatedSubscribe() {
+        state.setRebalanceListenerFromSubscribe(mock(RebalanceListener.class), consumer);
+        assertTrue(state.hasRebalanceListener());
+        state.setRebalanceListenerFromSubscribe(null, consumer);
+        assertFalse(state.hasRebalanceListener());
+    }
+
+    @Test
+    public void testSubscribeWithoutListenerKeepsListenerFromSetter() {
+        state.setRebalanceListener(mock(RebalanceListener.class), consumer);
+        state.setRebalanceListenerFromSubscribe(null, consumer);
+        assertTrue(state.hasRebalanceListener());
+    }
+
+    @Test
+    public void testSubscribeWithoutListenerKeepsSetterListenerThatOverrodeDeprecatedSubscribe() {
+        var subscribeListener = mock(RebalanceListener.class);
+        var setterListener = mock(RebalanceListener.class);
+        state.setRebalanceListenerFromSubscribe(subscribeListener, consumer);
+        state.setRebalanceListener(setterListener, consumer);
+        state.setRebalanceListenerFromSubscribe(null, consumer);
+
+        state.onPartitionsAssigned(partitions);
+        verify(setterListener).onPartitionsAssigned(any(), any());
+        verify(subscribeListener, never()).onPartitionsAssigned(any(), any());
+    }
+
+    @Test
+    public void testSubscribeWithoutListenerRemovesDeprecatedSubscribeListenerThatOverrodeSetter() {
+        state.setRebalanceListener(mock(RebalanceListener.class), consumer);
+        state.setRebalanceListenerFromSubscribe(mock(RebalanceListener.class), consumer);
+        state.setRebalanceListenerFromSubscribe(null, consumer);
+        assertFalse(state.hasRebalanceListener());
     }
 
     @Test
@@ -1246,12 +1285,6 @@ public class ConsumerSubscriptionStateTest {
         assertDoesNotThrow(() -> state.onPartitionsAssigned(partitions));
         assertDoesNotThrow(() -> state.onPartitionsRevoked(partitions));
         assertDoesNotThrow(() -> state.onPartitionsLost(partitions));
-    }
-
-    @Test
-    public void testSingleArgSetRebalanceListenerRejectsNull() {
-        // unlike setRebalanceListener(listener, consumer), the test-only overload rejects null
-        assertThrows(NullPointerException.class, () -> state.setRebalanceListener(null));
     }
 
     @Test

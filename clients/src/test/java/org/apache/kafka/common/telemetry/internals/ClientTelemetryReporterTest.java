@@ -54,15 +54,11 @@ import org.mockito.internal.stubbing.answers.CallsRealMethods;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.time.Duration;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -614,7 +610,6 @@ public class ClientTelemetryReporterTest {
 
         ClientTelemetryReporter.ClientTelemetrySubscription subscription = telemetrySender.subscription();
         assertNotNull(subscription);
-        assertEquals(Optional.of(uuid), telemetrySender.clientInstanceId(Duration.ZERO));
         assertEquals(5678, subscription.subscriptionId());
         assertEquals(Collections.singletonList(CompressionType.GZIP), subscription.acceptedCompressionTypes());
         assertEquals(20000, subscription.pushIntervalMs());
@@ -870,36 +865,6 @@ public class ClientTelemetryReporterTest {
         assertEquals(ClientTelemetryState.SUBSCRIPTION_NEEDED, telemetrySender.state());
         assertEquals(Integer.MAX_VALUE, telemetrySender.intervalMs());
         assertFalse(telemetrySender.enabled());
-    }
-
-    @Test
-    public void testClientInstanceId() throws InterruptedException {
-        ClientTelemetryReporter.DefaultClientTelemetrySender telemetrySender = (ClientTelemetryReporter.DefaultClientTelemetrySender) clientTelemetryReporter.telemetrySender();
-        assertTrue(telemetrySender.maybeSetState(ClientTelemetryState.SUBSCRIPTION_IN_PROGRESS));
-
-        CountDownLatch lock = new CountDownLatch(2);
-
-        AtomicReference<Optional<Uuid>> clientInstanceId = new AtomicReference<>();
-        new Thread(() -> {
-            try {
-                clientInstanceId.set(telemetrySender.clientInstanceId(Duration.ofMillis(10000)));
-            } finally {
-                lock.countDown();
-            }
-        }).start();
-
-        new Thread(() -> {
-            try {
-                telemetrySender.updateSubscriptionResult(subscription, time.milliseconds());
-            } finally {
-                lock.countDown();
-            }
-        }).start();
-
-        assertTrue(lock.await(2000, TimeUnit.MILLISECONDS));
-        assertNotNull(clientInstanceId.get());
-        assertTrue(clientInstanceId.get().isPresent());
-        assertEquals(uuid, clientInstanceId.get().get());
     }
 
     @Test

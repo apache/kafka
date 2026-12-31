@@ -94,14 +94,18 @@ public class KafkaNetworkChannel implements NetworkChannel {
 
     private final ListenerName listenerName;
 
+    private final boolean enableUnstableLastVersion;
+
     public KafkaNetworkChannel(
         Time time,
         ListenerName listenerName,
         KafkaClient client,
         int requestTimeoutMs,
-        String threadNamePrefix
+        String threadNamePrefix,
+        boolean enableUnstableLastVersion
     ) {
         this.listenerName = listenerName;
+        this.enableUnstableLastVersion = enableUnstableLastVersion;
         this.requestThread = new SendThread(
             threadNamePrefix + "-outbound-request-thread",
             client,
@@ -123,7 +127,7 @@ public class KafkaNetworkChannel implements NetworkChannel {
             new RequestAndCompletionHandler(
                 request.createdTimeMs(),
                 request.destination(),
-                buildRequest(request.data()),
+                buildRequest(request.data(), enableUnstableLastVersion),
                 response -> future.complete(toInboundResponse(request, response))
             )
         );
@@ -175,28 +179,29 @@ public class KafkaNetworkChannel implements NetworkChannel {
         requestThread.doWork();
     }
 
-    static AbstractRequest.Builder<? extends AbstractRequest> buildRequest(ApiMessage requestData) {
-        if (requestData instanceof VoteRequestData)
-            return new VoteRequest.Builder((VoteRequestData) requestData);
-        else if (requestData instanceof BeginQuorumEpochRequestData)
-            return new BeginQuorumEpochRequest.Builder((BeginQuorumEpochRequestData) requestData);
-        else if (requestData instanceof EndQuorumEpochRequestData)
-            return new EndQuorumEpochRequest.Builder((EndQuorumEpochRequestData) requestData);
-        else if (requestData instanceof FetchRequestData)
-            return new FetchRequest.SimpleBuilder((FetchRequestData) requestData);
-        else if (requestData instanceof FetchSnapshotRequestData)
-            return new FetchSnapshotRequest.Builder((FetchSnapshotRequestData) requestData);
-        else if (requestData instanceof UpdateRaftVoterRequestData)
-            return new UpdateRaftVoterRequest.Builder((UpdateRaftVoterRequestData) requestData);
-        else if (requestData instanceof AddRaftVoterRequestData)
-            return new AddRaftVoterRequest.Builder((AddRaftVoterRequestData) requestData);
-        else if (requestData instanceof RemoveRaftVoterRequestData)
-            return new RemoveRaftVoterRequest.Builder((RemoveRaftVoterRequestData) requestData);
-        else if (requestData instanceof ApiVersionsRequestData)
-            return new ApiVersionsRequest.Builder((ApiVersionsRequestData) requestData,
+    static AbstractRequest.Builder<? extends AbstractRequest> buildRequest(ApiMessage requestData, boolean enableUnstableLastVersion) {
+        if (requestData instanceof VoteRequestData data) {
+            return new VoteRequest.Builder(data, enableUnstableLastVersion);
+        } else if (requestData instanceof BeginQuorumEpochRequestData data) {
+            return new BeginQuorumEpochRequest.Builder(data, enableUnstableLastVersion);
+        } else if (requestData instanceof EndQuorumEpochRequestData data) {
+            return new EndQuorumEpochRequest.Builder(data, enableUnstableLastVersion);
+        } else if (requestData instanceof FetchRequestData data) {
+            return new FetchRequest.SimpleBuilder(data, enableUnstableLastVersion);
+        } else if (requestData instanceof FetchSnapshotRequestData data) {
+            return new FetchSnapshotRequest.Builder(data, enableUnstableLastVersion);
+        } else if (requestData instanceof UpdateRaftVoterRequestData data) {
+            return new UpdateRaftVoterRequest.Builder(data, enableUnstableLastVersion);
+        } else if (requestData instanceof AddRaftVoterRequestData data) {
+            return new AddRaftVoterRequest.Builder(data, enableUnstableLastVersion);
+        } else if (requestData instanceof RemoveRaftVoterRequestData data) {
+            return new RemoveRaftVoterRequest.Builder(data, enableUnstableLastVersion);
+        } else if (requestData instanceof ApiVersionsRequestData data) {
+            return new ApiVersionsRequest.Builder(data,
                 ApiKeys.API_VERSIONS.oldestVersion(),
-                ApiKeys.API_VERSIONS.latestVersion());
-        else
+                ApiKeys.API_VERSIONS.latestVersion(enableUnstableLastVersion));
+        } else {
             throw new IllegalArgumentException("Unexpected type for requestData: " + requestData);
+        }
     }
 }

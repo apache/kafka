@@ -17,11 +17,12 @@
 // Version 2 adds the PreviousBrokerEpoch to the request for the KIP-966
 // Version 3 is the same as version 2 (new field in request).
 // Version 4 is the same as version 2 (new field in request).
+// Version 5 is the same as version 4 (KIP-1313).
 {
   "apiKey": 62,
   "type": "response",
   "name": "BrokerRegistrationResponse",
-  "validVersions": "0-4",
+  "validVersions": "0-5",
   "flexibleVersions": "0+",
   "headerVersions": {
     "0+": "1"

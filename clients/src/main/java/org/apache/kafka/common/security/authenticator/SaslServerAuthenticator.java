@@ -271,6 +271,8 @@ public class SaslServerAuthenticator implements Authenticator {
             try {
                 netInBuffer.readFrom(transportLayer);
             } catch (InvalidReceiveException e) {
+                // The rest of this receive can't be read, so a readable channel would be selected again at once
+                transportLayer.removeInterestOps(SelectionKey.OP_READ);
                 throw new SaslAuthenticationException("Failing SASL authentication due to invalid receive size", e);
             }
             if (!netInBuffer.complete())
@@ -446,6 +448,8 @@ public class SaslServerAuthenticator implements Authenticator {
             ByteBuffer requestBuffer = ByteBuffer.wrap(clientToken);
             RequestHeader header = RequestHeader.parse(requestBuffer);
             ApiKeys apiKey = header.apiKey();
+            if (apiKey != ApiKeys.SASL_AUTHENTICATE && apiKey != ApiKeys.API_VERSIONS && apiKey != ApiKeys.SASL_HANDSHAKE)
+                throw new IllegalSaslStateException("Unexpected Kafka request of type " + apiKey + " during SASL authentication.");
             RequestContext requestContext = new RequestContext(header, connectionId, clientAddress(), Optional.of(clientPort()),
                     KafkaPrincipal.ANONYMOUS, listenerName, securityProtocol, ClientInformation.EMPTY, false);
             RequestAndSize requestAndSize = requestContext.parseRequest(requestBuffer);

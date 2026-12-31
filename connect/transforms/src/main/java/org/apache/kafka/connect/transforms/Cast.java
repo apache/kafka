@@ -79,7 +79,7 @@ public abstract class Cast<R extends ConnectRecord<R>> implements Transformation
                         }
                         parseFieldTypes(value);
                     },
-                    () -> "list of colon-delimited pairs, e.g. <code>foo:bar,abc:xyz</code>"),
+                    () -> "list of colon-delimited field:type pairs, e.g. <code>foo:int32,bar:string</code>, or a single type, e.g. <code>int64</code>"),
             ConfigDef.Importance.HIGH,
             "List of fields and the type to cast them to of the form field1:type,field2:type to cast fields of "
                     + "Maps or Structs. A single type to cast the entire value. Valid types are int8, int16, int32, "
@@ -385,16 +385,13 @@ public abstract class Cast<R extends ConnectRecord<R>> implements Transformation
         final Map<String, Schema.Type> m = new HashMap<>();
         boolean isWholeValueCast = false;
         for (String mapping : mappings) {
-            final String[] parts = mapping.split(":");
-            if (parts.length > 2) {
-                throw new ConfigException(ReplaceField.ConfigName.RENAMES, mappings, "Invalid rename mapping: " + mapping);
-            }
+            final String[] parts = Utils.splitMapping(mapping, SPEC_CONFIG, 1, 2);
             if (parts.length == 1) {
                 Schema.Type targetType;
                 try {
                     targetType = Schema.Type.valueOf(parts[0].trim().toUpperCase(Locale.ROOT));
                 } catch (IllegalArgumentException e) {
-                    throw new ConfigException("Invalid type found in casting spec: " + parts[0].trim(), e);
+                    throw new ConfigException(SPEC_CONFIG, mapping, "Invalid type found in casting spec: " + parts[0].trim());
                 }
                 m.put(WHOLE_VALUE_CAST, validCastType(targetType, FieldType.OUTPUT));
                 isWholeValueCast = true;
@@ -403,7 +400,7 @@ public abstract class Cast<R extends ConnectRecord<R>> implements Transformation
                 try {
                     type = Schema.Type.valueOf(parts[1].trim().toUpperCase(Locale.ROOT));
                 } catch (IllegalArgumentException e) {
-                    throw new ConfigException("Invalid type found in casting spec: " + parts[1].trim(), e);
+                    throw new ConfigException(SPEC_CONFIG, mapping, "Invalid type found in casting spec: " + parts[1].trim());
                 }
                 m.put(parts[0].trim(), validCastType(type, FieldType.OUTPUT));
             }

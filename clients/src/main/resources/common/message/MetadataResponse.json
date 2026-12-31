@@ -42,7 +42,8 @@
   // by the DescribeCluster API (KIP-700).
   // Version 12 supports topicId.
   // Version 13 supports top-level error code in the response.
-  "validVersions": "0-13",
+  // Version 14 is the same as version 13 (KIP-1313).
+  "validVersions": "0-14",
   "flexibleVersions": "9+",
   "headerVersions": {
     "0-8": "0",
@@ -72,7 +73,7 @@
         "about": "The topic error, or 0 if there was no error." },
       { "name": "Name", "type": "string", "versions": "0+", "mapKey": true, "entityType": "topicName", "nullableVersions": "12+",
         "about": "The topic name. Null for non-existing topics queried by ID. This is never null when ErrorCode is zero. One of Name and TopicId is always populated." },
-      { "name": "TopicId", "type": "uuid", "versions": "10+", "ignorable": true,
+      { "name": "TopicId", "type": "uuid", "versions": "10+", "ignorable": true, "mapKey": true,
         "about": "The topic id. Zero for non-existing topics queried by name. This is never zero when ErrorCode is zero. One of Name and TopicId is always populated." },
       { "name": "IsInternal", "type": "bool", "versions": "1+", "default": "false", "ignorable": true,
         "about": "True if the topic is internal." },

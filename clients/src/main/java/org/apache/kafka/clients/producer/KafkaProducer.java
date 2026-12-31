@@ -467,24 +467,27 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
             String allocationStrategy = config.getString(ProducerConfig.BUFFER_MEMORY_ALLOCATION_STRATEGY_CONFIG)
                     .toLowerCase(Locale.ROOT);
             boolean incremental = ProducerConfig.BUFFER_MEMORY_ALLOCATION_STRATEGY_INCREMENTAL.equals(allocationStrategy);
-            // Use the chunked path only when a batch is at least one full chunk
-            // (batch.size >= CHUNK_SIZE). Below that, a batch can't fill even one chunk, so chunking
-            // would over-reserve and the producer falls back to the full strategy instead.
-            boolean useIncremental = incremental && batchSize >= ChunkedRecordAccumulator.CHUNK_SIZE;
+            // Use the incremental strategy only when a batch is at least one full chunk (batch.size >= CHUNK_SIZE)
+            // and the pool holds at least one chunk (buffer.memory >= CHUNK_SIZE). Below either, the
+            // producer falls back to the full strategy instead, unless that could not allocate even one batch.
+            boolean useIncremental = incremental && batchSize >= ChunkedRecordAccumulator.CHUNK_SIZE
+                    && this.totalMemorySize >= ChunkedRecordAccumulator.CHUNK_SIZE;
+            if (incremental && !useIncremental && batchSize > this.totalMemorySize) {
+                // The full strategy reserves batch.size for every batch, which the pool could never grant.
+                throw new ConfigException(ProducerConfig.BATCH_SIZE_CONFIG + " (" + batchSize + " bytes) must not exceed "
+                        + ProducerConfig.BUFFER_MEMORY_CONFIG + " (" + this.totalMemorySize + " bytes) unless both are at"
+                        + " least the " + ChunkedRecordAccumulator.CHUNK_SIZE + " byte chunk size of the "
+                        + ProducerConfig.BUFFER_MEMORY_ALLOCATION_STRATEGY_INCREMENTAL + " strategy.");
+            }
             if (incremental && !useIncremental) {
-                log.warn("Ignoring {}={} and falling back to {}: {} is {} bytes, below the {} byte chunk size, " +
-                                "so a batch cannot fill a single chunk.",
+                log.warn("Ignoring {}={} and falling back to {}: {} ({} bytes) and {} ({} bytes) must both be " +
+                                "at least the {} byte chunk size.",
                         ProducerConfig.BUFFER_MEMORY_ALLOCATION_STRATEGY_CONFIG,
                         ProducerConfig.BUFFER_MEMORY_ALLOCATION_STRATEGY_INCREMENTAL,
                         ProducerConfig.BUFFER_MEMORY_ALLOCATION_STRATEGY_FULL,
-                        ProducerConfig.BATCH_SIZE_CONFIG, batchSize, ChunkedRecordAccumulator.CHUNK_SIZE);
-            }
-            // The chunked path does not support compression yet (TODO: KAFKA-20579)
-            if (useIncremental && compression.type() != CompressionType.NONE) {
-                throw new ConfigException("The " + ProducerConfig.BUFFER_MEMORY_ALLOCATION_STRATEGY_INCREMENTAL
-                        + " " + ProducerConfig.BUFFER_MEMORY_ALLOCATION_STRATEGY_CONFIG
-                        + " does not support compression yet. " + ProducerConfig.COMPRESSION_TYPE_CONFIG
-                        + " must be set to none.");
+                        ProducerConfig.BATCH_SIZE_CONFIG, batchSize,
+                        ProducerConfig.BUFFER_MEMORY_CONFIG, this.totalMemorySize,
+                        ChunkedRecordAccumulator.CHUNK_SIZE);
             }
             if (useIncremental) {
                 this.accumulator = new ChunkedRecordAccumulator(logContext,
@@ -672,6 +675,7 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
                 transactionalId,
                 transactionTimeoutMs,
                 retryBackoffMs,
+                config.getLong(ProducerConfig.RETRY_BACKOFF_MAX_MS_CONFIG),
                 apiVersions,
                 metadata,
                 enable2PC
@@ -1322,17 +1326,25 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
         // or until maxWaitTimeMs is exceeded. This is necessary in case the metadata
         // is stale and the number of partitions for this topic has increased in the meantime.
         long nowNanos = time.nanoseconds();
-        do {
+        while (true) {
+            // Recheck for usable metadata and choose the wait version atomically with
+            // metadata updates, so a response that arrived after the snapshot above does
+            // not trigger a redundant refresh.
+            ProducerMetadata.RecheckResult result = metadata.recheckOrRequestUpdate(topic, partition, nowMs + elapsed);
+            partitionsCount = result.partitionsCount();
+            if (result.isUsable()) {
+                cluster = result.cluster();
+                elapsed = time.milliseconds() - nowMs;
+                break;
+            }
             if (partition != null) {
                 log.trace("Requesting metadata update for partition {} of topic {}.", partition, topic);
             } else {
                 log.trace("Requesting metadata update for topic {}.", topic);
             }
-            metadata.add(topic, nowMs + elapsed);
-            int version = metadata.requestUpdateForTopic(topic);
             sender.wakeup();
             try {
-                metadata.awaitUpdate(version, time.timer(remainingWaitMs));
+                metadata.awaitUpdate(result.version(), time.timer(remainingWaitMs));
             } catch (TimeoutException ex) {
                 // Rethrow with original maxWaitMs to prevent logging exception with remainingWaitMs
                 final String errorMessage = getErrorMessage(partitionsCount, topic, partition, maxWaitMs);
@@ -1341,7 +1353,6 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
                 }
                 throw new TimeoutException(errorMessage);
             }
-            cluster = metadata.fetch();
             elapsed = time.milliseconds() - nowMs;
             if (elapsed >= maxWaitMs) {
                 final String errorMessage = getErrorMessage(partitionsCount, topic, partition, maxWaitMs);
@@ -1350,10 +1361,8 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
                 }
                 throw new TimeoutException(errorMessage);
             }
-            metadata.maybeThrowExceptionForTopic(topic);
             remainingWaitMs = maxWaitMs - elapsed;
-            partitionsCount = cluster.partitionCountForTopic(topic);
-        } while (partitionsCount == null || (partition != null && partition >= partitionsCount));
+        }
 
         producerMetrics.recordMetadataWait(time.nanoseconds() - nowNanos);
 
@@ -1552,14 +1561,37 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
      * @throws IllegalStateException If telemetry is not enabled ie, config `{@code enable.metrics.push}`
      *                               is set to `{@code false}`.
      * @return The client's instance id used for metrics collection.
+     * @deprecated Since 4.5, to be removed in Kafka 5.0. Use {@link #clientInstanceId()}.
+     */
+    @Deprecated(since = "4.5", forRemoval = true)
+    @Override
+    @SuppressWarnings("removal")
+    public Uuid clientInstanceId(Duration timeout) {
+        if (timeout.isNegative()) {
+            throw new IllegalArgumentException("The timeout cannot be negative.");
+        }
+
+        return clientInstanceId();
+    }
+
+    /**
+     * Determines the client's unique client instance ID used for telemetry. This ID is unique to
+     * this specific client instance and will not change after it is initially generated.
+     * The ID is useful for correlating client operations with telemetry sent to the broker and
+     * to its eventual monitoring destinations.
+     *
+     * @throws KafkaException If an unexpected error occurs while trying to determine the client
+     *                        instance ID, though this error does not necessarily imply the
+     *                        producer client is otherwise unusable.
+     * @return The client's instance id.
      */
     @Override
-    public Uuid clientInstanceId(Duration timeout) {
+    public Uuid clientInstanceId() {
         if (clientTelemetryReporter.isEmpty()) {
             throw new IllegalStateException("Telemetry is not enabled. Set config `" + ProducerConfig.ENABLE_METRICS_PUSH_CONFIG + "` to `true`.");
         }
 
-        return ClientTelemetryUtils.fetchClientInstanceId(clientTelemetryReporter.get(), timeout);
+        return ClientTelemetryUtils.fetchClientInstanceId(clientTelemetryReporter.get());
     }
 
     /**

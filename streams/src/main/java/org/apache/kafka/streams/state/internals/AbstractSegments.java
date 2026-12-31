@@ -47,6 +47,7 @@ public abstract class AbstractSegments<S extends Segment> implements Segments<S>
     private final long segmentInterval;
     private final SimpleDateFormat formatter;
     protected final Position position = Position.emptyPosition();
+    private long flushedNewestSegmentId = -1L;
 
     AbstractSegments(final String name, final long retentionPeriod, final long segmentInterval) {
         this.name = name;
@@ -128,11 +129,25 @@ public abstract class AbstractSegments<S extends Segment> implements Segments<S>
         final File dir = new File(context.stateDir(), name);
         if (dir.exists() && dir.isDirectory()) {
             final String[] list = dir.list();
-            Arrays.stream(list)
-                    .map(segment -> segmentIdFromSegmentName(segment, dir))
-                    .filter(segmentId -> segmentId >= 0)
-                    .sorted() // open segments in the id order
-                    .forEach(segmentId -> getOrCreateSegment(segmentId, context));
+            try {
+                Arrays.stream(list)
+                        .map(segment -> segmentIdFromSegmentName(segment, dir))
+                        .filter(segmentId -> segmentId >= 0)
+                        .sorted() // open segments in the id order
+                        .forEach(segmentId -> getOrCreateSegment(segmentId, context));
+            } catch (final RuntimeException openException) {
+                // The store is not registered yet, so nobody else would close the segments opened so far,
+                // and their RocksDB locks would prevent the next store instance from opening them.
+                for (final S segment : segments.values()) {
+                    try {
+                        segment.close();
+                    } catch (final RuntimeException closeException) {
+                        openException.addSuppressed(closeException);
+                    }
+                }
+                segments.clear();
+                throw openException;
+            }
         } else {
             if (!dir.mkdir()) {
                 throw new ProcessorStateException(String.format("dir %s doesn't exist and cannot be created for segments %s", dir, name));
@@ -184,8 +199,26 @@ public abstract class AbstractSegments<S extends Segment> implements Segments<S>
 
     @Override
     public void commit(final Map<TopicPartition, Long> changelogOffsets) {
+        if (segments.isEmpty()) {
+            return;
+        }
+        // Every segment is its own RocksDB with the WAL disabled, and committedOffset() trusts the newest segment.
+        // So before the newest segment's offset can reach disk, the older segments must flush their writes.
+        // Segments are committed in ascending order, so the newest segment comes last.
+        final long newestId = segments.lastKey();
         for (final S segment : segments.values()) {
             segment.commit(changelogOffsets);
+            if (changelogOffsets.isEmpty()) {
+                // non-logged and corrupted stores commit no offset, so there is nothing to order the flushes against
+                continue;
+            }
+            if (segment.id() != newestId) {
+                segment.flushIfDirty();
+            } else if (newestId != flushedNewestSegmentId && segment.flushIfDirty()) {
+                // flush the newest segment once after it becomes the newest, so that it has an offset on disk
+                // unless the crash happens before its first commit with writes
+                flushedNewestSegmentId = newestId;
+            }
         }
     }
 
@@ -203,13 +236,9 @@ public abstract class AbstractSegments<S extends Segment> implements Segments<S>
         if (segments.isEmpty()) {
             return OffsetCheckpoint.OFFSET_UNKNOWN;
         }
-        for (final S segment : segments.descendingMap().values()) {
-            final Long offset = segment.committedOffset(partition);
-            if (offset != null) {
-                return offset;
-            }
-        }
-        return null;
+        // Only the newest segment's offset counts: an older segment's offset does not cover the newest segment's
+        // writes, which may have been lost.
+        return segments.lastEntry().getValue().committedOffset(partition);
     }
 
     @Override
@@ -218,6 +247,7 @@ public abstract class AbstractSegments<S extends Segment> implements Segments<S>
             segment.close();
         }
         segments.clear();
+        flushedNewestSegmentId = -1L;
     }
 
     protected void cleanupExpiredSegments(final long streamTime) {

@@ -40,11 +40,15 @@
   // the MemberId and MemberEpoch fields. Those are filled in and validated when the new consumer protocol is used.
   //
   // Version 10 adds support for topic ids and removes support for topic names (KIP-848).
-  "validVersions": "1-10",
+  //
+  // Version 11 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "1-11",
   "flexibleVersions": "6+",
   "headerVersions": {
     "0-5": "1",
-    "6+": "2"
+    "6-10": "2",
+    "11+": "3"
   },
   "fields": [
     { "name": "GroupId", "type": "string", "versions": "0-7", "entityType": "groupId",

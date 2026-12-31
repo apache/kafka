@@ -52,6 +52,7 @@ import org.apache.kafka.common.protocol.ApiMessage;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
 import org.apache.kafka.common.protocol.DataOutputStreamWritable;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.protocol.MessageUtil;
 import org.apache.kafka.common.protocol.ObjectSerializationCache;
 import org.apache.kafka.common.record.internal.ControlRecordType;
 import org.apache.kafka.common.record.internal.ControlRecordUtils;
@@ -80,6 +81,7 @@ import org.mockito.Mockito;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -988,12 +990,17 @@ public final class RaftClientTestContext {
         ApiMessage versionedRequest = roundTripApiMessage(request, version);
         RaftRequest.Inbound inboundRequest = new RaftRequest.Inbound(
             channel.listenerName(),
+            InetAddress.getLoopbackAddress(),
             channel.newCorrelationId(),
             version,
             versionedRequest,
             time.milliseconds()
         );
-        client.handle(inboundRequest).whenComplete((response, exception) -> {
+        client.handle(inboundRequest).thenApply(response -> {
+            // The server serializes every response, so check that this one can be serialized
+            MessageUtil.toByteBufferAccessor(response.data(), version);
+            return response;
+        }).whenComplete((response, exception) -> {
             if (exception != null) {
                 uncaughtExceptions.add(exception);
             } else {

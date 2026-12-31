@@ -22,11 +22,14 @@
   // Version 1 adds IncludeSynonyms and removes IsDefault.
   // Version 2 is the same as version 1.
   // Version 4 enables flexible versions.
-  "validVersions": "1-4",
+  // Version 5 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "1-5",
   "flexibleVersions": "4+",
   "headerVersions": {
     "0-3": "1",
-    "4+": "2"
+    "4": "2",
+    "5+": "3"
   },
   "fields": [
     { "name": "Resources", "type": "[]DescribeConfigsResource", "versions": "0+",

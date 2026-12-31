@@ -23,7 +23,9 @@
   //
   // Version 3 adds the per-group ErrorMessage field so the broker can surface a cause
   // string when GROUP_DELETION_FAILED (or any other non-NONE error) is returned for a group.
-  "validVersions": "0-3",
+  //
+  // Version 4 is the same as version 3 (KIP-1313).
+  "validVersions": "0-4",
   "flexibleVersions": "2+",
   "headerVersions": {
     "0-1": "0",

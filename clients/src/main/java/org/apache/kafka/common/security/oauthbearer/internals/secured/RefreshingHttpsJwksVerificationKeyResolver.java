@@ -105,10 +105,9 @@ public class RefreshingHttpsJwksVerificationKeyResolver implements CloseableVeri
         try {
             log.debug("configure started");
             refreshingHttpsJwks.init();
+            isInitialized = true;
         } catch (IOException e) {
             throw new KafkaException(e);
-        } finally {
-            isInitialized = true;
         }
     }
 

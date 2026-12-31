@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.stubbing.OngoingStubbing;
 
 import java.io.Closeable;
@@ -78,7 +79,6 @@ import static java.util.Arrays.asList;
 import static java.util.Collections.emptySet;
 import static org.apache.kafka.common.utils.Utils.diff;
 import static org.apache.kafka.common.utils.Utils.formatAddress;
-import static org.apache.kafka.common.utils.Utils.formatBytes;
 import static org.apache.kafka.common.utils.Utils.getHost;
 import static org.apache.kafka.common.utils.Utils.getPort;
 import static org.apache.kafka.common.utils.Utils.intersection;
@@ -216,18 +216,6 @@ public class UtilsTest {
         assertEquals("mydomain.com:8080", formatAddress("mydomain.com", 8080));
         assertEquals("[::1]:1234", formatAddress("::1", 1234));
         assertEquals("[2001:db8:85a3:8d3:1319:8a2e:370:7348]:5678", formatAddress("2001:db8:85a3:8d3:1319:8a2e:370:7348", 5678));
-    }
-
-    @Test
-    public void testFormatBytes() {
-        assertEquals("-1", formatBytes(-1));
-        assertEquals("0 B", formatBytes(0));
-        assertEquals("1023 B", formatBytes(1023));
-        assertEquals("1 KB", formatBytes(1024));
-        assertEquals("1024 KB", formatBytes((1024 * 1024) - 1));
-        assertEquals("1 MB", formatBytes(1024 * 1024));
-        assertEquals("1.1 MB", formatBytes((long) (1.1 * 1024 * 1024)));
-        assertEquals("10 MB", formatBytes(10 * 1024 * 1024));
     }
 
     @Test
@@ -519,6 +507,36 @@ public class UtilsTest {
         assertEquals(2, map3.size());
         assertEquals("v4", map3.get("k4"));
         assertEquals("v5=vv5=vvv5", map3.get("k5"));
+    }
+
+    @Test
+    public void testSplitMapping() {
+        assertArrayEquals(new String[]{"a"}, Utils.splitMapping("a", "test.config", 1, 2));
+        assertArrayEquals(new String[]{"a", "b"}, Utils.splitMapping("a:b", "test.config", 1, 2));
+    }
+
+    @Test
+    public void testSplitMappingTrailingSeparator() {
+        assertArrayEquals(new String[]{"a"}, Utils.splitMapping("a:", "test.config", 1, 2));
+        assertArrayEquals(new String[]{"a", "b"}, Utils.splitMapping("a:b::", "test.config", 1, 2));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"a, 2, 2", "a:, 2, 2", "a:b:c, 1, 2", ":, 1, 2"})
+    public void testSplitMappingInvalidPartCount(String mapping, int minParts, int maxParts) {
+        ConfigException exception = assertThrows(ConfigException.class,
+                () -> Utils.splitMapping(mapping, "test.config", minParts, maxParts));
+        assertEquals(String.format("Invalid value %s for configuration test.config: The mapping must have between %d and %d parts",
+                mapping, minParts, maxParts), exception.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {":b", " :b"})
+    public void testSplitMappingBlankPart(String mapping) {
+        ConfigException exception = assertThrows(ConfigException.class,
+                () -> Utils.splitMapping(mapping, "test.config", 1, 2));
+        assertEquals("Invalid value " + mapping + " for configuration test.config: Each part of the mapping must not be blank",
+                exception.getMessage());
     }
 
     @Test

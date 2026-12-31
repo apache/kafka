@@ -203,9 +203,9 @@ public final class AssignmentTestUtils {
     public static final TaskId NAMED_TASK_T2_0_0 = new TaskId(0, 0, "topology2");
     public static final TaskId NAMED_TASK_T2_2_0 = new TaskId(2, 0, "topology2");
 
-    public static final Subtopology SUBTOPOLOGY_0 = new Subtopology(0, null);
-    public static final Subtopology SUBTOPOLOGY_1 = new Subtopology(1, null);
-    public static final Subtopology SUBTOPOLOGY_2 = new Subtopology(2, null);
+    public static final Subtopology SUBTOPOLOGY_0 = new Subtopology(0);
+    public static final Subtopology SUBTOPOLOGY_1 = new Subtopology(1);
+    public static final Subtopology SUBTOPOLOGY_2 = new Subtopology(2);
 
     public static final Set<TaskId> EMPTY_TASKS = Set.of();
     public static final Map<TopicPartition, Long> EMPTY_CHANGELOG_END_OFFSETS = new HashMap<>();
@@ -627,7 +627,7 @@ public final class AssignmentTestUtils {
         final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = new HashMap<>();
         for (int i = 0; i < tpSize; i++) {
             for (int j = 0; j < partitionSize; j++) {
-                final Subtopology subtopology = new Subtopology(i, null);
+                final Subtopology subtopology = new Subtopology(i);
                 tasksForTopicGroup.computeIfAbsent(subtopology, k -> new HashSet<>()).add(new TaskId(i, j));
             }
         }
@@ -804,10 +804,10 @@ public final class AssignmentTestUtils {
 
     static Map<Subtopology, Set<TaskId>> getTasksForTopicGroup() {
         return mkMap(
-            mkEntry(new Subtopology(0, null), Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3, TASK_0_4, TASK_0_5, TASK_0_6)),
-            mkEntry(new Subtopology(1, null), Set.of(TASK_1_0, TASK_1_1, TASK_1_2, TASK_1_3)),
-            mkEntry(new Subtopology(2, null), Set.of(TASK_2_0, TASK_2_1, TASK_2_2, TASK_2_3)),
-            mkEntry(new Subtopology(3, null), Set.of(TASK_3_0, TASK_3_1, TASK_3_2))
+            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3, TASK_0_4, TASK_0_5, TASK_0_6)),
+            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1, TASK_1_2, TASK_1_3)),
+            mkEntry(new Subtopology(2), Set.of(TASK_2_0, TASK_2_1, TASK_2_2, TASK_2_3)),
+            mkEntry(new Subtopology(3), Set.of(TASK_3_0, TASK_3_1, TASK_3_2))
         );
     }
 

@@ -49,7 +49,7 @@ public final class ProcessorContextUtils {
                 return changelogTopic;
 
         }
-        return ProcessorStateManager.storeChangelogTopic(prefix, storeName, context.taskId().topologyName());
+        return ProcessorStateManager.storeChangelogTopic(prefix, storeName);
     }
 
     @Deprecated

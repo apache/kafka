@@ -106,7 +106,6 @@ import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.Deserializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.telemetry.internals.ClientTelemetryReporter;
-import org.apache.kafka.common.telemetry.internals.ClientTelemetrySender;
 import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
@@ -1607,6 +1606,22 @@ public class KafkaConsumerTest {
 
         assertEquals(Set.of(topic), consumer.subscription());
         assertEquals(Set.of(tp0), consumer.assignment());
+    }
+
+    @ParameterizedTest
+    @EnumSource(GroupProtocol.class)
+    public void testSubscribeToPatternWithoutListenerKeepsListenerFromSetter(GroupProtocol groupProtocol) {
+        var metadata = createMetadata(subscription);
+        var client = new MockClient(time, metadata);
+        initMetadata(client, Map.of(topic, 1));
+        consumer = newConsumer(groupProtocol, time, client, subscription, metadata, assignor, true, groupInstanceId);
+
+        var listener = mock(RebalanceListener.class);
+        consumer.setRebalanceListener(listener);
+        consumer.subscribe(Pattern.compile(topic));
+
+        subscription.onPartitionsAssigned(Set.of(tp0));
+        verify(listener).onPartitionsAssigned(any(), any());
     }
 
     // NOTE: the assertion path is specific to the CLASSIC consumer.
@@ -4293,10 +4308,31 @@ public void testPollIdleRatio(GroupProtocol groupProtocol) {
         try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
             mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
 
-            ClientTelemetrySender clientTelemetrySender = mock(ClientTelemetrySender.class);
             Uuid expectedUuid = Uuid.randomUuid();
-            when(clientTelemetryReporter.telemetrySender()).thenReturn(clientTelemetrySender);
-            when(clientTelemetrySender.clientInstanceId(any())).thenReturn(Optional.of(expectedUuid));
+            when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
+
+            consumer = newConsumer(props, new StringDeserializer(), new StringDeserializer());
+            Uuid uuid = consumer.clientInstanceId();
+            assertEquals(expectedUuid, uuid);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(GroupProtocol.class)
+    @SuppressWarnings("removal")
+    public void testClientInstanceIdDeprecated(GroupProtocol groupProtocol) {
+        Properties props = new Properties();
+        props.setProperty(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9999");
+        props.setProperty(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name());
+
+        ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
+        clientTelemetryReporter.configure(any());
+
+        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
+            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
+
+            Uuid expectedUuid = Uuid.randomUuid();
+            when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
 
             consumer = newConsumer(props, new StringDeserializer(), new StringDeserializer());
             Uuid uuid = consumer.clientInstanceId(Duration.ofMillis(0));
@@ -4306,6 +4342,7 @@ public void testPollIdleRatio(GroupProtocol groupProtocol) {
 
     @ParameterizedTest
     @EnumSource(GroupProtocol.class)
+    @SuppressWarnings("removal")
     public void testClientInstanceIdInvalidTimeout(GroupProtocol groupProtocol) {
         Properties props = new Properties();
         props.setProperty(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9999");
@@ -4326,7 +4363,7 @@ public void testPollIdleRatio(GroupProtocol groupProtocol) {
         props.setProperty(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name());
 
         consumer = newConsumer(props, new StringDeserializer(), new StringDeserializer());
-        Exception exception = assertThrows(IllegalStateException.class, () -> consumer.clientInstanceId(Duration.ofMillis(0)));
+        Exception exception = assertThrows(IllegalStateException.class, () -> consumer.clientInstanceId());
         assertEquals("Telemetry is not enabled. Set config `enable.metrics.push` to `true`.", exception.getMessage());
     }
 
