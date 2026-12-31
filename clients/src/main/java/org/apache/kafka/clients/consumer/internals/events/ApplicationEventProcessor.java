@@ -325,8 +325,8 @@ public class ApplicationEventProcessor implements EventProcessor<ApplicationEven
     }
 
     /**
-     * Commit all consumed if auto-commit is enabled. Note this will trigger an async commit,
-     * that will not be retried if the commit request fails.
+     * Commit all consumed if auto-commit is enabled. Note this will trigger an async commit. If the
+     * commit request fails with a retriable error, the next auto-commit is sent after the retry backoff.
      */
     private void process(final AssignmentChangeEvent event) {
         Objects.requireNonNull(subscriptions);

@@ -66,6 +66,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
@@ -383,8 +384,8 @@ public class CommitRequestManagerTest {
         assertTrue(commitOffsets.isEmpty());
     }
 
-    // This is the case of the async auto commit sent on calls to assign (async commit that
-    // should not be retried).
+    // This is the case of the async auto commit on the interval failing with a non-retriable
+    // error. It should not be retried before the next interval.
     @Test
     public void testAsyncAutocommitNotRetriedAfterException() {
         long commitInterval = retryBackoffMs * 2;
@@ -400,7 +401,7 @@ public class CommitRequestManagerTest {
             "topic",
             1,
             (short) 1,
-            Errors.COORDINATOR_LOAD_IN_PROGRESS));
+            Errors.OFFSET_METADATA_TOO_LARGE));
 
         // When polling again before the auto-commit interval no request should be generated
         // (making sure we wait for the backoff, to check that the failed request is not being
@@ -566,6 +567,31 @@ public class CommitRequestManagerTest {
         res = commitRequestManager.poll(time.milliseconds());
         assertEquals(1, res.unsentRequests.size());
 
+    }
+
+    /**
+     * The async auto commit request triggered on the interval fails with a retriable error. The
+     * expectation is that the next auto commit is sent after the retry backoff, not after the
+     * whole interval.
+     */
+    @ParameterizedTest
+    @EnumSource(value = Errors.class, names = {"COORDINATOR_LOAD_IN_PROGRESS", "NOT_COORDINATOR", "REQUEST_TIMED_OUT"})
+    public void testAutoCommitAsyncRetriesAfterBackoffOnRetriableError(Errors error) {
+        long commitInterval = retryBackoffMs * 2;
+        CommitRequestManager commitRequestManager = create(true, commitInterval);
+        time.sleep(commitInterval);
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(mockedNode));
+        TopicPartition t1p = new TopicPartition("topic1", 0);
+        subscriptionState.assignFromUser(singleton(t1p));
+        subscriptionState.seek(t1p, 10);
+
+        commitRequestManager.updateTimerAndMaybeCommit(time.milliseconds());
+        completeOffsetCommitRequestWithError(commitRequestManager, error);
+
+        time.sleep(retryBackoffMs);
+        commitRequestManager.updateTimerAndMaybeCommit(time.milliseconds());
+        NetworkClientDelegate.PollResult res = commitRequestManager.poll(time.milliseconds());
+        assertEquals(1, res.unsentRequests.size(), "Auto commit should be retried after the retry backoff");
     }
 
     @Test
