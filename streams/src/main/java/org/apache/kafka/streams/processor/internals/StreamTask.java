@@ -1064,6 +1064,9 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
             maybeFlushTerminalE2ELatency(time.milliseconds());
             processorContext.setCurrentNode(null);
         }
+
+        // set here, and not after all punctuations of the task, so that a commit right after this punctuation includes it
+        commitNeeded = true;
     }
 
     private StreamsException createStreamsException(final String processorName, final Throwable cause) {
@@ -1289,6 +1292,14 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
      * @throws TaskMigratedException if the task producer got fenced (EOS only)
      */
     public boolean maybePunctuateStreamTime() {
+        return maybePunctuateStreamTime(() -> { });
+    }
+
+    /**
+     * @param afterPunctuation called after each punctuation
+     * @throws TaskMigratedException if the task producer got fenced (EOS only)
+     */
+    boolean maybePunctuateStreamTime(final Runnable afterPunctuation) {
         final long streamTime = partitionGroup.streamTime();
 
         // if the timestamp is not known yet, meaning there is not enough data accumulated
@@ -1296,13 +1307,7 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
         if (streamTime == RecordQueue.UNKNOWN) {
             return false;
         } else {
-            final boolean punctuated = streamTimePunctuationQueue.maybePunctuate(streamTime, PunctuationType.STREAM_TIME, this);
-
-            if (punctuated) {
-                commitNeeded = true;
-            }
-
-            return punctuated;
+            return streamTimePunctuationQueue.maybePunctuate(streamTime, PunctuationType.STREAM_TIME, this, afterPunctuation);
         }
     }
 
@@ -1319,15 +1324,17 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
      * @throws TaskMigratedException if the task producer got fenced (EOS only)
      */
     public boolean maybePunctuateSystemTime() {
+        return maybePunctuateSystemTime(() -> { });
+    }
+
+    /**
+     * @param afterPunctuation called after each punctuation
+     * @throws TaskMigratedException if the task producer got fenced (EOS only)
+     */
+    boolean maybePunctuateSystemTime(final Runnable afterPunctuation) {
         final long systemTime = time.milliseconds();
 
-        final boolean punctuated = systemTimePunctuationQueue.maybePunctuate(systemTime, PunctuationType.WALL_CLOCK_TIME, this);
-
-        if (punctuated) {
-            commitNeeded = true;
-        }
-
-        return punctuated;
+        return systemTimePunctuationQueue.maybePunctuate(systemTime, PunctuationType.WALL_CLOCK_TIME, this, afterPunctuation);
     }
 
     public boolean canPunctuateSystemTime() {
