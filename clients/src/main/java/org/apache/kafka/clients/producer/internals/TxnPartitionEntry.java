@@ -155,11 +155,13 @@ class TxnPartitionEntry {
         completedSequencesAheadOfOldestInflight.clear();
     }
 
-    int maybeUpdateLastAckedSequence(int sequence) {
-        if (sequence > lastAckedSequence) {
-            lastAckedSequence = sequence;
-            return sequence;
-        }
+    int maybeUpdateLastAckedSequence(ProducerBatch batch) {
+        // A batch which expired before the sequences were restarted may still be acknowledged afterwards. Its sequence
+        // belongs to the previous producer id and epoch, so it must not be mixed with the current sequences.
+        boolean hasCurrentProducerIdAndEpoch = batch.producerId() == producerIdAndEpoch.producerId &&
+            batch.producerEpoch() == producerIdAndEpoch.epoch;
+        if (hasCurrentProducerIdAndEpoch && batch.lastSequence() > lastAckedSequence)
+            lastAckedSequence = batch.lastSequence();
         return lastAckedSequence;
     }
 
