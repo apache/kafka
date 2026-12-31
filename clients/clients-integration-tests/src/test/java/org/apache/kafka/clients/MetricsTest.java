@@ -29,6 +29,7 @@ import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.errors.InvalidTopicException;
+import org.apache.kafka.common.errors.SaslAuthenticationException;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.security.authenticator.TestJaasConfig;
 import org.apache.kafka.common.test.ClusterInstance;
@@ -44,26 +45,20 @@ import org.apache.kafka.server.log.remote.storage.RemoteStorageMetrics;
 import org.apache.kafka.server.metrics.KafkaYammerMetrics;
 import org.apache.kafka.test.TestUtils;
 
-import com.yammer.metrics.core.Gauge;
-import com.yammer.metrics.core.Histogram;
-import com.yammer.metrics.core.Meter;
-
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
 
+import static org.apache.kafka.server.util.ServerTestUtils.yammerMetricValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 @ClusterTestDefaults(
     types = Type.KRAFT,
-    brokers = 1,
     serverProperties = {
         @ClusterConfigProperty(key = ServerLogConfigs.AUTO_CREATE_TOPICS_ENABLE_CONFIG, value = "false")
     }
@@ -159,7 +154,7 @@ public class MetricsTest {
     }
 
     // Create a producer that fails authentication to verify authentication failure metrics
-    private void generateAuthenticationFailure(TopicPartition tp) throws InterruptedException {
+    private void generateAuthenticationFailure(TopicPartition tp) {
         Map<String, Object> producerOverrides = Map.of(
             ProducerConfig.ACKS_CONFIG, "0",
             ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 1000,
@@ -169,11 +164,7 @@ public class MetricsTest {
 
         try (var producer = cluster.<byte[], byte[]>producer(producerOverrides)) {
             var record = new ProducerRecord<>(tp.topic(), tp.partition(), "key".getBytes(StandardCharsets.UTF_8), "value".getBytes(StandardCharsets.UTF_8));
-            try {
-                producer.send(record).get();
-            } catch (ExecutionException ignored) {
-                // Authentication failure is expected.
-            }
+            TestUtils.assertFutureThrows(SaslAuthenticationException.class, producer.send(record));
         }
     }
 
@@ -191,15 +182,10 @@ public class MetricsTest {
             .filter(metricName -> !producerExclusions.contains(metricName.name()))
             .forEach(rateMetricName -> verifyCumulativeCount(rateMetricName, producerMetricNames));
 
-        verifyClientMetricRecorded("records-consumed-rate", consumer.metrics());
-        verifyClientMetricRecorded("records-consumed-total", consumer.metrics());
-        verifyClientMetricRecorded("record-send-rate", producer.metrics());
-        verifyClientMetricRecorded("record-send-total", producer.metrics());
-    }
-
-    private void verifyClientMetricRecorded(String name, Map<MetricName, ? extends Metric> metrics) {
-        double value = maxKafkaMetricValue(name, metrics, Optional.empty());
-        assertTrue(value > 0.0, "Client metric not recorded correctly for " + name + " value " + value);
+        verifyKafkaMetricRecorded("records-consumed-rate", consumer.metrics(), "Consumer", Optional.empty());
+        verifyKafkaMetricRecorded("records-consumed-total", consumer.metrics(), "Consumer", Optional.empty());
+        verifyKafkaMetricRecorded("record-send-rate", producer.metrics(), "Producer", Optional.empty());
+        verifyKafkaMetricRecorded("record-send-total", producer.metrics(), "Producer", Optional.empty());
     }
 
     private void verifyCumulativeCount(MetricName rateMetricName, Set<MetricName> allMetricNames) {
@@ -213,7 +199,9 @@ public class MetricsTest {
 
     private void verifyClientVersionMetrics(Map<MetricName, ? extends Metric> metrics, String entity) {
         for (String name : List.of("commit-id", "version")) {
-            List<Metric> matchingMetrics = findKafkaMetrics(name, metrics, Optional.empty());
+            var matchingMetrics = metrics.values().stream()
+                .filter(metric -> metric.metricName().name().equals(name))
+                .toList();
             assertEquals(1, matchingMetrics.size());
             Metric metric = matchingMetrics.get(0);
             assertTrue(metric.metricValue() instanceof String value && !value.isEmpty(),
@@ -224,13 +212,14 @@ public class MetricsTest {
 
     private void verifyBrokerAuthenticationMetrics(KafkaBroker server) throws InterruptedException {
         Map<MetricName, ? extends Metric> metrics = server.metrics().metrics();
+        var group = Optional.of("socket-server-metrics");
         TestUtils.waitForCondition(
-            () -> maxSocketServerMetricValue("failed-authentication-total", metrics) > 0,
+            () -> maxKafkaMetricValue("failed-authentication-total", metrics, group) > 0,
             "failed-authentication-total not updated");
-        verifyBrokerMetricRecorded("successful-authentication-rate", metrics);
-        verifyBrokerMetricRecorded("successful-authentication-total", metrics);
-        verifyBrokerMetricRecorded("failed-authentication-rate", metrics);
-        verifyBrokerMetricRecorded("failed-authentication-total", metrics);
+        verifyKafkaMetricRecorded("successful-authentication-rate", metrics, "Broker", group);
+        verifyKafkaMetricRecorded("successful-authentication-total", metrics, "Broker", group);
+        verifyKafkaMetricRecorded("failed-authentication-rate", metrics, "Broker", group);
+        verifyKafkaMetricRecorded("failed-authentication-total", metrics, "Broker", group);
     }
 
     private void verifyBrokerMessageMetrics(int recordSize) {
@@ -239,8 +228,8 @@ public class MetricsTest {
         double tempBytes = verifyYammerMetricRecorded(requestMetricsPrefix + ",name=TemporaryMemoryBytes,request=Produce");
         assertTrue(tempBytes >= recordSize, "Unexpected temporary memory size requestBytes " + requestBytes + " tempBytes " + tempBytes);
 
-        verifyYammerMetricRecorded(requestMetricsPrefix + ",name=RequestBytes,request=Fetch");
-        assertEquals(0.0, yammerMetricValue(requestMetricsPrefix + ",name=TemporaryMemoryBytes,request=Fetch"), "Unexpected Fetch TemporaryMemoryBytes");
+        verifyYammerMetricRecorded(requestMetricsPrefix + ",name=RequestBytes,request=FetchConsumer");
+        assertEquals(0.0, yammerMetricValue(requestMetricsPrefix + ",name=TemporaryMemoryBytes,request=Fetch").doubleValue(), "Unexpected Fetch TemporaryMemoryBytes");
 
         // request size recorded for all request types, check one
         verifyYammerMetricRecorded(requestMetricsPrefix + ",name=RequestBytes,request=Metadata");
@@ -252,11 +241,7 @@ public class MetricsTest {
         verifyYammerMetricRecorded(errorMetricPrefix + ",request=Metadata,error=NONE");
 
         try (var consumer = cluster.<byte[], byte[]>consumer(consumerOverrides)) {
-            try {
-                consumer.partitionsFor("12{}!");
-            } catch (InvalidTopicException ignored) {
-                // Expected for an invalid topic.
-            }
+            assertThrows(InvalidTopicException.class, () -> consumer.partitionsFor("12{}!"));
             verifyYammerMetricRecorded(errorMetricPrefix + ",request=Metadata,error=INVALID_TOPIC_EXCEPTION");
 
             // Check that error metrics are registered dynamically
@@ -275,55 +260,23 @@ public class MetricsTest {
             .count();
     }
 
-    private List<Metric> findKafkaMetrics(String name, Map<MetricName, ? extends Metric> metrics, Optional<String> group) {
-        List<Metric> matchingMetrics = metrics.entrySet().stream()
-            .filter(entry -> entry.getKey().name().equals(name) && group.map(g -> g.equals(entry.getKey().group())).orElse(true))
-            .map(Map.Entry::getValue)
-            .collect(Collectors.toList());
-        assertFalse(matchingMetrics.isEmpty(), "Metric not found " + name);
-        return matchingMetrics;
-    }
-
-    private double maxSocketServerMetricValue(String name, Map<MetricName, ? extends Metric> metrics) {
-        // Use max value of all matching metrics since Selector metrics are recorded for each Processor
-        return maxKafkaMetricValue(name, metrics, Optional.of("socket-server-metrics"));
+    private void verifyKafkaMetricRecorded(String name, Map<MetricName, ? extends Metric> metrics,
+                                           String entity, Optional<String> group) {
+        double value = maxKafkaMetricValue(name, metrics, group);
+        assertTrue(value > 0.0, entity + " metric not recorded correctly for " + name + " value " + value);
     }
 
     private double maxKafkaMetricValue(String name, Map<MetricName, ? extends Metric> metrics, Optional<String> group) {
-        return findKafkaMetrics(name, metrics, group).stream()
-            .mapToDouble(metric -> (Double) metric.metricValue())
+        // Selector metrics are recorded for each processor, so use the maximum across matches.
+        return metrics.entrySet().stream()
+            .filter(entry -> entry.getKey().name().equals(name) && group.map(g -> g.equals(entry.getKey().group())).orElse(true))
+            .mapToDouble(entry -> (Double) entry.getValue().metricValue())
             .max()
-            .orElse(0.0);
-    }
-
-    private void verifyBrokerMetricRecorded(String name, Map<MetricName, ? extends Metric> metrics) {
-        double value = maxSocketServerMetricValue(name, metrics);
-        assertTrue(value > 0.0, "Broker metric not recorded correctly for " + name + " value " + value);
-    }
-
-    private com.yammer.metrics.core.Metric yammerMetric(String name) {
-        return KafkaYammerMetrics.defaultRegistry().allMetrics().entrySet().stream()
-            .filter(entry -> entry.getKey().getMBeanName().endsWith(name))
-            .map(Map.Entry::getValue)
-            .findFirst()
-            .orElseThrow(() -> new AssertionError("Unable to find broker metric " + name));
-    }
-
-    private double yammerMetricValue(String name) {
-        var metric = yammerMetric(name);
-        if (metric instanceof Meter meter) {
-            return meter.count();
-        } else if (metric instanceof Histogram histogram) {
-            return histogram.max();
-        } else if (metric instanceof Gauge<?> gauge) {
-            return ((Number) gauge.value()).doubleValue();
-        } else {
-            return fail("Unexpected broker metric of class " + metric.getClass());
-        }
+            .orElseThrow(() -> new AssertionError("Metric not found " + name));
     }
 
     private double verifyYammerMetricRecorded(String name) {
-        double metricValue = yammerMetricValue(name);
+        double metricValue = yammerMetricValue(name).doubleValue();
         assertTrue(metricValue > 0, "Broker metric not recorded correctly for " + name + " value " + metricValue);
         return metricValue;
     }

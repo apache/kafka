@@ -27,7 +27,11 @@ import org.apache.kafka.server.metrics.KafkaYammerMetrics;
 import org.apache.kafka.test.TestUtils;
 
 import com.yammer.metrics.core.Gauge;
+import com.yammer.metrics.core.Histogram;
+import com.yammer.metrics.core.Meter;
+import com.yammer.metrics.core.Metric;
 
+import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
@@ -43,18 +47,27 @@ public final class ServerTestUtils {
     }
 
     /**
-     * Fetch the gauge value from the yammer metrics.
+     * Return the gauge value, meter count or histogram maximum for a Yammer metric.
      *
-     * @param name The name of the metric.
-     * @return The gauge value as a number.
+     * @param name Full MBean name or a substring of it.
      */
     public static Number yammerMetricValue(String name) {
-        Gauge<?> gauge = (Gauge<?>) KafkaYammerMetrics.defaultRegistry().allMetrics().entrySet().stream()
-            .filter(e -> e.getKey().getMBeanName().contains(name))
+        var metrics = KafkaYammerMetrics.defaultRegistry().allMetrics().entrySet();
+        // Prefer an exact match since Fetch is also a prefix of FetchConsumer and FetchFollower.
+        Metric metric = metrics.stream()
+            .filter(entry -> entry.getKey().getMBeanName().equals(name))
             .findFirst()
-            .orElseThrow()
+            .or(() -> metrics.stream().filter(entry -> entry.getKey().getMBeanName().contains(name)).findFirst())
+            .orElseThrow(() -> new NoSuchElementException("Unable to find Yammer metric " + name))
             .getValue();
-        return (Number) gauge.value();
+        if (metric instanceof Gauge<?> gauge) {
+            return (Number) gauge.value();
+        } else if (metric instanceof Meter meter) {
+            return meter.count();
+        } else if (metric instanceof Histogram histogram) {
+            return histogram.max();
+        }
+        throw new IllegalArgumentException("Unexpected metric type " + metric.getClass() + " for " + name);
     }
 
     /**
