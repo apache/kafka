@@ -22,6 +22,7 @@ import org.apache.kafka.timeline.SnapshotRegistry;
 import org.apache.kafka.timeline.TimelineHashMap;
 import org.apache.kafka.timeline.TimelineHashSet;
 
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
@@ -128,6 +129,17 @@ public class MockCoordinatorShard implements CoordinatorShard<String> {
             .stream()
             .sorted(Comparator.comparingLong(record -> record.offset))
             .toList();
+    }
+
+    /**
+     * @return The records as of the snapshot at the given epoch, e.g. what a read at the
+     *         last committed offset sees.
+     */
+    List<RecordAndMetadata> fullRecords(long epoch) {
+        List<RecordAndMetadata> result = new ArrayList<>();
+        records.iterator(epoch).forEachRemaining(result::add);
+        result.sort(Comparator.comparingLong(record -> record.offset));
+        return result;
     }
 
     CoordinatorTimer<String> timer() {

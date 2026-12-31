@@ -883,6 +883,14 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
         }
 
         /**
+         * @return The offset of the next record to append: the next offset of the current batch,
+         *         or the last written offset if there is no current batch.
+         */
+        private long nextOffset() {
+            return currentBatch != null ? currentBatch.nextOffset : coordinator.lastWrittenOffset();
+        }
+
+        /**
          * Completes the given event once all pending writes are completed.
          *
          * @param event             The event to complete once all pending
@@ -1329,6 +1337,12 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
             try {
                 // Get the context of the coordinator or fail if the coordinator is not in active state.
                 withActiveContextOrThrow(tp, context -> {
+                    // The operation may change the state machine directly, besides replaying its
+                    // records. These changes must come after the snapshot the batch of its records
+                    // starts at, even if the pending batch is written before they are appended.
+                    long offset = context.nextOffset();
+                    context.coordinator.beginWrite(offset);
+
                     // Execute the operation.
                     result = op.generateRecordsAndResult(context.coordinator.coordinator());
 
@@ -1342,6 +1356,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
                         result.isAtomic(),
                         this
                     );
+                    context.coordinator.endWrite(offset, context.nextOffset());
 
                     // If the operation is not done, create an operation timeout.
                     if (!future.isDone()) {

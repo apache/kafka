@@ -5644,6 +5644,296 @@ public class CoordinatorRuntimeTest {
         assertEquals("response1", write1.get(5, TimeUnit.SECONDS));
     }
 
+    /**
+     * Builds a runtime with a 10ms append linger time, so that writes accumulate in a pending
+     * batch until the timer is advanced.
+     */
+    private static CoordinatorRuntime<MockCoordinatorShard, String> runtimeWithLinger(
+        MockTimer timer,
+        PartitionWriter writer,
+        Serializer<String> serializer,
+        Compression compression
+    ) {
+        return new CoordinatorRuntime.Builder<MockCoordinatorShard, String>()
+            .withTime(timer.time())
+            .withTimer(timer)
+            .withWriteTimeout(Duration.ofMillis(30))
+            .withLoader(new MockCoordinatorLoader())
+            .withEventProcessor(new DirectEventProcessor())
+            .withPartitionWriter(writer)
+            .withCoordinatorShardBuilderSupplier(new MockCoordinatorShardBuilderSupplier())
+            .withCoordinatorRuntimeMetrics(mock(CoordinatorRuntimeMetrics.class))
+            .withCoordinatorMetrics(mock(CoordinatorMetrics.class))
+            .withCompression(compression)
+            .withSerializer(serializer)
+            .withAppendLingerMs(OptionalInt.of(10))
+            .withExecutorService(mock(ExecutorService.class))
+            .withCachedBufferMaxBytesSupplier(() -> CACHED_BUFFER_MAX_BYTES)
+            .build();
+    }
+
+    /**
+     * A write operation which applies its record to the state machine directly and returns it
+     * with replayRecords set to false, like the group coordinator does when it converts a group.
+     */
+    private static CoordinatorRuntime.CoordinatorWriteOperation<MockCoordinatorShard, String, String> nonReplayingWrite(
+        long offset,
+        long producerId,
+        short producerEpoch,
+        String record,
+        String response
+    ) {
+        return state -> {
+            state.replay(offset, producerId, producerEpoch, record);
+            return new CoordinatorResult<>(List.of(record), response, null, false);
+        };
+    }
+
+    /**
+     * @return Random lowercase letters, which gzip compresses to more than half their size.
+     */
+    private static String poorlyCompressibleString(int length) {
+        Random random = new Random(42);
+        char[] payload = new char[length];
+        for (int i = 0; i < payload.length; i++) {
+            payload[i] = (char) ('a' + random.nextInt(26));
+        }
+        return new String(payload);
+    }
+
+    @Test
+    public void testLargeNonReplayingWriteIsRevertedWhenItsBatchFails() throws Exception {
+        MockTimer timer = new MockTimer();
+        MockPartitionWriter writer = new MockPartitionWriter();
+        Compression compression = Compression.gzip().build();
+        CoordinatorRuntime<MockCoordinatorShard, String> runtime =
+            runtimeWithLinger(timer, writer, new StringSerializer(), compression);
+
+        // Schedule the loading.
+        runtime.scheduleLoadOperation(TP, 10);
+        CoordinatorRuntime<MockCoordinatorShard, String>.CoordinatorContext ctx = runtime.contextOrThrow(TP);
+        int maxBatchSize = writer.config(TP).maxMessageSize();
+
+        // Write #1 with 2 records of a quarter of the max batch size each. The batch is about
+        // half full.
+        List<String> records = Stream.of("1", "2").map(c -> c.repeat(maxBatchSize / 4)).toList();
+        long firstBatchTimestamp = timer.time().milliseconds();
+        CompletableFuture<String> write1 = runtime.scheduleWriteOperation("write#1", TP,
+            state -> new CoordinatorResult<>(records, "response1"));
+        assertNotNull(ctx.currentBatch);
+
+        // Write #2 applies a large record of poorly compressible data directly. The record does
+        // not fit in the pending batch, so the pending batch is flushed. It does not fit in a
+        // new batch either, so the new batch fails with RecordTooLargeException.
+        String largeRecord = poorlyCompressibleString(3 * maxBatchSize);
+        CompletableFuture<String> write2 = runtime.scheduleWriteOperation("write#2", TP,
+            nonReplayingWrite(2, RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_EPOCH, largeRecord, "response2"));
+        assertFutureThrows(RecordTooLargeException.class, write2);
+
+        // The pending batch was written.
+        assertEquals(2L, ctx.coordinator.lastWrittenOffset());
+        assertEquals(List.of(records(firstBatchTimestamp, compression, records)), writer.entries(TP));
+
+        // KAFKA-20912: The change of write #2 was applied before the pending batch was flushed,
+        // but it belongs to the failed batch, so it is reverted.
+        List<MockCoordinatorShard.RecordAndMetadata> expected = List.of(
+            new MockCoordinatorShard.RecordAndMetadata(0, records.get(0)),
+            new MockCoordinatorShard.RecordAndMetadata(1, records.get(1))
+        );
+        assertEquals(expected, ctx.coordinator.coordinator().fullRecords());
+        assertEquals(expected, ctx.coordinator.coordinator().fullRecords(2L));
+
+        // Commit and verify that write #1 is completed.
+        writer.commit(TP);
+        assertEquals("response1", write1.get(5, TimeUnit.SECONDS));
+        assertEquals(expected, ctx.coordinator.coordinator().fullRecords());
+    }
+
+    @Test
+    public void testLargeNonReplayingWriteIsNotPartOfThePendingBatch() throws Exception {
+        MockTimer timer = new MockTimer();
+        MockPartitionWriter writer = new MockPartitionWriter();
+        Compression compression = Compression.gzip().build();
+        CoordinatorRuntime<MockCoordinatorShard, String> runtime =
+            runtimeWithLinger(timer, writer, new StringSerializer(), compression);
+
+        // Schedule the loading.
+        runtime.scheduleLoadOperation(TP, 10);
+        CoordinatorRuntime<MockCoordinatorShard, String>.CoordinatorContext ctx = runtime.contextOrThrow(TP);
+        int maxBatchSize = writer.config(TP).maxMessageSize();
+
+        // Write #1 with 2 records of a quarter of the max batch size each. The batch is about
+        // half full.
+        List<String> records = Stream.of("1", "2").map(c -> c.repeat(maxBatchSize / 4)).toList();
+        long firstBatchTimestamp = timer.time().milliseconds();
+        CompletableFuture<String> write1 = runtime.scheduleWriteOperation("write#1", TP,
+            state -> new CoordinatorResult<>(records, "response1"));
+        assertNotNull(ctx.currentBatch);
+
+        // Write #2 applies a large record of highly compressible data directly. The record does
+        // not fit in the pending batch uncompressed, so the pending batch is flushed and the
+        // record goes into a new batch, which is flushed immediately because it is full.
+        String largeRecord = "a".repeat(3 * maxBatchSize);
+        long secondBatchTimestamp = timer.time().milliseconds();
+        CompletableFuture<String> write2 = runtime.scheduleWriteOperation("write#2", TP,
+            nonReplayingWrite(2, RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_EPOCH, largeRecord, "response2"));
+
+        // Both batches were written.
+        assertEquals(3L, ctx.coordinator.lastWrittenOffset());
+        assertEquals(List.of(
+            records(firstBatchTimestamp, compression, records),
+            records(secondBatchTimestamp, compression, largeRecord)
+        ), writer.entries(TP));
+        assertEquals(List.of(
+            new MockCoordinatorShard.RecordAndMetadata(0, records.get(0)),
+            new MockCoordinatorShard.RecordAndMetadata(1, records.get(1)),
+            new MockCoordinatorShard.RecordAndMetadata(2, largeRecord)
+        ), ctx.coordinator.coordinator().fullRecords());
+
+        // KAFKA-20912: The first batch only has the records of write #1, so the state as of its
+        // end, which reads see once it is committed, does not have the change of write #2.
+        assertEquals(List.of(
+            new MockCoordinatorShard.RecordAndMetadata(0, records.get(0)),
+            new MockCoordinatorShard.RecordAndMetadata(1, records.get(1))
+        ), ctx.coordinator.coordinator().fullRecords(2L));
+
+        // Commit and verify that the writes are completed.
+        writer.commit(TP);
+        assertEquals("response1", write1.get(5, TimeUnit.SECONDS));
+        assertEquals("response2", write2.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void testTransactionalNonReplayingWriteIsRevertedWhenItsBatchFails() throws Exception {
+        MockTimer timer = new MockTimer();
+        // The first write to the log succeeds and the second one fails.
+        MockPartitionWriter writer = new MockPartitionWriter(1);
+        CoordinatorRuntime<MockCoordinatorShard, String> runtime =
+            runtimeWithLinger(timer, writer, new StringSerializer(), Compression.NONE);
+
+        // Schedule the loading.
+        runtime.scheduleLoadOperation(TP, 10);
+        CoordinatorRuntime<MockCoordinatorShard, String>.CoordinatorContext ctx = runtime.contextOrThrow(TP);
+
+        // Write #1 opens a batch.
+        long batchTimestamp = timer.time().milliseconds();
+        CompletableFuture<String> write1 = runtime.scheduleWriteOperation("write#1", TP,
+            state -> new CoordinatorResult<>(List.of("record1"), "response1"));
+        assertNotNull(ctx.currentBatch);
+
+        // Transactional write #2 applies its change directly. The pending batch is flushed
+        // before the transactional batch, which fails.
+        CompletableFuture<String> write2 = runtime.scheduleTransactionalWriteOperation(
+            "write#2",
+            TP,
+            "transactional-id",
+            100L,
+            (short) 50,
+            nonReplayingWrite(1, 100L, (short) 50, "record2", "response2"),
+            TXN_OFFSET_COMMIT_LATEST_VERSION
+        );
+        assertFutureThrows(KafkaException.class, write2);
+
+        // The pending batch was written.
+        assertEquals(1L, ctx.coordinator.lastWrittenOffset());
+        assertEquals(List.of(records(batchTimestamp, "record1")), writer.entries(TP));
+
+        // KAFKA-20912: The change of write #2 is reverted.
+        assertEquals(Set.of(), ctx.coordinator.coordinator().pendingRecords(100L));
+        assertEquals(List.of(
+            new MockCoordinatorShard.RecordAndMetadata(0, "record1")
+        ), ctx.coordinator.coordinator().fullRecords());
+
+        // Commit and verify that write #1 is completed.
+        writer.commit(TP);
+        assertEquals("response1", write1.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void testWriteOperationsLeaveNoSnapshotsWithinThePendingBatch() throws Exception {
+        MockTimer timer = new MockTimer();
+        MockPartitionWriter writer = new MockPartitionWriter();
+        CoordinatorRuntime<MockCoordinatorShard, String> runtime =
+            runtimeWithLinger(timer, writer, new StringSerializer(), Compression.NONE);
+
+        // Schedule the loading.
+        runtime.scheduleLoadOperation(TP, 10);
+        CoordinatorRuntime<MockCoordinatorShard, String>.CoordinatorContext ctx = runtime.contextOrThrow(TP);
+
+        // Write #1 opens a batch. Writes #2, #3 and #4 join it: write #2 applies its change
+        // directly, write #3 fails and write #4 has no records.
+        long batchTimestamp = timer.time().milliseconds();
+        CompletableFuture<String> write1 = runtime.scheduleWriteOperation("write#1", TP,
+            state -> new CoordinatorResult<>(List.of("record1"), "response1"));
+        CompletableFuture<String> write2 = runtime.scheduleWriteOperation("write#2", TP,
+            nonReplayingWrite(1, RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_EPOCH, "record2", "response2"));
+        CompletableFuture<String> write3 = runtime.scheduleWriteOperation("write#3", TP, state -> {
+            throw new IllegalStateException("write#3 failed");
+        });
+        CompletableFuture<String> write4 = runtime.scheduleWriteOperation("write#4", TP,
+            state -> new CoordinatorResult<>(List.of(), "response4"));
+        assertFutureThrows(IllegalStateException.class, write3);
+
+        // The batch is pending. Besides the snapshot at the last written offset, there is only
+        // the savepoint at the next offset of the batch, kept by writes #3 and #4 since they
+        // appended no records.
+        assertEquals(List.of(0L, 2L), ctx.coordinator.snapshotRegistry().epochsList());
+
+        // Flush the batch. There is a snapshot at its end.
+        timer.advanceClock(11);
+        assertEquals(List.of(records(batchTimestamp, "record1", "record2")), writer.entries(TP));
+        assertEquals(List.of(0L, 2L), ctx.coordinator.snapshotRegistry().epochsList());
+        assertEquals(List.of(
+            new MockCoordinatorShard.RecordAndMetadata(0, "record1"),
+            new MockCoordinatorShard.RecordAndMetadata(1, "record2")
+        ), ctx.coordinator.coordinator().fullRecords());
+
+        // Commit and verify that the writes are completed.
+        writer.commit(TP);
+        assertEquals("response1", write1.get(5, TimeUnit.SECONDS));
+        assertEquals("response2", write2.get(5, TimeUnit.SECONDS));
+        assertEquals("response4", write4.get(5, TimeUnit.SECONDS));
+        assertEquals(List.of(2L), ctx.coordinator.snapshotRegistry().epochsList());
+    }
+
+    @Test
+    public void testSavepointWithinAWrittenBatchIsDeletedOnceCommitted() throws Exception {
+        MockTimer timer = new MockTimer();
+        MockPartitionWriter writer = new MockPartitionWriter();
+        CoordinatorRuntime<MockCoordinatorShard, String> runtime =
+            runtimeWithLinger(timer, writer, new StringSerializer(), Compression.NONE);
+
+        // Schedule the loading.
+        runtime.scheduleLoadOperation(TP, 10);
+        CoordinatorRuntime<MockCoordinatorShard, String>.CoordinatorContext ctx = runtime.contextOrThrow(TP);
+
+        // Write #1 opens a batch.
+        CompletableFuture<String> write1 = runtime.scheduleWriteOperation("write#1", TP,
+            state -> new CoordinatorResult<>(List.of("record1"), "response1"));
+        assertNotNull(ctx.currentBatch);
+
+        // The linger time passes before the linger timer fires. Write #2 joins the batch, which
+        // is written once its record is appended. The savepoint of write #2 is kept within the
+        // written batch.
+        timer.time().sleep(10);
+        CompletableFuture<String> write2 = runtime.scheduleWriteOperation("write#2", TP,
+            state -> new CoordinatorResult<>(List.of("record2"), "response2"));
+        assertNull(ctx.currentBatch);
+        assertEquals(1, writer.entries(TP).size());
+        assertEquals(2L, ctx.coordinator.lastWrittenOffset());
+        assertEquals(List.of(0L, 1L, 2L), ctx.coordinator.snapshotRegistry().epochsList());
+
+        // Commit and verify that the writes are completed. The savepoint is deleted.
+        writer.commit(TP);
+        assertEquals("response1", write1.get(5, TimeUnit.SECONDS));
+        assertEquals("response2", write2.get(5, TimeUnit.SECONDS));
+        assertEquals(List.of(2L), ctx.coordinator.snapshotRegistry().epochsList());
+        assertEquals(List.of(
+            new MockCoordinatorShard.RecordAndMetadata(0, "record1"),
+            new MockCoordinatorShard.RecordAndMetadata(1, "record2")
+        ), ctx.coordinator.coordinator().fullRecords());
+    }
+
     @Test
     public void testRecordEventPurgatoryTime() throws Exception {
         Duration writeTimeout = Duration.ofMillis(1000);

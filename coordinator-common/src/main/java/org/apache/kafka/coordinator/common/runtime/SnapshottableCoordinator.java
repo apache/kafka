@@ -96,6 +96,35 @@ public class SnapshottableCoordinator<S extends CoordinatorShard<U>, U> implemen
     }
 
     /**
+     * Begins a write operation. Besides replaying its records, a write operation may change
+     * the state machine directly. This takes a savepoint, a snapshot at the offset of its first
+     * record, so that these changes come after the snapshot the batch of its records starts at,
+     * even if the pending batch is written before its records are appended.
+     *
+     * @param offset The offset of the first record of the operation: the next offset of the
+     *               pending batch, or the last written offset if there is none.
+     */
+    synchronized void beginWrite(long offset) {
+        snapshotRegistry.idempotentCreateSnapshot(offset);
+    }
+
+    /**
+     * Ends a write operation once its records are appended. Its savepoint is merged into the
+     * previous snapshot if it is within the pending batch. Otherwise it is kept: either a batch
+     * was written up to or past it, or the operation appended no records and its changes must
+     * stay after it.
+     *
+     * @param offset     The offset given to {@link #beginWrite(long)}.
+     * @param nextOffset The offset after the last record of the operation: the next offset of
+     *                   the pending batch, or the last written offset if there is none.
+     */
+    synchronized void endWrite(long offset, long nextOffset) {
+        if (offset > lastWrittenOffset && offset < nextOffset) {
+            snapshotRegistry.deleteSnapshot(offset);
+        }
+    }
+
+    /**
      * Replays the record onto the state machine.
      *
      * @param offset        The offset of the record in the log.
