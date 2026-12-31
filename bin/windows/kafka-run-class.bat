@@ -185,7 +185,8 @@ IF not defined CLASSPATH (
 	EXIT /B 2
 )
 
-set COMMAND=%JAVA% %KAFKA_HEAP_OPTS% %KAFKA_JVM_PERFORMANCE_OPTS% %KAFKA_JMX_OPTS% %KAFKA_LOG4J_OPTS% -cp "%CLASSPATH%" %KAFKA_OPTS% %*
+rem The entries of CLASSPATH are not quoted. Remove quotes that the user may have added, and quote the whole value.
+set COMMAND=%JAVA% %KAFKA_HEAP_OPTS% %KAFKA_JVM_PERFORMANCE_OPTS% %KAFKA_JMX_OPTS% %KAFKA_LOG4J_OPTS% -cp "%CLASSPATH:"=%" %KAFKA_OPTS% %*
 rem echo.
 rem echo %COMMAND%
 rem echo.
@@ -194,7 +195,7 @@ rem echo.
 goto :eof
 :concat
 IF not defined CLASSPATH (
-  set CLASSPATH="%~1"
+  set "CLASSPATH=%~1"
 ) ELSE (
-  set CLASSPATH=%CLASSPATH%;"%~1"
+  set "CLASSPATH=%CLASSPATH%;%~1"
 )
