@@ -58,6 +58,24 @@ Should you encounter some problem, where re-running the script doesn't work, loo
 - If the script is interrupted you might need to manually delete the tag named after the release candidate name and
 branch named after the release version.
 
+# Optional backport check
+
+Before preparing a maintenance release, use an up-to-date local checkout with the
+previous release tag and the target branch. For example, from this directory:
+
+```
+python check_backports.py 4.4.1 origin/4.4
+```
+
+This reads the first-parent history of `4.4.0..origin/4.4` and looks up Jira fix
+versions by issue key. Use `4.4` instead of `origin/4.4` for a local branch.
+`REVIEW` means an identifiable backport lacks the exact target version in Jira,
+not that the issue must be edited. Matches are counted but not listed.
+`UNKNOWN` covers ambiguous changes, recognized reverts and unavailable Jira data.
+The check recognizes `git cherry-pick -x`, `Cherry-pick <sha> to <branch>` and
+`Backport of #<pr> to <branch>`. Unmarked changes can be missed. This standalone
+report does not fetch refs, update Jira, change release notes or gate a release.
+
 # Docker workflow triggers
 
 After the RC tag is pushed, the script triggers the Docker image build/test and
