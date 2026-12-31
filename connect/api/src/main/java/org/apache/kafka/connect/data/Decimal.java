@@ -86,7 +86,7 @@ public class Decimal {
         return new BigDecimal(new BigInteger(value), scale(schema));
     }
 
-    private static int scale(Schema schema) {
+    static int scale(Schema schema) {
         String scaleString = schema.parameters().get(SCALE_FIELD);
         if (scaleString == null)
             throw new DataException("Invalid Decimal schema: scale parameter not found.");
