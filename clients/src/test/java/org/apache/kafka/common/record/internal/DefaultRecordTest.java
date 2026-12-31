@@ -135,6 +135,12 @@ public class DefaultRecordTest {
         buffer.flip();
         buffer.put(14, (byte) 4);
 
+        // test for input stream input
+        try (ByteBufferInputStream inpStream = new ByteBufferInputStream(buffer.asReadOnlyBuffer())) {
+            assertThrows(InvalidRecordException.class,
+                         () -> DefaultRecord.readFrom(inpStream, baseOffset, baseTimestamp, baseSequence, null, Records.SOFT_MAX_ARRAY_LENGTH));
+        }
+        // test for buffer input
         assertThrows(InvalidRecordException.class,
             () -> DefaultRecord.readFrom(buffer, baseOffset, baseTimestamp, baseSequence, null));
     }
