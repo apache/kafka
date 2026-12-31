@@ -40,7 +40,7 @@ Kafka exposes all its functionality over a language-independent protocol which h
 
 The Producer API allows applications to send streams of data to topics in the Kafka cluster. 
 
-Examples of using the producer are shown in the [javadocs](/{version}/javadoc/index.html?org/apache/kafka/clients/producer/KafkaProducer.html "Kafka 4.4 Javadoc"). 
+Examples of using the producer are shown in the [javadocs](/{version}/javadoc/org/apache/kafka/clients/producer/KafkaProducer.html "Kafka 4.4 Javadoc"). 
 
 To use the producer, add the following Maven dependency to your project: 
 
@@ -56,7 +56,7 @@ To use the producer, add the following Maven dependency to your project:
 
 The Consumer API allows applications to read streams of data from topics in the Kafka cluster. 
 
-Examples of using the consumer are shown in the [javadocs](/{version}/javadoc/index.html?org/apache/kafka/clients/consumer/KafkaConsumer.html "Kafka 4.4 Javadoc"). 
+Examples of using the consumer are shown in the [javadocs](/{version}/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html "Kafka 4.4 Javadoc"). 
 
 To use the consumer, add the following Maven dependency to your project: 
 
@@ -72,7 +72,7 @@ To use the consumer, add the following Maven dependency to your project:
 
 The Share Consumer API enables applications in a share group to cooperatively consume and process data from Kafka topics. 
 
-Examples of using the share consumer are shown in the [javadocs](/{version}/javadoc/index.html?org/apache/kafka/clients/consumer/KafkaShareConsumer.html "Kafka 4.4 Javadoc"). 
+Examples of using the share consumer are shown in the [javadocs](/{version}/javadoc/org/apache/kafka/clients/consumer/KafkaShareConsumer.html "Kafka 4.4 Javadoc"). 
 
 To use the share consumer, add the following Maven dependency to your project: 
 
@@ -88,7 +88,7 @@ To use the share consumer, add the following Maven dependency to your project:
 
 The [Streams](../streams/_index.md) API allows transforming streams of data from input topics to output topics. 
 
-Examples of using this library are shown in the [javadocs](/{version}/javadoc/index.html?org/apache/kafka/streams/KafkaStreams.html "Kafka 4.4 Javadoc"). 
+Examples of using this library are shown in the [javadocs](/{version}/javadoc/org/apache/kafka/streams/KafkaStreams.html "Kafka 4.4 Javadoc"). 
 
 Additional documentation on using the Streams API is available [here](../streams/_index.md). 
 
@@ -140,4 +140,4 @@ To use the Admin API, add the following Maven dependency to your project:
 </dependency>
 ```
 
-For more information about the Admin APIs, see the [javadoc](/{version}/javadoc/index.html?org/apache/kafka/clients/admin/Admin.html "Kafka 4.4 Javadoc"). 
+For more information about the Admin APIs, see the [javadoc](/{version}/javadoc/org/apache/kafka/clients/admin/Admin.html "Kafka 4.4 Javadoc"). 
