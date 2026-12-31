@@ -145,9 +145,14 @@ class TestSnapshots(ProduceConsumeValidateTest):
         self.stop_producer_and_consumer()
         self.validate()
 
-    @cluster(num_nodes=9)
+    @cluster(num_nodes=8)
     @matrix(
-        metadata_quorum=quorum.all_kraft,
+        metadata_quorum=[quorum.isolated_kraft],
+        group_protocol=consumer_group.all_group_protocols
+    )
+    @cluster(num_nodes=5)
+    @matrix(
+        metadata_quorum=[quorum.combined_kraft],
         group_protocol=consumer_group.all_group_protocols
     )
     def test_broker(self, metadata_quorum=quorum.combined_kraft, group_protocol=None):
@@ -208,9 +213,14 @@ class TestSnapshots(ProduceConsumeValidateTest):
         # Produce to the newly created topic and make sure it works.
         self.validate_success(broker_topic, group_protocol=group_protocol)
 
-    @cluster(num_nodes=9)
+    @cluster(num_nodes=8)
     @matrix(
-        metadata_quorum=quorum.all_kraft,
+        metadata_quorum=[quorum.isolated_kraft],
+        group_protocol=consumer_group.all_group_protocols
+    )
+    @cluster(num_nodes=5)
+    @matrix(
+        metadata_quorum=[quorum.combined_kraft],
         group_protocol=consumer_group.all_group_protocols
     )
     def test_controller(self, metadata_quorum=quorum.combined_kraft, group_protocol=None):

@@ -731,7 +731,16 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
         Map<TopicIdPartition, NodeAcknowledgements> acksToSend = acknowledgementsMap;
 
         if (currentFetch.isEmpty() && !currentFetch.hasRenewals()) {
-            final ShareFetch<K, V> fetch = fetchCollector.collect(fetchBuffer);
+            final ShareFetch<K, V> fetch;
+            try {
+                fetch = fetchCollector.collect(fetchBuffer);
+            } catch (RuntimeException e) {
+                if (!acksToSend.isEmpty()) {
+                    sendShareAcknowledgeAsyncEvent(acksToSend);
+                }
+                throw e;
+            }
+
             if (fetch.isEmpty()) {
                 // Check for any acknowledgements which could have come from control records (GAP) and send them.
                 Map<TopicIdPartition, NodeAcknowledgements> controlRecordAcknowledgements = fetch.takeAcknowledgedRecords();
@@ -931,12 +940,25 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
      * {@inheritDoc}
      */
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(final Duration timeout) {
+        if (timeout.isNegative()) {
+            throw new IllegalArgumentException("The timeout cannot be negative.");
+        }
+
+        return clientInstanceId();
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public Uuid clientInstanceId() {
         if (clientTelemetryReporter.isEmpty()) {
             throw new IllegalStateException("Telemetry is not enabled. Set config `" + ConsumerConfig.ENABLE_METRICS_PUSH_CONFIG + "` to `true`.");
         }
 
-        return ClientTelemetryUtils.fetchClientInstanceId(clientTelemetryReporter.get(), timeout);
+        return ClientTelemetryUtils.fetchClientInstanceId(clientTelemetryReporter.get());
     }
 
     /**

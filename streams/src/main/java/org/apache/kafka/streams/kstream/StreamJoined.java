@@ -27,7 +27,7 @@ import java.util.Map;
 
 /**
  * Class used to configure the name of the join processor, the repartition topic name,
- * state stores or state store names in  Stream-Stream join.
+ * state stores or state store names in Stream-Stream join.
  * @param <K>   the key type
  * @param <V1>  this value type
  * @param <V2>  other value type

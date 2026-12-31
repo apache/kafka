@@ -664,6 +664,30 @@ public class GroupCoordinatorServiceTest {
         );
     }
 
+    @Test
+    public void testStreamsGroupHeartbeatRejectsNegativeTopologyEpoch() throws ExecutionException, InterruptedException, TimeoutException {
+        GroupCoordinatorService service = new GroupCoordinatorServiceBuilder()
+            .setConfig(createConfig())
+            .setRuntime(mockRuntime())
+            .build(true);
+
+        StreamsGroupHeartbeatResponseData response = service.streamsGroupHeartbeat(
+            requestContext(ApiKeys.STREAMS_GROUP_HEARTBEAT),
+            new StreamsGroupHeartbeatRequestData()
+                .setMemberId(Uuid.randomUuid().toString())
+                .setGroupId("foo")
+                .setMemberEpoch(0)
+                .setRebalanceTimeoutMs(1500)
+                .setActiveTasks(List.of())
+                .setStandbyTasks(List.of())
+                .setWarmupTasks(List.of())
+                .setTopology(new StreamsGroupHeartbeatRequestData.Topology().setEpoch(-1))
+        ).get(5, TimeUnit.SECONDS).data();
+
+        assertEquals(Errors.STREAMS_INVALID_TOPOLOGY.code(), response.errorCode());
+        assertEquals("Topology epoch must be non-negative, but it is set to -1.", response.errorMessage());
+    }
+
     @SuppressWarnings("MethodLength")
     @Test
     public void testStreamsHeartbeatRequestValidation() throws ExecutionException, InterruptedException, TimeoutException {
@@ -6045,7 +6069,7 @@ public class GroupCoordinatorServiceTest {
         private final GroupConfigManager configManager = createConfigManager();
         private GroupCoordinatorConfig config;
         private CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime;
-        private GroupCoordinatorMetrics metrics = new GroupCoordinatorMetrics();
+        private GroupCoordinatorMetrics metrics = mock(GroupCoordinatorMetrics.class);
         private Persister persister = new NoOpStatePersister();
         private MetadataImage metadataImage = null;
         private PartitionMetadataClient partitionMetadataClient = null;

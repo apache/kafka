@@ -487,12 +487,13 @@ public class ClassicKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
      * <p>
      * @param topics The list of topics to subscribe to
      * @param listener listener instance to get notifications on partition assignment/revocation
-     *                 for the subscribed topics; null argument is ignored
+     *                 for the subscribed topics
      * @throws IllegalArgumentException If topics is null or contains null or empty elements
      * @throws IllegalStateException If {@code subscribe()} is called previously with pattern, or assign is called
      *                               previously (without a subsequent call to {@link #unsubscribe()}), or if not
      *                               configured at-least one partition assignment strategy
      */
+    @SuppressWarnings("removal")
     private void subscribeInternal(Collection<String> topics, RebalanceListener listener) {
         acquireAndEnsureOpen();
         try {
@@ -510,8 +511,7 @@ public class ClassicKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
 
                 throwIfNoAssignorsConfigured();
 
-                if (listener != null)
-                    subscriptions.setRebalanceListener(listener, this);
+                subscriptions.setRebalanceListenerFromSubscribe(listener, this);
 
                 // Clear the buffered data which are not a part of newly assigned topics
                 final Set<TopicPartition> currentTopicPartitions = new HashSet<>();
@@ -575,12 +575,13 @@ public class ClassicKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
      *
      * @param pattern Pattern to subscribe to
      * @param listener listener instance to get notifications on partition assignment/revocation
-     *                 for the subscribed topics. null argument is ignored
+     *                 for the subscribed topics
      * @throws IllegalArgumentException If pattern is null
      * @throws IllegalStateException If {@code subscribe()} is called previously with topics, or assign is called
      *                               previously (without a subsequent call to {@link #unsubscribe()}), or if not
      *                               configured at-least one partition assignment strategy
      */
+    @SuppressWarnings("removal")
     private void subscribeInternal(Pattern pattern, RebalanceListener listener) {
         throwIfGroupIdNotDefined();
         if (pattern == null || pattern.toString().isEmpty())
@@ -591,8 +592,7 @@ public class ClassicKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
         try {
             throwIfNoAssignorsConfigured();
             log.info("Subscribed to pattern: '{}'", pattern);
-            if (listener != null)
-                subscriptions.setRebalanceListener(listener, this);
+            subscriptions.setRebalanceListenerFromSubscribe(listener, this);
             subscriptions.subscribe(pattern);
             coordinator.updatePatternSubscription(metadata.fetch());
             metadata.requestUpdateForNewTopics();
@@ -943,13 +943,22 @@ public class ClassicKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
     }
 
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(Duration timeout) {
-        if (clientTelemetryReporter.isEmpty()) {
-            throw new IllegalStateException("Telemetry is not enabled. Set config `" + ConsumerConfig.ENABLE_METRICS_PUSH_CONFIG + "` to `true`.");
-
+        if (timeout.isNegative()) {
+            throw new IllegalArgumentException("The timeout cannot be negative.");
         }
 
-        return ClientTelemetryUtils.fetchClientInstanceId(clientTelemetryReporter.get(), timeout);
+        return clientInstanceId();
+    }
+
+    @Override
+    public Uuid clientInstanceId() {
+        if (clientTelemetryReporter.isEmpty()) {
+            throw new IllegalStateException("Telemetry is not enabled. Set config `" + ConsumerConfig.ENABLE_METRICS_PUSH_CONFIG + "` to `true`.");
+        }
+
+        return ClientTelemetryUtils.fetchClientInstanceId(clientTelemetryReporter.get());
     }
 
     @Override

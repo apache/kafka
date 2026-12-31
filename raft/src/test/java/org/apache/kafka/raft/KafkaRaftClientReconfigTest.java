@@ -15,7 +15,6 @@
  * limitations under the License.
  */
 package org.apache.kafka.raft;
-
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.compress.Compression;
@@ -31,6 +30,7 @@ import org.apache.kafka.common.message.VotersRecord;
 import org.apache.kafka.common.metrics.KafkaMetric;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.network.ListenerName;
+import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.ControlRecordType;
@@ -40,6 +40,7 @@ import org.apache.kafka.common.record.internal.MemoryRecordsBuilder;
 import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.record.internal.Records;
+import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.common.utils.internals.BufferSupplier;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.server.common.Feature;
@@ -47,6 +48,7 @@ import org.apache.kafka.server.common.KRaftVersion;
 import org.apache.kafka.snapshot.RecordsSnapshotReader;
 import org.apache.kafka.snapshot.SnapshotReader;
 import org.apache.kafka.snapshot.SnapshotWriterReaderTest;
+import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -67,6 +69,9 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import static org.apache.kafka.raft.KafkaRaftClientTest.captureClusterIdWarnings;
+import static org.apache.kafka.raft.KafkaRaftClientTest.clusterIdWarning;
+import static org.apache.kafka.raft.KafkaRaftClientTest.clusterIdWarnings;
 import static org.apache.kafka.raft.KafkaRaftClientTest.replicaKey;
 import static org.apache.kafka.raft.RaftClientTestContext.RaftProtocol;
 import static org.apache.kafka.snapshot.Snapshots.BOOTSTRAP_SNAPSHOT_ID;
@@ -139,7 +144,7 @@ public class KafkaRaftClientReconfigTest {
         ).records;
         RecordBatch batch = records.batches().iterator().next();
         assertTrue(batch.isControlBatch());
-        Iterator<Record> recordIterator = batch.iterator();
+        Iterator<Record> recordIterator = TestUtils.records(batch).iterator();
         Record record = recordIterator.next();
         RaftClientTestContext.verifyLeaderChangeMessage(
             local.id(),
@@ -206,7 +211,7 @@ public class KafkaRaftClientReconfigTest {
         ).records;
         RecordBatch batch = records.batches().iterator().next();
         assertTrue(batch.isControlBatch());
-        Iterator<Record> recordIterator = batch.iterator();
+        Iterator<Record> recordIterator = TestUtils.records(batch).iterator();
         Record record = recordIterator.next();
         RaftClientTestContext.verifyLeaderChangeMessage(
             local.id(),
@@ -518,15 +523,21 @@ public class KafkaRaftClientReconfigTest {
             Map.of(context.channel.listenerName(), newAddress)
         );
 
-        // empty cluster id is rejected
-        context.deliverRequest(context.addVoterRequest("", Integer.MAX_VALUE, newVoter, newListeners));
-        context.pollUntilResponse();
-        context.assertSentAddVoterResponse(Errors.INCONSISTENT_CLUSTER_ID);
+        try (LogCaptureAppender appender = captureClusterIdWarnings()) {
+            // empty cluster id is rejected
+            context.deliverRequest(context.addVoterRequest("", Integer.MAX_VALUE, newVoter, newListeners));
+            context.pollUntilResponse();
+            context.assertSentAddVoterResponse(Errors.INCONSISTENT_CLUSTER_ID);
 
-        // invalid cluster id is rejected
-        context.deliverRequest(context.addVoterRequest("invalid-uuid", Integer.MAX_VALUE, newVoter, newListeners));
-        context.pollUntilResponse();
-        context.assertSentAddVoterResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            // invalid cluster id is rejected
+            context.deliverRequest(context.addVoterRequest("invalid-uuid", Integer.MAX_VALUE, newVoter, newListeners));
+            context.pollUntilResponse();
+            context.assertSentAddVoterResponse(Errors.INCONSISTENT_CLUSTER_ID);
+
+            assertEquals(List.of(
+                clusterIdWarning(ApiKeys.ADD_RAFT_VOTER, "unknown", "", context.clusterId)
+            ), clusterIdWarnings(appender));
+        }
 
         assertFalse(context.client.quorum().isVoter(newVoter));
     }
@@ -1258,15 +1269,21 @@ public class KafkaRaftClientReconfigTest {
 
         context.unattachedToLeader();
 
-        // empty cluster id is rejected
-        context.deliverRequest(context.removeVoterRequest("", follower1));
-        context.pollUntilResponse();
-        context.assertSentRemoveVoterResponse(Errors.INCONSISTENT_CLUSTER_ID);
+        try (LogCaptureAppender appender = captureClusterIdWarnings()) {
+            // empty cluster id is rejected
+            context.deliverRequest(context.removeVoterRequest("", follower1));
+            context.pollUntilResponse();
+            context.assertSentRemoveVoterResponse(Errors.INCONSISTENT_CLUSTER_ID);
 
-        // invalid cluster id is rejected
-        context.deliverRequest(context.removeVoterRequest("invalid-uuid", follower1));
-        context.pollUntilResponse();
-        context.assertSentRemoveVoterResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            // invalid cluster id is rejected
+            context.deliverRequest(context.removeVoterRequest("invalid-uuid", follower1));
+            context.pollUntilResponse();
+            context.assertSentRemoveVoterResponse(Errors.INCONSISTENT_CLUSTER_ID);
+
+            assertEquals(List.of(
+                clusterIdWarning(ApiKeys.REMOVE_RAFT_VOTER, "unknown", "", context.clusterId)
+            ), clusterIdWarnings(appender));
+        }
 
         assertTrue(context.client.quorum().isVoter(follower1));
     }
@@ -2010,39 +2027,46 @@ public class KafkaRaftClientReconfigTest {
         context.unattachedToLeader();
         int epoch = context.currentEpoch();
 
-        // empty cluster id is rejected
-        context.deliverRequest(
-            context.updateVoterRequest(
-                "",
-                follower,
-                epoch,
-                Feature.KRAFT_VERSION.supportedVersionRange(true),
-                Endpoints.empty()
-            )
-        );
-        context.pollUntilResponse();
-        context.assertSentUpdateVoterResponse(
-            Errors.INCONSISTENT_CLUSTER_ID,
-            OptionalInt.of(local.id()),
-            epoch
-        );
+        try (LogCaptureAppender appender = captureClusterIdWarnings()) {
+            // empty cluster id is rejected
+            context.deliverRequest(
+                context.updateVoterRequest(
+                    "",
+                    follower,
+                    epoch,
+                    Feature.KRAFT_VERSION.supportedVersionRange(true),
+                    Endpoints.empty()
+                )
+            );
+            context.pollUntilResponse();
+            context.assertSentUpdateVoterResponse(
+                Errors.INCONSISTENT_CLUSTER_ID,
+                OptionalInt.of(local.id()),
+                epoch
+            );
 
-        // invalid cluster id is rejected
-        context.deliverRequest(
-            context.updateVoterRequest(
-                "invalid-uuid",
-                follower,
-                epoch,
-                Feature.KRAFT_VERSION.supportedVersionRange(true),
-                Endpoints.empty()
-            )
-        );
-        context.pollUntilResponse();
-        context.assertSentUpdateVoterResponse(
-            Errors.INCONSISTENT_CLUSTER_ID,
-            OptionalInt.of(local.id()),
-            epoch
-        );
+            // invalid cluster id is rejected
+            context.deliverRequest(
+                context.updateVoterRequest(
+                    "invalid-uuid",
+                    follower,
+                    epoch,
+                    Feature.KRAFT_VERSION.supportedVersionRange(true),
+                    Endpoints.empty()
+                )
+            );
+            context.pollUntilResponse();
+            context.assertSentUpdateVoterResponse(
+                Errors.INCONSISTENT_CLUSTER_ID,
+                OptionalInt.of(local.id()),
+                epoch
+            );
+
+            String senderId = Integer.toString(follower.id());
+            assertEquals(List.of(
+                clusterIdWarning(ApiKeys.UPDATE_RAFT_VOTER, senderId, "", context.clusterId)
+            ), clusterIdWarnings(appender));
+        }
     }
 
     @Test
@@ -2742,7 +2766,7 @@ public class KafkaRaftClientReconfigTest {
         ).records;
         var batch = records.batches().iterator().next();
         assertTrue(batch.isControlBatch());
-        var recordsIterator = batch.iterator();
+        var recordsIterator = TestUtils.records(batch).iterator();
         var controlRecord = recordsIterator.next();
         verifyKRaftVersionRecord(
             KRaftVersion.KRAFT_VERSION_1.featureLevel(),
@@ -2868,7 +2892,7 @@ public class KafkaRaftClientReconfigTest {
         ).records;
         var batch = records.batches().iterator().next();
         assertTrue(batch.isControlBatch());
-        var recordsIterator = batch.iterator();
+        var recordsIterator = TestUtils.records(batch).iterator();
         var controlRecord = recordsIterator.next();
         assertEquals(ControlRecordType.KRAFT_VOTERS, ControlRecordType.parse(controlRecord.key()));
         ControlRecordUtils.deserializeVotersRecord(controlRecord.value());

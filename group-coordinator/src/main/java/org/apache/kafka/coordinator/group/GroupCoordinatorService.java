@@ -556,6 +556,11 @@ public class GroupCoordinatorService implements GroupCoordinator {
     private static void throwIfInvalidTopology(
         StreamsGroupHeartbeatRequestData.Topology topology
     ) throws StreamsInvalidTopologyException {
+        if (topology.epoch() < 0) {
+            throw new StreamsInvalidTopologyException(String.format(
+                "Topology epoch must be non-negative, but it is set to %d.", topology.epoch()
+            ));
+        }
         for (StreamsGroupHeartbeatRequestData.Subtopology subtopology: topology.subtopologies()) {
             for (StreamsGroupHeartbeatRequestData.TopicInfo topicInfo: subtopology.stateChangelogTopics()) {
                 if (topicInfo.partitions() != 0) {
@@ -733,18 +738,6 @@ public class GroupCoordinatorService implements GroupCoordinator {
         throwIfEmptyString(request.memberId(), "MemberId can't be empty.");
         throwIfEmptyString(request.groupId(), "GroupId can't be empty.");
         throwIfNull(request.topologyDescription(), "TopologyDescription can't be null.");
-    }
-
-    /**
-     * See {@link StreamsGroupTopologyDescriptionManager#runCleanupCycle}. Kept as a thin,
-     * same-named delegate instead of having callers invoke
-     * {@link #streamsGroupTopologyDescriptionManager} directly, so existing tests that invoke
-     * this method, or pass it as the cycle-body reference to
-     * {@link StreamsGroupTopologyDescriptionManager#startCleanupCycle}, keep working unchanged.
-     */
-    // Visible for testing.
-    CompletableFuture<?> runOneStreamsTopologyCleanupCycle() {
-        return streamsGroupTopologyDescriptionManager.runCleanupCycle();
     }
 
     /**
@@ -2665,12 +2658,11 @@ public class GroupCoordinatorService implements GroupCoordinator {
         numPartitions = groupMetadataTopicPartitionCount.getAsInt();
         // Arm the periodic topology-description cleanup cycle on the manager; no-op when no
         // plugin is configured. The manager owns the timer + single-flight harness and the
-        // cycle body itself; runOneStreamsTopologyCleanupCycle is a thin delegate to it kept
-        // for existing callers/tests.
+        // cycle body itself.
         streamsGroupTopologyDescriptionManager.startCleanupCycle(
             timer,
             config.offsetsRetentionCheckIntervalMs(),
-            this::runOneStreamsTopologyCleanupCycle);
+            streamsGroupTopologyDescriptionManager::runCleanupCycle);
         log.info("Startup complete.");
     }
 

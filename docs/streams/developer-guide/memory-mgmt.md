@@ -219,7 +219,7 @@ There are other modules inside Apache Kafka that allocate memory during runtime.
   * Producer buffering, managed by the producer config `buffer.memory`.
   * Consumer buffering, currently not strictly managed, but can be indirectly controlled by fetch size, i.e., `fetch.max.bytes` and `fetch.max.wait.ms`.
   * Both producer and consumer also have separate TCP send / receive buffers that are not counted as the buffering memory. These are controlled by the `send.buffer.bytes` / `receive.buffer.bytes` configs.
-  * Deserialized objects buffering: after `consumer.poll()` returns records, they will be deserialized to extract timestamp and buffered in the streams space. Currently this is only indirectly controlled by `buffered.records.per.partition`.
+  * Deserialized objects buffering: after `consumer.poll()` returns records, they will be deserialized to extract timestamp and buffered in the streams space. This is bounded by `input.buffer.max.bytes` (a soft limit on the bytes buffered per instance, split across stream threads), which replaces the deprecated `buffered.records.per.partition`.
 
 
 

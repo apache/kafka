@@ -97,8 +97,8 @@ class TransactionCoordinatorConcurrencyTest extends AbstractCoordinatorConcurren
         0)
     }
 
-    when(metadataCache.metadataVersion())
-      .thenReturn(MetadataVersion.latestProduction())
+    when(metadataCache.maybeMetadataVersion())
+      .thenReturn(Optional.of(MetadataVersion.latestProduction()))
 
     txnStateManager = new TransactionStateManager(0, scheduler, replicaManager, metadataCache, txnConfig, time,
       new Metrics())
@@ -589,7 +589,7 @@ class TransactionCoordinatorConcurrencyTest extends AbstractCoordinatorConcurren
     val topicPartition = new TopicPartition(TRANSACTION_STATE_TOPIC_NAME, partitionId)
     val startOffset = replicaManager.getLogEndOffset(topicPartition).getOrElse(20L)
     val records = MemoryRecords.withRecords(startOffset, Compression.NONE, txnRecordsByPartition(partitionId).toArray: _*)
-    val endOffset = startOffset + records.records.asScala.size
+    val endOffset = startOffset + org.apache.kafka.test.TestUtils.records(records).size()
 
     when(logMock.logStartOffset).thenReturn(startOffset)
     when(logMock.read(ArgumentMatchers.eq(startOffset),

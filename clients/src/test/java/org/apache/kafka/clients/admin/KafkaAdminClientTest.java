@@ -56,6 +56,7 @@ import org.apache.kafka.common.message.DescribeClusterResponseData.DescribeClust
 import org.apache.kafka.common.message.DescribeQuorumResponseData;
 import org.apache.kafka.common.message.LeaveGroupRequestData.MemberIdentity;
 import org.apache.kafka.common.message.ListConfigResourcesResponseData;
+import org.apache.kafka.common.message.MetadataResponseData;
 import org.apache.kafka.common.message.RemoveRaftVoterRequestData;
 import org.apache.kafka.common.message.RemoveRaftVoterResponseData;
 import org.apache.kafka.common.message.UnregisterBrokerResponseData;
@@ -88,10 +89,10 @@ import org.apache.kafka.common.requests.UnregisterControllerResponse;
 import org.apache.kafka.common.requests.UpdateFeaturesRequest;
 import org.apache.kafka.common.requests.UpdateFeaturesResponse;
 import org.apache.kafka.common.telemetry.internals.ClientTelemetryReporter;
-import org.apache.kafka.common.telemetry.internals.ClientTelemetrySender;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.test.MockMetricsReporter;
 import org.apache.kafka.test.TestUtils;
 
@@ -122,6 +123,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -408,6 +410,64 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
     @Test
     public void testUnreachableBootstrapServerNoRebootstrap() throws Exception {
         verifyUnreachableBootstrapServer(MetadataRecoveryStrategy.NONE);
+    }
+
+    @Test
+    public void testRebootstrapRequiredMetadataResponseWithRecoveryNone() throws Exception {
+        Cluster cluster = Cluster.bootstrap(singletonList(new InetSocketAddress("localhost", 8121)));
+        Node bootstrapNode = cluster.nodes().get(0);
+        MockTime time = new MockTime();
+        try (final AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(time, cluster,
+                AdminClientConfig.METADATA_RECOVERY_STRATEGY_CONFIG, MetadataRecoveryStrategy.NONE.name)) {
+            Cluster discoveredCluster = mockCluster(3, 0);
+            env.kafkaClient().setNodeApiVersions(NodeApiVersions.create());
+            TestUtils.waitForCondition(env.kafkaClient()::hasInFlightRequests, "Timed out waiting for metadata request");
+            // Without rebootstrap, the metadata update is retried
+            env.kafkaClient().prepareResponseFrom(body -> body instanceof MetadataRequest,
+                RequestTestUtils.metadataResponse(discoveredCluster.nodes(), discoveredCluster.clusterResource().clusterId(),
+                    1, Collections.emptyList()), bootstrapNode);
+            env.kafkaClient().prepareResponseFrom(body -> body instanceof CreateTopicsRequest,
+                prepareCreateTopicsResponse("myTopic", Errors.NONE), discoveredCluster.nodeById(1));
+            env.kafkaClient().respondFrom(new MetadataResponse(new MetadataResponseData().setErrorCode(Errors.REBOOTSTRAP_REQUIRED.code()),
+                ApiKeys.METADATA.latestVersion()), bootstrapNode);
+            time.sleep(CommonClientConfigs.DEFAULT_RETRY_BACKOFF_MS);
+
+            env.adminClient().createTopics(
+                singleton(new NewTopic("myTopic", Collections.singletonMap(0, asList(0, 1, 2)))),
+                new CreateTopicsOptions().timeoutMs(10000)).all().get();
+        }
+    }
+
+    @Test
+    public void testNoNodeAvailableInitiatesRebootstrap() throws Exception {
+        MockTime time = new MockTime();
+        AtomicInteger initiatedRebootstraps = new AtomicInteger();
+        AtomicInteger rebootstraps = new AtomicInteger();
+        try (MockClient mockClient = new MockClient(time)) {
+            AdminMetadataManager metadataManager = new AdminMetadataManager(new LogContext(), 100, 1000, 60000, false) {
+                @Override
+                public void initiateRebootstrap() {
+                    initiatedRebootstraps.incrementAndGet();
+                    super.initiateRebootstrap();
+                }
+
+                @Override
+                public void rebootstrap(long now) {
+                    rebootstraps.incrementAndGet();
+                    super.rebootstrap(now);
+                }
+            };
+            metadataManager.update(Cluster.bootstrap(singletonList(new InetSocketAddress("localhost", 8121))), time.milliseconds());
+            KafkaAdminClient admin = KafkaAdminClient.createInternal(
+                    new AdminClientConfig(Collections.emptyMap()), metadataManager, mockClient, mockClient.clientInstanceId(), time);
+            try {
+                admin.describeCluster();
+                TestUtils.waitForCondition(() -> initiatedRebootstraps.get() > 0, "Rebootstrap not initiated");
+                assertEquals(0, rebootstraps.get());
+            } finally {
+                admin.close(Duration.ZERO);
+            }
+        }
     }
 
     /**
@@ -731,6 +791,50 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
             KafkaFuture<QuorumInfo> future = env.adminClient().describeMetadataQuorum().quorumInfo();
             QuorumInfo quorumInfo = future.get();
             assertEquals(defaultQuorumInfo(false), quorumInfo);
+        }
+    }
+
+    @Test
+    public void testDescribeMetadataQuorumAfterNoActiveControllerWithBootstrapControllers() throws Exception {
+        try (final AdminClientUnitTestEnv env = mockClientEnv(AdminClientConfig.BOOTSTRAP_CONTROLLERS_CONFIG, "dummy")) {
+            env.kafkaClient().setNodeApiVersions(NodeApiVersions.create(ApiKeys.DESCRIBE_QUORUM.id,
+                ApiKeys.DESCRIBE_QUORUM.oldestVersion(),
+                ApiKeys.DESCRIBE_QUORUM.latestVersion()));
+
+            // The controller is no longer the leader, so the Admin clears the controller and refreshes the metadata
+            env.kafkaClient().prepareResponse(
+                body -> body instanceof DescribeQuorumRequest,
+                prepareDescribeQuorumResponse(Errors.NONE, Errors.NOT_LEADER_OR_FOLLOWER, false, false, false, false, false));
+
+            // The refresh lands during the election, so no controller is the leader
+            env.kafkaClient().prepareResponse(
+                body -> body instanceof DescribeClusterRequest,
+                prepareDescribeClusterResponse(0,
+                    env.cluster().nodes(),
+                    env.cluster().clusterResource().clusterId(),
+                    MetadataResponse.NO_CONTROLLER_ID,
+                    MetadataResponse.AUTHORIZED_OPERATIONS_OMITTED,
+                    true));
+
+            // The next refresh finds the new leader
+            env.kafkaClient().prepareResponse(
+                body -> body instanceof DescribeClusterRequest,
+                prepareDescribeClusterResponse(0,
+                    env.cluster().nodes(),
+                    env.cluster().clusterResource().clusterId(),
+                    1,
+                    MetadataResponse.AUTHORIZED_OPERATIONS_OMITTED,
+                    true));
+
+            env.kafkaClient().prepareResponse(
+                body -> body instanceof DescribeQuorumRequest,
+                prepareDescribeQuorumResponse(Errors.NONE, Errors.NONE, false, false, false, false, false));
+
+            // metadata.max.age.ms is 5 minutes, so the call completes in time only if the Admin
+            // asks for new metadata by itself when it knows no controller
+            KafkaFuture<QuorumInfo> future = env.adminClient().describeMetadataQuorum(
+                new DescribeMetadataQuorumOptions().timeoutMs(10_000)).quorumInfo();
+            assertEquals(defaultQuorumInfo(false), future.get());
         }
     }
 
@@ -1127,17 +1231,32 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
 
     @Test
     public void testClientInstanceId() {
-
         try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
             ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
             clientTelemetryReporter.configure(any());
             mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
             
             try (AdminClientUnitTestEnv env = mockClientEnv(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, "true")) {
-                ClientTelemetrySender clientTelemetrySender = mock(ClientTelemetrySender.class);
                 Uuid expectedUuid = Uuid.randomUuid();
-                when(clientTelemetryReporter.telemetrySender()).thenReturn(clientTelemetrySender);
-                when(clientTelemetrySender.clientInstanceId(any())).thenReturn(Optional.of(expectedUuid));
+                when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
+
+                Uuid result = env.adminClient().clientInstanceId();
+                assertEquals(expectedUuid, result);
+            }
+        }
+    }
+
+    @Test
+    @SuppressWarnings("removal")
+    public void testClientInstanceIdDeprecated() {
+        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
+            ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
+            clientTelemetryReporter.configure(any());
+            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
+
+            try (AdminClientUnitTestEnv env = mockClientEnv(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, "true")) {
+                Uuid expectedUuid = Uuid.randomUuid();
+                when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
 
                 Uuid result = env.adminClient().clientInstanceId(Duration.ofSeconds(1));
                 assertEquals(expectedUuid, result);
@@ -1164,7 +1283,7 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
         props.setProperty(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, "false");
 
         KafkaAdminClient admin = (KafkaAdminClient) AdminClient.create(props);
-        Exception exception = assertThrows(IllegalStateException.class, () -> admin.clientInstanceId(Duration.ofMillis(0)));
+        Exception exception = assertThrows(IllegalStateException.class, () -> admin.clientInstanceId());
         assertEquals("Telemetry is not enabled. Set config `enable.metrics.push` to `true`.", exception.getMessage());
 
         admin.close();
