@@ -122,6 +122,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.internal.stubbing.answers.CallsRealMethods;
@@ -191,7 +192,6 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
-import static org.mockito.Mockito.when;
 
 /**
  * Note to future authors in this class. If you close the consumer, close with DURATION.ZERO to reduce the duration of
@@ -4297,46 +4297,21 @@ public void testPollIdleRatio(GroupProtocol groupProtocol) {
 
     @ParameterizedTest
     @EnumSource(GroupProtocol.class)
+    @SuppressWarnings("removal")
     public void testClientInstanceId(GroupProtocol groupProtocol) {
         Properties props = new Properties();
         props.setProperty(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9999");
         props.setProperty(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name());
 
-        ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
-        clientTelemetryReporter.configure(any());
-
+        ArgumentCaptor<Uuid> telemetryClientInstanceId = ArgumentCaptor.forClass(Uuid.class);
         try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
-            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
-
-            Uuid expectedUuid = Uuid.randomUuid();
-            when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
-
             consumer = newConsumer(props, new StringDeserializer(), new StringDeserializer());
-            Uuid uuid = consumer.clientInstanceId();
-            assertEquals(expectedUuid, uuid);
-        }
-    }
+            mockedCommonClientConfigs.verify(() -> CommonClientConfigs.telemetryReporter(anyString(), telemetryClientInstanceId.capture(), any()));
 
-    @ParameterizedTest
-    @EnumSource(GroupProtocol.class)
-    @SuppressWarnings("removal")
-    public void testClientInstanceIdDeprecated(GroupProtocol groupProtocol) {
-        Properties props = new Properties();
-        props.setProperty(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9999");
-        props.setProperty(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name());
-
-        ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
-        clientTelemetryReporter.configure(any());
-
-        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
-            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
-
-            Uuid expectedUuid = Uuid.randomUuid();
-            when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
-
-            consumer = newConsumer(props, new StringDeserializer(), new StringDeserializer());
-            Uuid uuid = consumer.clientInstanceId(Duration.ofMillis(0));
-            assertEquals(expectedUuid, uuid);
+            // The ID returned to the application is the same one which is used for client telemetry and the network client
+            Uuid expectedUuid = consumer.clientInstanceId();
+            assertEquals(expectedUuid, telemetryClientInstanceId.getValue());
+            assertEquals(expectedUuid, consumer.clientInstanceId(Duration.ofMillis(1)));
         }
     }
 
@@ -4356,14 +4331,16 @@ public void testPollIdleRatio(GroupProtocol groupProtocol) {
 
     @ParameterizedTest
     @EnumSource(GroupProtocol.class)
-    public void testClientInstanceIdNoTelemetryReporterRegistered(GroupProtocol groupProtocol) {
+    @SuppressWarnings("removal")
+    public void testClientInstanceIdTelemetryDisabled(GroupProtocol groupProtocol) {
         Properties props = new Properties();
         props.setProperty(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9999");
         props.setProperty(ConsumerConfig.ENABLE_METRICS_PUSH_CONFIG, "false");
         props.setProperty(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name());
 
         consumer = newConsumer(props, new StringDeserializer(), new StringDeserializer());
-        Exception exception = assertThrows(IllegalStateException.class, () -> consumer.clientInstanceId());
+        assertDoesNotThrow(() -> consumer.clientInstanceId());
+        Exception exception = assertThrows(IllegalStateException.class, () -> consumer.clientInstanceId(Duration.ofMillis(1)));
         assertEquals("Telemetry is not enabled. Set config `enable.metrics.push` to `true`.", exception.getMessage());
     }
 

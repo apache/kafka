@@ -268,6 +268,7 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
             "AbortTransaction timed out - did not complete EndTxn(abort) with the transaction coordinator within max.block.ms";
     
     private final String clientId;
+    private final Uuid clientInstanceId;
     // Visible for testing
     final Metrics metrics;
     private final KafkaProducerMetrics producerMetrics;
@@ -372,6 +373,7 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
             String transactionalId = config.getString(ProducerConfig.TRANSACTIONAL_ID_CONFIG);
 
             this.clientId = config.getString(ProducerConfig.CLIENT_ID_CONFIG);
+            this.clientInstanceId = ClientTelemetryUtils.validateClientInstanceId(clientInstanceId);
 
             LogContext logContext;
             if (transactionalId == null)
@@ -418,7 +420,6 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
                 config.ignore(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG);
             }
             this.valueSerializerPlugin = Plugin.wrapInstance(valueSerializer, metrics, ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG);
-
 
             List<ProducerInterceptor<K, V>> interceptorList = (List<ProducerInterceptor<K, V>>) ClientUtils.configuredInterceptors(config,
                     ProducerConfig.INTERCEPTOR_CLASSES_CONFIG,
@@ -548,11 +549,11 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
                   ProducerInterceptors<K, V> interceptors,
                   Partitioner partitioner,
                   Time time,
-                  Sender.SenderThread ioThread,
-                  Optional<ClientTelemetryReporter> clientTelemetryReporter) {
+                  Sender.SenderThread ioThread) {
         this.producerConfig = config;
         this.time = time;
         this.clientId = config.getString(ProducerConfig.CLIENT_ID_CONFIG);
+        this.clientInstanceId = Uuid.randomUuid();
         this.log = logContext.logger(KafkaProducer.class);
         this.metrics = metrics;
         this.producerMetrics = new KafkaProducerMetrics(metrics);
@@ -572,7 +573,6 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
         this.metadata = metadata;
         this.sender = sender;
         this.ioThread = ioThread;
-        this.clientTelemetryReporter = clientTelemetryReporter;
     }
 
     // visible for testing
@@ -1543,16 +1543,13 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
      * The ID is useful for correlating client operations with telemetry sent to the broker and
      * to its eventual monitoring destinations.
      * <p>
-     * If telemetry is enabled, this will first require a connection to the cluster to receive
-     * a telemetry subscription. This method waits up to {@code timeout} for the producer
-     * client to complete the request.
-     * <p>
      * Client telemetry is controlled by the {@link ProducerConfig#ENABLE_METRICS_PUSH_CONFIG}
      * configuration option.
      *
      * @param timeout The maximum time to wait for producer client to determine its client instance ID.
      *                The value must be non-negative. Specifying a timeout of zero means do not
      *                wait for the initial request to complete if it hasn't already.
+     * @return The client's instance id.
      * @throws InterruptException If the thread is interrupted while blocked.
      * @throws KafkaException If an unexpected error occurs while trying to determine the client
      *                        instance ID, though this error does not necessarily imply the
@@ -1560,7 +1557,6 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
      * @throws IllegalArgumentException If the {@code timeout} is negative.
      * @throws IllegalStateException If telemetry is not enabled ie, config `{@code enable.metrics.push}`
      *                               is set to `{@code false}`.
-     * @return The client's instance id used for metrics collection.
      * @deprecated Since 4.5, to be removed in Kafka 5.0. Use {@link #clientInstanceId()}.
      */
     @Deprecated(since = "4.5", forRemoval = true)
@@ -1569,6 +1565,10 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
     public Uuid clientInstanceId(Duration timeout) {
         if (timeout.isNegative()) {
             throw new IllegalArgumentException("The timeout cannot be negative.");
+        }
+
+        if (clientTelemetryReporter.isEmpty()) {
+            throw new IllegalStateException("Telemetry is not enabled. Set config `" + ProducerConfig.ENABLE_METRICS_PUSH_CONFIG + "` to `true`.");
         }
 
         return clientInstanceId();
@@ -1580,18 +1580,14 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
      * The ID is useful for correlating client operations with telemetry sent to the broker and
      * to its eventual monitoring destinations.
      *
+     * @return The client's instance id.
      * @throws KafkaException If an unexpected error occurs while trying to determine the client
      *                        instance ID, though this error does not necessarily imply the
      *                        producer client is otherwise unusable.
-     * @return The client's instance id.
      */
     @Override
     public Uuid clientInstanceId() {
-        if (clientTelemetryReporter.isEmpty()) {
-            throw new IllegalStateException("Telemetry is not enabled. Set config `" + ProducerConfig.ENABLE_METRICS_PUSH_CONFIG + "` to `true`.");
-        }
-
-        return ClientTelemetryUtils.fetchClientInstanceId(clientTelemetryReporter.get());
+        return clientInstanceId;
     }
 
     /**

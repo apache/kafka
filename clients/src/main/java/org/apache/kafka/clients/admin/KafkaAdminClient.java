@@ -371,6 +371,11 @@ public class KafkaAdminClient extends AdminClient {
     private final String clientId;
 
     /**
+     * The client instance ID.
+     */
+    private final Uuid clientInstanceId;
+
+    /**
      * Provides the time.
      */
     private final Time time;
@@ -627,7 +632,7 @@ public class KafkaAdminClient extends AdminClient {
                 (hostResolver == null) ? new DefaultHostResolver() : hostResolver,
                 null,
                 clientTelemetryReporter.map(ClientTelemetryReporter::telemetrySender).orElse(null));
-            return new KafkaAdminClient(config, clientId, time, metadataManager, metrics, networkClient,
+            return new KafkaAdminClient(config, clientId, clientInstanceId, time, metadataManager, metrics, networkClient,
                 timeoutProcessorFactory, logContext, clientTelemetryReporter);
         } catch (Throwable exc) {
             closeQuietly(metrics, "Metrics");
@@ -651,7 +656,7 @@ public class KafkaAdminClient extends AdminClient {
         try {
             metrics = new Metrics(new MetricConfig(), reporters, time);
             LogContext logContext = createLogContext(clientId);
-            return new KafkaAdminClient(config, clientId, time, metadataManager, metrics,
+            return new KafkaAdminClient(config, clientId, clientInstanceId, time, metadataManager, metrics,
                 client, null, logContext, clientTelemetryReporter);
         } catch (Throwable exc) {
             closeQuietly(metrics, "Metrics");
@@ -665,6 +670,7 @@ public class KafkaAdminClient extends AdminClient {
 
     private KafkaAdminClient(AdminClientConfig config,
                              String clientId,
+                             Uuid clientInstanceId,
                              Time time,
                              AdminMetadataManager metadataManager,
                              Metrics metrics,
@@ -673,6 +679,7 @@ public class KafkaAdminClient extends AdminClient {
                              LogContext logContext,
                              Optional<ClientTelemetryReporter> clientTelemetryReporter) {
         this.clientId = clientId;
+        this.clientInstanceId = ClientTelemetryUtils.validateClientInstanceId(clientInstanceId);
         this.log = logContext.logger(KafkaAdminClient.class);
         this.logContext = logContext;
         this.requestTimeoutMs = config.getInt(AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG);
@@ -5248,16 +5255,16 @@ public class KafkaAdminClient extends AdminClient {
             throw new IllegalArgumentException("The timeout cannot be negative.");
         }
 
+        if (clientTelemetryReporter.isEmpty()) {
+            throw new IllegalStateException("Telemetry is not enabled. Set config `" + AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG + "` to `true`.");
+        }
+
         return clientInstanceId();
     }
 
     @Override
     public Uuid clientInstanceId() {
-        if (clientTelemetryReporter.isEmpty()) {
-            throw new IllegalStateException("Telemetry is not enabled. Set config `" + AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG + "` to `true`.");
-        }
-
-        return ClientTelemetryUtils.fetchClientInstanceId(clientTelemetryReporter.get());
+        return clientInstanceId;
     }
 
     private <K, V> void invokeDriver(

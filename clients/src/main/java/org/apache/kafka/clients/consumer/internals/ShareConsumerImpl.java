@@ -68,7 +68,6 @@ import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.metrics.MetricsReporter;
 import org.apache.kafka.common.serialization.Deserializer;
 import org.apache.kafka.common.telemetry.internals.ClientTelemetryReporter;
-import org.apache.kafka.common.telemetry.internals.ClientTelemetryUtils;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Timer;
 import org.apache.kafka.common.utils.Utils;
@@ -173,6 +172,7 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
     private final AsyncConsumerMetrics asyncConsumerMetrics;
     private Logger log;
     private final String clientId;
+    private final Uuid clientInstanceId;
     private final String groupId;
     private final ShareAcknowledgementEventHandler acknowledgementEventHandler;
     private final BlockingQueue<ShareAcknowledgementEvent> acknowledgementEventQueue;
@@ -246,6 +246,7 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
                     GroupRebalanceConfig.ProtocolType.SHARE
             );
             this.clientId = config.getString(ConsumerConfig.CLIENT_ID_CONFIG);
+            this.clientInstanceId = Uuid.randomUuid();
             this.groupId = config.getString(ConsumerConfig.GROUP_ID_CONFIG);
             maybeThrowInvalidGroupIdException();
             LogContext logContext = createLogContext(clientId, groupId);
@@ -258,7 +259,6 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
             this.defaultApiTimeoutMs = config.getInt(ConsumerConfig.DEFAULT_API_TIMEOUT_MS_CONFIG);
             this.time = time;
             List<MetricsReporter> reporters = CommonClientConfigs.metricsReporters(clientId, config);
-            Uuid clientInstanceId = Uuid.randomUuid();
             this.clientTelemetryReporter = CommonClientConfigs.telemetryReporter(clientId, clientInstanceId, config);
             this.clientTelemetryReporter.ifPresent(reporters::add);
             this.metrics = createMetrics(config, time, reporters);
@@ -370,11 +370,11 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
                       final ShareSubscriptionState subscriptions,
                       final ShareConsumerMetadata metadata) {
         this.clientId = clientId;
+        this.clientInstanceId = Uuid.randomUuid();
         this.groupId = groupId;
         this.log = logContext.logger(getClass());
         this.time = time;
         this.metrics = new Metrics(time);
-        this.clientTelemetryReporter = Optional.empty();
         this.deserializers = new Deserializers<>(config, keyDeserializer, valueDeserializer, metrics);
         this.currentFetch = ShareFetch.empty();
         this.subscriptions = subscriptions;
@@ -473,6 +473,7 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
         this.log = logContext.logger(getClass());
         this.subscriptions = subscriptions;
         this.clientId = clientId;
+        this.clientInstanceId = Uuid.randomUuid();
         this.groupId = groupId;
         this.fetchBuffer = fetchBuffer;
         this.fetchCollector = fetchCollector;
@@ -946,6 +947,10 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
             throw new IllegalArgumentException("The timeout cannot be negative.");
         }
 
+        if (clientTelemetryReporter.isEmpty()) {
+            throw new IllegalStateException("Telemetry is not enabled. Set config `" + ConsumerConfig.ENABLE_METRICS_PUSH_CONFIG + "` to `true`.");
+        }
+
         return clientInstanceId();
     }
 
@@ -954,11 +959,7 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
      */
     @Override
     public Uuid clientInstanceId() {
-        if (clientTelemetryReporter.isEmpty()) {
-            throw new IllegalStateException("Telemetry is not enabled. Set config `" + ConsumerConfig.ENABLE_METRICS_PUSH_CONFIG + "` to `true`.");
-        }
-
-        return ClientTelemetryUtils.fetchClientInstanceId(clientTelemetryReporter.get());
+        return clientInstanceId;
     }
 
     /**
@@ -1063,9 +1064,9 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
         if (backgroundEventReaper != null && backgroundEventQueue != null)
             backgroundEventReaper.reap(backgroundEventQueue);
 
-        closeQuietly(kafkaShareConsumerMetrics, "kafka share consumer metrics", firstException);
-        closeQuietly(asyncConsumerMetrics, "kafka async consumer metrics", firstException);
-        closeQuietly(shareFetchMetricsManager, "kafka share consumer fetch metrics", firstException);
+        closeQuietly(kafkaShareConsumerMetrics, "share consumer metrics", firstException);
+        closeQuietly(asyncConsumerMetrics, "async consumer metrics", firstException);
+        closeQuietly(shareFetchMetricsManager, "share consumer fetch metrics", firstException);
         closeQuietly(metrics, "consumer metrics", firstException);
         closeQuietly(deserializers, "consumer deserializers", firstException);
         clientTelemetryReporter.ifPresent(reporter -> closeQuietly(reporter, "consumer telemetry reporter", firstException));
