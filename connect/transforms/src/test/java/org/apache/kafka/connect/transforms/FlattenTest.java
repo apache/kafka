@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class FlattenTest {
     private final Flatten<SourceRecord> xformKey = new Flatten.Key<>();
@@ -312,6 +313,7 @@ public class FlattenTest {
         assertNotNull(transformed);
         Schema transformedSchema = transformed.valueSchema();
         assertEquals(Schema.Type.STRUCT, transformedSchema.type());
+        assertTrue(transformedSchema.isOptional());
         assertEquals(2, transformedSchema.fields().size());
         // Required field should pick up both being optional and the default value from the parent
         Schema transformedReqFieldSchema = SchemaBuilder.string().optional().defaultValue("req_default").build();

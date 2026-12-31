@@ -145,6 +145,20 @@ public class ReplaceFieldTest {
     }
 
     @Test
+    public void preserveOptionalStructOnRename() {
+        xform.configure(Map.of("renames", "abc:xyz"));
+        Schema schema = SchemaBuilder.struct().optional().field("abc", Schema.INT32_SCHEMA).build();
+        Struct value = new Struct(schema).put("abc", 42);
+        SinkRecord record = new SinkRecord("test", 0, null, null, schema, value, 0);
+
+        SinkRecord transformed = xform.apply(record);
+
+        Schema expected = SchemaBuilder.struct().optional().field("xyz", Schema.INT32_SCHEMA).build();
+        assertEquals(expected, transformed.valueSchema());
+        assertEquals(new Struct(expected).put("xyz", 42), transformed.value());
+    }
+
+    @Test
     public void testReplaceFieldVersionRetrievedFromAppInfoParser() {
         assertEquals(AppInfoParser.getVersion(), xform.version());
     }

@@ -37,6 +37,9 @@ public class SchemaUtil {
         builder.name(source.name());
         builder.version(source.version());
         builder.doc(source.doc());
+        if (source.isOptional()) {
+            builder.optional();
+        }
 
         final Map<String, String> params = source.parameters();
         if (params != null) {

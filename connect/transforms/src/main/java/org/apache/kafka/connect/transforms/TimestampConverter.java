@@ -388,8 +388,6 @@ public abstract class TimestampConverter<R extends ConnectRecord<R>> implements 
                         builder.field(field.name(), field.schema());
                     }
                 }
-                if (schema.isOptional())
-                    builder.optional();
                 if (schema.defaultValue() != null) {
                     Struct updatedDefaultValue = applyValueWithSchema((Struct) schema.defaultValue(), builder);
                     builder.defaultValue(updatedDefaultValue);
