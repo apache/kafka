@@ -19,8 +19,8 @@ package org.apache.kafka.clients.producer.internals;
 import org.apache.kafka.clients.producer.Callback;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.record.internal.AbstractRecordsBuilder;
 import org.apache.kafka.common.record.internal.CompressionRatioEstimator;
-import org.apache.kafka.common.record.internal.MemoryRecordsBuilder;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,7 +30,7 @@ import java.util.List;
 
 /**
  * A {@link ProducerBatch} for the incremental buffer.memory allocation strategy, backed
- * by a {@link MemoryRecordsBuilder} whose stream is a {@link ChunkedByteBufferOutputStream}.
+ * by a {@link CompositeMemoryRecordsBuilder} whose stream is a {@link ChunkedByteBufferOutputStream}.
  * It adds mid-batch chunk extension support ({@link #extensionBytesNeeded} /
  * {@link #addBuffers}) and overrides the pool deallocation hooks so all chunks are returned to
  * the pool rather than a single buffer.
@@ -41,12 +41,16 @@ public class ChunkedProducerBatch extends ProducerBatch {
 
     private static final Logger log = LoggerFactory.getLogger(ChunkedProducerBatch.class);
 
-    public ChunkedProducerBatch(TopicPartition tp, MemoryRecordsBuilder recordsBuilder, long createdMs) {
+    private final CompositeMemoryRecordsBuilder recordsBuilder;
+
+    public ChunkedProducerBatch(TopicPartition tp, CompositeMemoryRecordsBuilder recordsBuilder, long createdMs) {
         super(tp, recordsBuilder, createdMs);
-        if (!(recordsBuilder.bufferStream() instanceof ChunkedByteBufferOutputStream))
-            throw new IllegalArgumentException("recordsBuilder must be an instance of "
-                    + ChunkedByteBufferOutputStream.class.getSimpleName() + ", but found "
-                    + recordsBuilder.bufferStream().getClass().getName());
+        this.recordsBuilder = recordsBuilder;
+    }
+
+    // Visible for testing
+    CompositeMemoryRecordsBuilder recordsBuilder() {
+        return recordsBuilder;
     }
 
     /**
@@ -57,10 +61,10 @@ public class ChunkedProducerBatch extends ProducerBatch {
      * the batch-size limit but the attached chunks lack capacity.
      * <p>
      * The need is the batch's projected size after this record minus the capacity of the chunks already attached. The
-     * projection ({@link MemoryRecordsBuilder#estimatedBytesWrittenAfter}) is the batch header plus all of its records,
+     * projection ({@link AbstractRecordsBuilder#estimatedBytesWrittenAfter}) is the batch header plus all of its records,
      * this one included: exact when uncompressed, and an estimate scaled by the compression ratio when compressed. It
      * sizes this record by the exact uncompressed size it will be written at as the batch's next record
-     * ({@link MemoryRecordsBuilder#nextRecordSizeInBytes}), not by its uncompressed upper bound, which assumes the
+     * ({@link AbstractRecordsBuilder#nextRecordSizeInBytes}), not by its uncompressed upper bound, which assumes the
      * largest varints for the length and the offset and timestamp deltas. That is also the size {@code hasRoomFor}
      * admits it by, so an uncompressed batch never asks for capacity beyond its write limit.
      */
@@ -68,7 +72,7 @@ public class ChunkedProducerBatch extends ProducerBatch {
         if (!recordsBuilder.hasRoomFor(timestamp, key, value, headers))
             return 0;
         int target = recordsBuilder.estimatedBytesWrittenAfter(timestamp, key, value, headers);
-        return Math.max(0, target - stream().attachedCapacity());
+        return Math.max(0, target - recordsBuilder.bufferStream().attachedCapacity());
     }
 
     /**
@@ -101,8 +105,9 @@ public class ChunkedProducerBatch extends ProducerBatch {
                     "Unexpected append to a chunked batch whose chunks lack capacity for the record; " +
                             "the stream should have been pre-sized for the batch's first record");
         FutureRecordMetadata future = super.tryAppend(timestamp, key, value, headers, callback, now);
+        ChunkedByteBufferOutputStream stream = recordsBuilder.bufferStream();
         if (future != null && isCompressed()
-                && (stream().heapAllocatedChunks() > 0 || stream().position() >= recordsBuilder.writeLimit())) {
+                && (stream.heapAllocatedChunks() > 0 || stream.position() >= recordsBuilder.writeLimit())) {
             // The builder's fullness checks trust a compression ratio estimate that has proven too low: either
             // the stream grew on the heap mid-record because the pool did not supply enough memory, or the bytes the
             // compressor has written already reach the write limit even though the estimate says the batch has room.
@@ -116,11 +121,11 @@ public class ChunkedProducerBatch extends ProducerBatch {
             if (log.isDebugEnabled()) {
                 log.debug("Closing batch for {} to record appends so it is sent early: {}. recordCount={}, "
                         + "position={}, writeLimit={}, attachedCapacity={}, estimatedSizeInBytes={}, compressionRatioEstimate={}",
-                        topicPartition, stream().heapAllocatedChunks() > 0
+                        topicPartition, stream.heapAllocatedChunks() > 0
                                 ? "the buffer pool did not supply enough memory and the batch's stream fell back to "
-                                        + stream().heapAllocatedChunks() + " heap-allocated chunk(s) beyond buffer.memory"
+                                        + stream.heapAllocatedChunks() + " heap-allocated chunk(s) beyond buffer.memory"
                                 : "the bytes written to the batch's stream reached its write limit",
-                        recordCount, stream().position(), recordsBuilder.writeLimit(), stream().attachedCapacity(),
+                        recordCount, stream.position(), recordsBuilder.writeLimit(), stream.attachedCapacity(),
                         recordsBuilder.estimatedSizeInBytes(),
                         CompressionRatioEstimator.estimation(topicPartition.topic(), recordsBuilder.compression().type()));
             }
@@ -138,30 +143,29 @@ public class ChunkedProducerBatch extends ProducerBatch {
      * the pool when the batch closes for appends.
      */
     void addBuffers(List<ByteBuffer> chunks) {
-        stream().addBuffers(chunks);
+        recordsBuilder.bufferStream().addBuffers(chunks);
     }
 
     @Override
     protected void deallocateBuffer(BufferPool pool) {
-        stream().deallocate(pool);
+        recordsBuilder.bufferStream().deallocate(pool);
     }
 
     /**
-     * Unlike the single-buffer batch — which must donate a fresh buffer because the network
-     * layer may still be reading the pooled one — a chunked batch's inflight bytes live in the
-     * separate flattened buffer (see {@link ChunkedByteBufferOutputStream#buffer()}), so it is
-     * safe to return the actual chunks to the pool here.
-     * <p>
-     * TODO (KAFKA-20580): review when removing the flatten.
-     *  Once we send directly from the chunks, the chunks themselves hold the
-     *  inflight bytes so would be unsafe to return them here.
+     * Credit the pool back for a batch that is unexpectedly still inflight (KAFKA-19012). With
+     * scatter-gather send (KAFKA-20580) the inflight bytes now live in the chunks themselves — not
+     * in a detached flattened copy — so the network layer may still be reading them and the chunks
+     * must not be returned to the pool here. Instead, like the single-buffer batch, donate fresh
+     * same-sized buffers so pool accounting is restored; the live chunks become garbage once the
+     * network layer releases them. Only the chunks taken from the pool are replaced: a chunk the
+     * stream allocated on the heap was never counted against the pool.
      */
     @Override
     protected void deallocateInflightBuffer(BufferPool pool) {
-        stream().deallocate(pool);
+        ChunkedByteBufferOutputStream stream = recordsBuilder.bufferStream();
+        for (int i = 0; i < stream.poolAllocatedChunkCount(); i++) {
+            pool.deallocate(ByteBuffer.allocate(stream.initialCapacity()));
+        }
     }
 
-    private ChunkedByteBufferOutputStream stream() {
-        return (ChunkedByteBufferOutputStream) recordsBuilder.bufferStream();
-    }
 }

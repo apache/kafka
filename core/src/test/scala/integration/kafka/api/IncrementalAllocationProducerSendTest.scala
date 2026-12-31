@@ -61,7 +61,7 @@ class IncrementalAllocationProducerSendTest extends BaseProducerSendTest {
     val valueSize = 600_000 // far larger than one chunk, so each record spans many chunks
 
     // Exercise every codec: each record dwarfs a chunk, so the compressor writes across many chunks
-    // and the batch is built through the chunked flatten-close path.
+    // and the batch is built and sent as chunks.
     val codecs = Seq("none", "gzip", "snappy", "lz4", "zstd")
     val sent = codecs.map { codec =>
       val producer = createProducer(batchSize = 1024 * 1024, bufferSize = 8L * 1024 * 1024, compressionType = codec)

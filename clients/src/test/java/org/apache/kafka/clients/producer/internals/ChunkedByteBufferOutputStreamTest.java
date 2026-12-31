@@ -32,7 +32,6 @@ import java.util.concurrent.locks.ReentrantLock;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -53,6 +52,18 @@ public class ChunkedByteBufferOutputStreamTest {
 
     private List<ByteBuffer> chunks(BufferPool pool, int chunkSize, int count) throws InterruptedException {
         return pool.allocateChunks(chunkSize * count, 100);
+    }
+
+    private byte[] bytesOf(ChunkedByteBufferOutputStream stream) {
+        int total = 0;
+        for (ByteBuffer chunk : stream.flippedChunks()) {
+            total += chunk.remaining();
+        }
+        ByteBuffer out = ByteBuffer.allocate(total);
+        for (ByteBuffer chunk : stream.flippedChunks()) {
+            out.put(chunk);
+        }
+        return out.array();
     }
 
     @Test
@@ -84,7 +95,7 @@ public class ChunkedByteBufferOutputStreamTest {
             // Every query/write operation must reject use after deallocation.
             assertThrows(IllegalStateException.class, stream::remaining);
             assertThrows(IllegalStateException.class, stream::position);
-            assertThrows(IllegalStateException.class, stream::buffer);
+            assertThrows(IllegalStateException.class, stream::flippedChunks);
             assertThrows(IllegalStateException.class, stream::attachedCapacity);
             assertThrows(IllegalStateException.class, stream::initialCapacity);
             assertThrows(IllegalStateException.class, () -> stream.position(1));
@@ -118,10 +129,6 @@ public class ChunkedByteBufferOutputStreamTest {
             assertThrows(IllegalStateException.class,
                 () -> stream.addBuffers(Collections.singletonList(ByteBuffer.allocate(chunkSize))));
 
-            // buffer() still works after close and returns the same cached instance on repeat calls.
-            ByteBuffer first = stream.buffer();
-            assertSame(first, stream.buffer(), "buffer() must return the same cached instance once built");
-
             stream.deallocate();
         }
     }
@@ -136,11 +143,7 @@ public class ChunkedByteBufferOutputStreamTest {
             stream.write(payload, 0, payload.length);
 
             stream.close();
-            ByteBuffer flat = stream.buffer();
-            flat.flip();
-            byte[] out = new byte[flat.remaining()];
-            flat.get(out);
-            assertArrayEquals(payload, out);
+            assertArrayEquals(payload, bytesOf(stream));
 
             stream.deallocate();
         }
@@ -157,11 +160,7 @@ public class ChunkedByteBufferOutputStreamTest {
             stream.write(payload, 0, payload.length);
 
             stream.close();
-            ByteBuffer flat = stream.buffer();
-            flat.flip();
-            byte[] out = new byte[flat.remaining()];
-            flat.get(out);
-            assertArrayEquals(payload, out);
+            assertArrayEquals(payload, bytesOf(stream));
 
             stream.deallocate();
         }
@@ -341,7 +340,7 @@ public class ChunkedByteBufferOutputStreamTest {
      * Sets the position to {@code chunkSize} (chunk 0 full but still current, an exact boundary), then writes
      * {@link #positionTestWriteLengths}, rotating through {@code write(int)}, {@code write(byte[], int, int)} and
      * {@code write(ByteBuffer)} starting at {@code firstPath}, and checks {@code position()} against a running
-     * count of the bytes written after each write, across {@code close()} and on the flattened buffer.
+     * count of the bytes written after each write, across {@code close()} and on the flipped chunks.
      */
     private static void writeAndAssertPositionTracksBytesWritten(ChunkedByteBufferOutputStream stream, int chunkSize, int firstPath) {
         stream.position(chunkSize);
@@ -370,8 +369,12 @@ public class ChunkedByteBufferOutputStreamTest {
 
         stream.close();
         assertEquals(written, stream.position(), "close() must not change position()");
-        assertEquals(written, stream.buffer().position(), "the flattened buffer should hold every byte written");
-        assertEquals(written, stream.position(), "buffer() must not change position()");
+        int flipped = 0;
+        for (ByteBuffer chunk : stream.flippedChunks()) {
+            flipped += chunk.remaining();
+        }
+        assertEquals(written, flipped, "the flipped chunks should hold every byte written");
+        assertEquals(written, stream.position(), "flippedChunks() must not change position()");
     }
 
     @Test
@@ -392,13 +395,13 @@ public class ChunkedByteBufferOutputStreamTest {
 
     /**
      * The fully-unused chunks are returned to the pool on {@link ChunkedByteBufferOutputStream#close()}
-     * (the stream is closed for appends). Reading {@link ChunkedByteBufferOutputStream#buffer()}
-     * afterwards has no chunk-releasing side effect; the data-bearing chunks stay reserved until
-     * {@link ChunkedByteBufferOutputStream#deallocate()}, which must not return the already-released
-     * chunks a second time.
+     * (the stream is closed for appends). Reading the written bytes back afterwards (via
+     * {@link ChunkedByteBufferOutputStream#flippedChunks()}) has no chunk-releasing side effect; the
+     * data-bearing chunks stay reserved until {@link ChunkedByteBufferOutputStream#deallocate()},
+     * which must not return the already-released chunks a second time.
      */
     @Test
-    public void testUnusedChunksReleasedOnCloseNotOnBuffer() throws Exception {
+    public void testUnusedChunksReleasedOnClose() throws Exception {
         int chunkSize = 8;
         long total = 64;
         BufferPool p = pool(total, chunkSize);
@@ -408,9 +411,9 @@ public class ChunkedByteBufferOutputStreamTest {
         stream.write(payload, 0, payload.length);
         assertEquals(total - 3L * chunkSize, p.availableMemory());
 
-        // buffer() is only valid once the stream is closed for appends.
-        assertThrows(IllegalStateException.class, stream::buffer,
-            "buffer() must not be called before the stream is closed");
+        // flippedChunks() is only valid once the stream is closed for appends.
+        assertThrows(IllegalStateException.class, stream::flippedChunks,
+            "flippedChunks() must not be called before the stream is closed");
 
         // close() (appends done) releases the two unused chunks; a second close() is a no-op.
         stream.close();
@@ -419,13 +422,10 @@ public class ChunkedByteBufferOutputStreamTest {
         stream.close();
         assertEquals(total - chunkSize, p.availableMemory());
 
-        // Reading buffer() after close must not release the remaining data-bearing chunk.
-        ByteBuffer built = stream.buffer();
+        // Reading the chunks after close must not release the remaining data-bearing chunk.
+        byte[] out = bytesOf(stream);
         assertEquals(total - chunkSize, p.availableMemory(),
-            "buffer() must not release chunks");
-        built.flip();
-        byte[] out = new byte[built.remaining()];
-        built.get(out);
+            "reading the chunks must not release them");
         assertArrayEquals(payload, out);
 
         // Completion-time deallocate returns only the remaining data-bearing chunk (no double free).
@@ -462,11 +462,7 @@ public class ChunkedByteBufferOutputStreamTest {
             assertEquals(1, poolCalls.get(), "both extra chunks should come from a single pool call");
 
             stream.close();
-            ByteBuffer flat = stream.buffer();
-            flat.flip();
-            byte[] out = new byte[flat.remaining()];
-            flat.get(out);
-            assertArrayEquals(payload, out);
+            assertArrayEquals(payload, bytesOf(stream));
 
             stream.deallocate();
         }
@@ -497,11 +493,7 @@ public class ChunkedByteBufferOutputStreamTest {
             assertEquals(4 * chunkSize, stream.attachedCapacity());
 
             stream.close();
-            ByteBuffer flat = stream.buffer();
-            flat.flip();
-            byte[] out = new byte[flat.remaining()];
-            flat.get(out);
-            assertArrayEquals(payload, out);
+            assertArrayEquals(payload, bytesOf(stream));
 
             stream.deallocate();
         }
@@ -536,11 +528,7 @@ public class ChunkedByteBufferOutputStreamTest {
 
             // Data still round-trips across the pool and heap chunks.
             stream.close();
-            ByteBuffer flat = stream.buffer();
-            flat.flip();
-            byte[] out = new byte[flat.remaining()];
-            flat.get(out);
-            assertArrayEquals(payload, out);
+            assertArrayEquals(payload, bytesOf(stream));
 
             stream.deallocate();
         }
@@ -611,11 +599,7 @@ public class ChunkedByteBufferOutputStreamTest {
 
             // Data round-trips across the pool, heap and pool chunks.
             stream.close();
-            ByteBuffer flat = stream.buffer();
-            flat.flip();
-            byte[] out = new byte[flat.remaining()];
-            flat.get(out);
-            assertArrayEquals(payload, out);
+            assertArrayEquals(payload, bytesOf(stream));
 
             stream.deallocate();
             assertEquals(0, held.position(), "the re-taken chunk should have gone back to the pool, which clears it");
@@ -658,11 +642,7 @@ public class ChunkedByteBufferOutputStreamTest {
                 "only the unused pool chunk should be returned on close");
             assertEquals(2 * chunkSize, stream.attachedCapacity(), "the released chunk should be detached");
 
-            ByteBuffer flat = stream.buffer();
-            flat.flip();
-            byte[] out = new byte[flat.remaining()];
-            flat.get(out);
-            assertArrayEquals(payload, out);
+            assertArrayEquals(payload, bytesOf(stream));
 
             // deallocate() returns the initial pool chunk, but neither the heap chunk nor the already-released chunk.
             stream.deallocate();
@@ -729,11 +709,7 @@ public class ChunkedByteBufferOutputStreamTest {
             assertEquals(3, stream.remaining());
 
             stream.close();
-            ByteBuffer flat = stream.buffer();
-            flat.flip();
-            byte[] out = new byte[flat.remaining()];
-            flat.get(out);
-            assertArrayEquals(payload, out);
+            assertArrayEquals(payload, bytesOf(stream));
 
             stream.deallocate();
         }

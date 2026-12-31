@@ -25,7 +25,6 @@ import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.BufferSupplier;
-import org.apache.kafka.common.utils.internals.ByteBufferOutputStream;
 import org.apache.kafka.common.utils.internals.ByteUtils;
 import org.apache.kafka.common.utils.internals.ChunkedBytesStream;
 import org.apache.kafka.common.utils.internals.CloseableIterator;
@@ -621,7 +620,7 @@ public class DefaultRecordBatchTest {
      * and no body bytes; the guard must fire on the declared size before any allocation is attempted.
      */
     private static DefaultRecordBatch poisonedCompressedV2Batch(Compression compression, int forgedBodySize) throws IOException {
-        ByteBufferOutputStream payloadOut = new SingleByteBufferOutputStream(64);
+        SingleByteBufferOutputStream payloadOut = new SingleByteBufferOutputStream(64);
         try (DataOutputStream compressed = new DataOutputStream(
                 compression.wrapForOutput(payloadOut, RecordBatch.MAGIC_VALUE_V2))) {
             ByteUtils.writeVarint(forgedBodySize, compressed);

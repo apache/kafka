@@ -22,22 +22,30 @@ import org.apache.kafka.common.Cluster;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.errors.RecordBatchTooLargeException;
 import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.message.ProduceRequestData;
 import org.apache.kafka.common.metrics.KafkaMetric;
 import org.apache.kafka.common.metrics.Metrics;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.AbstractRecords;
+import org.apache.kafka.common.record.internal.AbstractRecordsBuilder;
+import org.apache.kafka.common.record.internal.BaseRecords;
 import org.apache.kafka.common.record.internal.CompressionRatioEstimator;
 import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.record.internal.DefaultRecordBatch;
 import org.apache.kafka.common.record.internal.MemoryRecords;
-import org.apache.kafka.common.record.internal.MemoryRecordsBuilder;
 import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
+import org.apache.kafka.common.requests.ByteBufferChannel;
 import org.apache.kafka.common.requests.MetadataResponse.PartitionMetadata;
+import org.apache.kafka.common.requests.ProduceRequest;
+import org.apache.kafka.common.requests.RequestHeader;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.test.TestUtils;
@@ -185,7 +193,7 @@ public class ChunkedRecordAccumulatorTest {
 
     /**
      * End-to-end compression on the incremental path: records appended with each codec build a valid
-     * compressed batch (the flatten-close writes the header and CRC over the compressed buffer) that
+     * compressed batch (closing writes the header and the CRC over the compressed chunks) that
      * declares the codec on the wire and decodes back to exactly the bytes appended.
      */
     @ParameterizedTest
@@ -213,10 +221,9 @@ public class ChunkedRecordAccumulatorTest {
         assertNotNull(batch);
         assertEquals(recordCount, batch.recordCount);
 
-        // Finalize the batch: the flatten-close path writes the header + CRC over the (compressed)
-        // contiguous buffer.
+        // Finalize the batch: closing writes the header + CRC over the (compressed) chunks.
         batch.close();
-        MemoryRecords records = batch.records();
+        MemoryRecords records = ProducerTestUtils.memoryRecords(batch);
 
         // The built batch must declare the configured codec on the wire.
         for (RecordBatch rb : records.batches())
@@ -268,17 +275,17 @@ public class ChunkedRecordAccumulatorTest {
             // Checked before close(), which releases the unused chunks.
             int upperBound = AbstractRecords.estimateSizeInBytesUpperBound(RecordBatch.CURRENT_MAGIC_VALUE,
                     compression.type(), key, value, Record.EMPTY_HEADERS);
-            int expected = MemoryRecordsBuilder.estimatedCompressedSizeInBytes(DefaultRecordBatch.RECORD_BATCH_OVERHEAD,
+            int expected = AbstractRecordsBuilder.estimatedCompressedSizeInBytes(DefaultRecordBatch.RECORD_BATCH_OVERHEAD,
                     upperBound - DefaultRecordBatch.RECORD_BATCH_OVERHEAD, 1.3f);
             int expectedChunkAligned = (expected + chunkSize - 1) / chunkSize * chunkSize;
-            ChunkedByteBufferOutputStream stream = (ChunkedByteBufferOutputStream) batch.recordsBuilder.bufferStream();
+            ChunkedByteBufferOutputStream stream = builderOf(batch).bufferStream();
             assertEquals(0, stream.heapAllocatedChunks());
             assertEquals(expectedChunkAligned, stream.attachedCapacity());
 
             batch.close();
             // Compressors flush on close, so only now is the whole compressed output known to fit the pre-size.
             assertTrue(batch.records().sizeInBytes() <= expectedChunkAligned);
-            Record record = TestUtils.records(batch.records()).iterator().next();
+            Record record = TestUtils.records(ProducerTestUtils.memoryRecords(batch)).iterator().next();
             assertArrayEquals(value, readBytes(record.value()));
 
             // The observed ratio (about 1.0) is well below the 1.3 estimate, so the estimator lowers the
@@ -347,7 +354,7 @@ public class ChunkedRecordAccumulatorTest {
             for (float estimate : new float[] {0.5f, 1.3f}) {
                 // Read when the first record is sized, so it must be set before the append.
                 CompressionRatioEstimator.setEstimation(topic, compression.type(), estimate);
-                int expected = MemoryRecordsBuilder.estimatedCompressedSizeInBytes(DefaultRecordBatch.RECORD_BATCH_OVERHEAD,
+                int expected = AbstractRecordsBuilder.estimatedCompressedSizeInBytes(DefaultRecordBatch.RECORD_BATCH_OVERHEAD,
                         upperBound - DefaultRecordBatch.RECORD_BATCH_OVERHEAD, estimate);
                 long expectedChunkAligned = ((long) expected + chunkSize - 1) / chunkSize * chunkSize;
                 if (estimate < 1.0f)
@@ -372,7 +379,7 @@ public class ChunkedRecordAccumulatorTest {
                 Map<Integer, List<ProducerBatch>> drained =
                         accum.drain(metadataCache, Set.of(node1), Integer.MAX_VALUE, time.milliseconds());
                 assertEquals(List.of(batch), drained.get(node1.id()));
-                assertArrayEquals(value, readBytes(TestUtils.records(batch.records()).iterator().next().value()));
+                assertArrayEquals(value, readBytes(TestUtils.records(ProducerTestUtils.memoryRecords(batch)).iterator().next().value()));
                 accum.deallocate(batch);
                 assertEquals(totalMemory, pool.availableMemory());
             }
@@ -400,7 +407,7 @@ public class ChunkedRecordAccumulatorTest {
             byte[] value = new byte[20_000];
             int upperBound = AbstractRecords.estimateSizeInBytesUpperBound(RecordBatch.CURRENT_MAGIC_VALUE,
                     compression.type(), key, value, Record.EMPTY_HEADERS);
-            int expected = MemoryRecordsBuilder.estimatedCompressedSizeInBytes(DefaultRecordBatch.RECORD_BATCH_OVERHEAD,
+            int expected = AbstractRecordsBuilder.estimatedCompressedSizeInBytes(DefaultRecordBatch.RECORD_BATCH_OVERHEAD,
                     upperBound - DefaultRecordBatch.RECORD_BATCH_OVERHEAD, estimate);
             // Preconditions: batch.size < the compressed estimate < the uncompressed upper bound.
             assertTrue(batchSize < expected, "the estimate of " + expected + " bytes must exceed batch.size");
@@ -415,7 +422,7 @@ public class ChunkedRecordAccumulatorTest {
             ProducerBatch batch = dq.peekFirst();
             assertNotNull(batch);
             assertEquals(1, batch.recordCount);
-            assertEquals(expected, batch.recordsBuilder.writeLimit());
+            assertEquals(expected, builderOf(batch).writeLimit());
         } finally {
             accum.close();
         }
@@ -444,7 +451,7 @@ public class ChunkedRecordAccumulatorTest {
             int upperBound = AbstractRecords.estimateSizeInBytesUpperBound(RecordBatch.CURRENT_MAGIC_VALUE,
                     compression.type(), key, value, Record.EMPTY_HEADERS);
             assertTrue(upperBound <= totalMemory);
-            int estimated = MemoryRecordsBuilder.estimatedCompressedSizeInBytes(DefaultRecordBatch.RECORD_BATCH_OVERHEAD,
+            int estimated = AbstractRecordsBuilder.estimatedCompressedSizeInBytes(DefaultRecordBatch.RECORD_BATCH_OVERHEAD,
                     upperBound - DefaultRecordBatch.RECORD_BATCH_OVERHEAD, 1.3f);
             assertTrue(estimated > totalMemory, "the estimate of " + estimated + " bytes must exceed the pool");
 
@@ -460,7 +467,7 @@ public class ChunkedRecordAccumulatorTest {
             assertEquals(0, pool.availableMemory());
 
             batch.close();
-            assertArrayEquals(value, readBytes(TestUtils.records(batch.records()).iterator().next().value()));
+            assertArrayEquals(value, readBytes(TestUtils.records(ProducerTestUtils.memoryRecords(batch)).iterator().next().value()));
             accum.deallocate(batch);
             assertEquals(totalMemory, pool.availableMemory());
         } finally {
@@ -493,7 +500,7 @@ public class ChunkedRecordAccumulatorTest {
             int upperBound = AbstractRecords.estimateSizeInBytesUpperBound(RecordBatch.CURRENT_MAGIC_VALUE,
                     compression.type(), key, value, Record.EMPTY_HEADERS);
             assertTrue(upperBound <= totalMemory, "the upper bound of " + upperBound + " bytes must fit the pool");
-            int estimated = MemoryRecordsBuilder.estimatedCompressedSizeInBytes(DefaultRecordBatch.RECORD_BATCH_OVERHEAD,
+            int estimated = AbstractRecordsBuilder.estimatedCompressedSizeInBytes(DefaultRecordBatch.RECORD_BATCH_OVERHEAD,
                     upperBound - DefaultRecordBatch.RECORD_BATCH_OVERHEAD, 0.95f);
             assertTrue(estimated <= totalMemory, "the estimate of " + estimated + " bytes must fit the pool");
             long estimatedInChunks = (estimated + chunkSize - 1L) / chunkSize * chunkSize;
@@ -512,9 +519,9 @@ public class ChunkedRecordAccumulatorTest {
             assertEquals(totalMemory - 64L * chunkSize, pool.availableMemory());
 
             batch.close();
-            ChunkedByteBufferOutputStream stream = (ChunkedByteBufferOutputStream) batch.recordsBuilder.bufferStream();
+            ChunkedByteBufferOutputStream stream = builderOf(batch).bufferStream();
             assertTrue(stream.heapAllocatedChunks() > 0, "the output past the pool's chunks should grow onto the heap");
-            assertArrayEquals(value, readBytes(TestUtils.records(batch.records()).iterator().next().value()));
+            assertArrayEquals(value, readBytes(TestUtils.records(ProducerTestUtils.memoryRecords(batch)).iterator().next().value()));
             accum.deallocate(batch);
             assertEquals(totalMemory, pool.availableMemory());
         } finally {
@@ -572,11 +579,11 @@ public class ChunkedRecordAccumulatorTest {
             assertEquals(values.size(), batch.recordCount);
 
             // The written bytes reached batch.size, all from the pool, while the estimate alone still had room.
-            ChunkedByteBufferOutputStream stream = (ChunkedByteBufferOutputStream) batch.recordsBuilder.bufferStream();
+            ChunkedByteBufferOutputStream stream = builderOf(batch).bufferStream();
             assertEquals(0, stream.heapAllocatedChunks());
             assertTrue(stream.position() >= batchSize,
                     "the stream should have reached batch.size, but holds " + stream.position() + " bytes");
-            assertTrue(batch.recordsBuilder.estimatedSizeInBytes() < batchSize,
+            assertTrue(batch.estimatedSizeInBytes() < batchSize,
                     "the estimate alone should not have filled the batch");
             assertTrue(batch.isFull());
             assertNull(batch.tryAppend(time.milliseconds(), key, new byte[1], Record.EMPTY_HEADERS, null,
@@ -592,7 +599,7 @@ public class ChunkedRecordAccumulatorTest {
             assertTrue(observed > 0.9f, "random data should not compress, but the observed ratio was " + observed);
             assertEquals(observed, CompressionRatioEstimator.estimation(topic, compression.type()));
             List<byte[]> decoded = new ArrayList<>();
-            TestUtils.records(batch.records()).forEach(r -> decoded.add(readBytes(r.value())));
+            TestUtils.records(ProducerTestUtils.memoryRecords(batch)).forEach(r -> decoded.add(readBytes(r.value())));
             accum.deallocate(batch);
 
             // The next record starts a new batch.
@@ -607,7 +614,7 @@ public class ChunkedRecordAccumulatorTest {
             assertNotSame(batch, second);
             assertEquals(1, second.recordCount);
             second.close();
-            TestUtils.records(second.records()).forEach(r -> decoded.add(readBytes(r.value())));
+            TestUtils.records(ProducerTestUtils.memoryRecords(second)).forEach(r -> decoded.add(readBytes(r.value())));
 
             assertEquals(values.size(), decoded.size(), "all appended records must be present");
             for (int i = 0; i < values.size(); i++)
@@ -664,7 +671,7 @@ public class ChunkedRecordAccumulatorTest {
                 Deque<ProducerBatch> dq = batchesFor(accum, tp1);
                 assertEquals(1, dq.size(), "every record up to the heap fallback belongs in the first batch");
                 batch = dq.peekFirst();
-                stream = (ChunkedByteBufferOutputStream) batch.recordsBuilder.bufferStream();
+                stream = builderOf(batch).bufferStream();
                 if (stream.heapAllocatedChunks() > 0)
                     break;
                 assertFalse(result.batchIsFull, "the batch should stay open until an append falls back to the heap");
@@ -686,7 +693,7 @@ public class ChunkedRecordAccumulatorTest {
                     accum.drain(metadataCache, Set.of(node1), Integer.MAX_VALUE, time.milliseconds());
             assertEquals(List.of(batch), drained.get(node1.id()));
             List<byte[]> decoded = new ArrayList<>();
-            TestUtils.records(batch.records()).forEach(r -> decoded.add(readBytes(r.value())));
+            TestUtils.records(ProducerTestUtils.memoryRecords(batch)).forEach(r -> decoded.add(readBytes(r.value())));
             accum.deallocate(batch);
 
             // The next record starts a new batch.
@@ -701,7 +708,7 @@ public class ChunkedRecordAccumulatorTest {
             assertNotSame(batch, second);
             assertEquals(1, second.recordCount);
             second.close();
-            TestUtils.records(second.records()).forEach(r -> decoded.add(readBytes(r.value())));
+            TestUtils.records(ProducerTestUtils.memoryRecords(second)).forEach(r -> decoded.add(readBytes(r.value())));
 
             assertEquals(values.size(), decoded.size(), "all appended records must be present");
             for (int i = 0; i < values.size(); i++)
@@ -756,7 +763,7 @@ public class ChunkedRecordAccumulatorTest {
             byte[] large = new byte[16000];
             new Random(42).nextBytes(large);
             // The open batch admits the record...
-            assertTrue(first.recordsBuilder.hasRoomFor(0L, key, large, Record.EMPTY_HEADERS),
+            assertTrue(builderOf(first).hasRoomFor(0L, key, large, Record.EMPTY_HEADERS),
                     "the open batch must admit the second record");
             // ...but its extension, rounded up to whole chunks, exceeds the whole pool.
             int ext = ((ChunkedProducerBatch) first).extensionBytesNeeded(0L, key, large, Record.EMPTY_HEADERS);
@@ -769,7 +776,7 @@ public class ChunkedRecordAccumulatorTest {
                     compression.type(), key, large, Record.EMPTY_HEADERS);
             assertTrue(upperBound <= totalMemory);
             CompressionRatioEstimator.setEstimation(topic, compression.type(), 0.9f);
-            int newBatchSize = MemoryRecordsBuilder.estimatedCompressedSizeInBytes(DefaultRecordBatch.RECORD_BATCH_OVERHEAD,
+            int newBatchSize = AbstractRecordsBuilder.estimatedCompressedSizeInBytes(DefaultRecordBatch.RECORD_BATCH_OVERHEAD,
                     upperBound - DefaultRecordBatch.RECORD_BATCH_OVERHEAD, 0.9f);
             long newBatchChunkAligned = ((long) newBatchSize + chunkSize - 1) / chunkSize * chunkSize;
             assertTrue(newBatchChunkAligned <= pool.availableMemory(),
@@ -796,9 +803,9 @@ public class ChunkedRecordAccumulatorTest {
             assertEquals(List.of(first), drained.get(node1.id()));
 
             List<byte[]> decoded = new ArrayList<>();
-            TestUtils.records(first.records()).forEach(r -> decoded.add(readBytes(r.value())));
+            TestUtils.records(ProducerTestUtils.memoryRecords(first)).forEach(r -> decoded.add(readBytes(r.value())));
             second.close();
-            TestUtils.records(second.records()).forEach(r -> decoded.add(readBytes(r.value())));
+            TestUtils.records(ProducerTestUtils.memoryRecords(second)).forEach(r -> decoded.add(readBytes(r.value())));
             assertEquals(2, decoded.size());
             assertArrayEquals(tiny, decoded.get(0));
             assertArrayEquals(large, decoded.get(1));
@@ -960,7 +967,7 @@ public class ChunkedRecordAccumulatorTest {
             List<Record> splitRecords = new ArrayList<>();
             for (ProducerBatch split : splitBatches) {
                 split.close();
-                TestUtils.records(split.records()).forEach(splitRecords::add);
+                TestUtils.records(ProducerTestUtils.memoryRecords(split)).forEach(splitRecords::add);
             }
             assertEquals(recordCount, splitRecords.size(), "all original records must be present exactly once");
             for (int i = 0; i < recordCount; i++) {
@@ -971,7 +978,7 @@ public class ChunkedRecordAccumulatorTest {
             assertEquals(recordCount, splitRecordCount);
 
             newBatch.close();
-            Record nextRecord = TestUtils.records(newBatch.records()).iterator().next();
+            Record nextRecord = TestUtils.records(ProducerTestUtils.memoryRecords(newBatch)).iterator().next();
             assertArrayEquals(nextKey, readBytes(nextRecord.key()));
             assertArrayEquals(next, readBytes(nextRecord.value()));
             accum.deallocate(newBatch);
@@ -1035,14 +1042,14 @@ public class ChunkedRecordAccumulatorTest {
         assertFalse(accum.hasUndrained());
         ProducerBatch batch = batches.get(0);
         int i = 0;
-        for (Record r : TestUtils.records(batch.records())) {
+        for (Record r : TestUtils.records(ProducerTestUtils.memoryRecords(batch))) {
             assertArrayEquals(values.get(i), readBytes(r.value()));
             i++;
         }
         assertEquals(values.size(), i, "all appended records must be present");
 
         // The pool had room for all growth before close, so a heap chunk can only come from growth after close.
-        ChunkedByteBufferOutputStream stream = (ChunkedByteBufferOutputStream) batch.recordsBuilder.bufferStream();
+        ChunkedByteBufferOutputStream stream = builderOf(batch).bufferStream();
         assertTrue(stream.heapAllocatedChunks() > 0, "growth after close should have fallen back to the heap");
 
         // Every pool chunk returns to the closed pool, and no heap fallback chunk is added to it.
@@ -1092,7 +1099,7 @@ public class ChunkedRecordAccumulatorTest {
         // Deliberately under-sized: a single chunk for a record that needs several.
         ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(
                 List.of(ByteBuffer.allocate(chunkSize)), pool, compression.type() != CompressionType.NONE);
-        MemoryRecordsBuilder builder = new MemoryRecordsBuilder(stream, RecordBatch.CURRENT_MAGIC_VALUE,
+        CompositeMemoryRecordsBuilder builder = new CompositeMemoryRecordsBuilder(stream, RecordBatch.CURRENT_MAGIC_VALUE,
                 compression, TimestampType.CREATE_TIME, 0L, RecordBatch.NO_TIMESTAMP, RecordBatch.NO_PRODUCER_ID,
                 RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,
                 RecordBatch.NO_PARTITION_LEADER_EPOCH, 8192);
@@ -1108,6 +1115,10 @@ public class ChunkedRecordAccumulatorTest {
             assertNotNull(batch.tryAppend(0L, key, value, Record.EMPTY_HEADERS, null, time.milliseconds()));
             assertEquals(1, batch.recordCount);
         }
+    }
+
+    private static CompositeMemoryRecordsBuilder builderOf(ProducerBatch batch) {
+        return ((ChunkedProducerBatch) batch).recordsBuilder();
     }
 
     private static byte[] readBytes(ByteBuffer buf) {
@@ -1370,6 +1381,128 @@ public class ChunkedRecordAccumulatorTest {
         accum.close();
     }
 
+    @Test
+    public void testInflightDeallocateDoesNotReturnChunksToPool() throws Exception {
+        int chunkSize = 128;
+        long totalMemory = 3L * chunkSize;
+        BufferPool pool = new BufferPool(totalMemory, chunkSize, metrics, time, "producer-metrics", BufferPool.AllocationMode.INCREMENTAL);
+        // Take all of the pool's memory as the batch's chunks.
+        List<ByteBuffer> chunks = pool.allocateChunks((int) totalMemory, 0);
+        CompositeMemoryRecordsBuilder builder = new CompositeMemoryRecordsBuilder(
+                new ChunkedByteBufferOutputStream(chunks, pool, false), RecordBatch.CURRENT_MAGIC_VALUE,
+                Compression.NONE, TimestampType.CREATE_TIME, 0L, RecordBatch.NO_TIMESTAMP, RecordBatch.NO_PRODUCER_ID,
+                RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,
+                RecordBatch.NO_PARTITION_LEADER_EPOCH, (int) totalMemory);
+        ChunkedProducerBatch batch = new ChunkedProducerBatch(tp1, builder, time.milliseconds());
+        assertNotNull(batch.tryAppend(time.milliseconds(), key, new byte[200], Record.EMPTY_HEADERS, null, time.milliseconds()));
+
+        batch.deallocateInflightBuffer(pool);
+
+        // The pool's budget is restored...
+        assertEquals(totalMemory, pool.availableMemory());
+        // ...but with fresh buffers: the chunks the network may still be sending are not handed out.
+        for (ByteBuffer chunk : pool.allocateChunks((int) totalMemory, 0)) {
+            for (ByteBuffer live : chunks) {
+                assertNotSame(live, chunk, "an inflight batch's chunk was returned to the pool");
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"gzip", "snappy", "lz4", "zstd"})
+    public void testInflightDeallocateDoesNotCreditPoolForHeapChunks(String codec) throws Exception {
+        int chunkSize = 128;
+        long totalMemory = 2L * chunkSize;
+        Compression compression = Compression.of(CompressionType.forName(codec)).build();
+        BufferPool pool = new BufferPool(totalMemory, chunkSize, metrics, time, "producer-metrics", BufferPool.AllocationMode.INCREMENTAL);
+        // Take all of the pool's memory as the batch's chunks, so any growth falls back to the heap.
+        List<ByteBuffer> chunks = pool.allocateChunks((int) totalMemory, 0);
+        CompositeMemoryRecordsBuilder builder = new CompositeMemoryRecordsBuilder(
+                new ChunkedByteBufferOutputStream(chunks, pool, true), RecordBatch.CURRENT_MAGIC_VALUE,
+                compression, TimestampType.CREATE_TIME, 0L, RecordBatch.NO_TIMESTAMP, RecordBatch.NO_PRODUCER_ID,
+                RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,
+                RecordBatch.NO_PARTITION_LEADER_EPOCH, 8192);
+        ChunkedProducerBatch batch = new ChunkedProducerBatch(tp1, builder, time.milliseconds());
+        // Random bytes don't compress, so the output is far larger than the pool's two chunks.
+        byte[] value = new byte[1000];
+        new Random(42).nextBytes(value);
+        assertNotNull(batch.tryAppend(time.milliseconds(), key, value, Record.EMPTY_HEADERS, null, time.milliseconds()));
+        batch.close();
+        assertTrue(builder.bufferStream().heapAllocatedChunks() > 0, "test setup expects growth onto the heap");
+        assertArrayEquals(value, readBytes(TestUtils.records(ProducerTestUtils.memoryRecords(batch)).iterator().next().value()));
+
+        batch.deallocateInflightBuffer(pool);
+
+        assertEquals(totalMemory, pool.availableMemory());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"none", "gzip", "snappy", "lz4", "zstd"})
+    public void testChunkedBatchProduceRequestRoundTrip(String codec) throws Exception {
+        // Small chunks so the batch's records span several of them. As in the producer, the stream can
+        // grow on its own only when the batch is compressed.
+        int chunkSize = 128;
+        Compression compression = Compression.of(CompressionType.forName(codec)).build();
+        CompositeMemoryRecordsBuilder builder = new CompositeMemoryRecordsBuilder(
+                ProducerTestUtils.chunkedStream(chunkSize, 8, compression.type() != CompressionType.NONE),
+                RecordBatch.CURRENT_MAGIC_VALUE, compression, TimestampType.CREATE_TIME, 0L, RecordBatch.NO_TIMESTAMP,
+                RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,
+                RecordBatch.NO_PARTITION_LEADER_EPOCH, 8 * chunkSize);
+        ChunkedProducerBatch batch = new ChunkedProducerBatch(tp1, builder, time.milliseconds());
+        // Random bytes don't compress, so a compressed batch spans several chunks too.
+        Random random = new Random(42);
+        List<byte[]> values = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            byte[] value = new byte[100];
+            random.nextBytes(value);
+            values.add(value);
+            assertNotNull(batch.tryAppend(time.milliseconds(), key, value, Record.EMPTY_HEADERS, null, time.milliseconds()));
+        }
+        batch.close();
+        CompositeMemoryRecords records = (CompositeMemoryRecords) batch.records();
+        assertTrue(records.buffers().length > 1, "test setup expects the batch to span several chunks");
+
+        // Build the request the way Sender does, encode it the way NetworkClient does, then parse it
+        // back the way the broker does.
+        ProduceRequestData.TopicProduceDataCollection topicData = new ProduceRequestData.TopicProduceDataCollection();
+        topicData.add(new ProduceRequestData.TopicProduceData()
+                .setName(tp1.topic())
+                .setTopicId(Uuid.randomUuid())
+                .setPartitionData(List.of(new ProduceRequestData.PartitionProduceData()
+                        .setIndex(tp1.partition())
+                        .setRecords(records))));
+        short version = ApiKeys.PRODUCE.latestVersion();
+        ProduceRequest request = ProduceRequest.builder(new ProduceRequestData()
+                .setAcks((short) -1)
+                .setTimeoutMs(1000)
+                .setTopicData(topicData), false).build(version);
+        ByteBuffer wire = ByteBufferChannel.toBuffer(request.toSend(new RequestHeader(ApiKeys.PRODUCE, version, "client", 1)));
+
+        assertEquals(wire.remaining() - 4, wire.getInt(), "size prefix must match the encoded request");
+        RequestHeader.parse(wire);
+        ProduceRequest parsed = ProduceRequest.parse(new ByteBufferAccessor(wire), version);
+        MemoryRecords parsedRecords = (MemoryRecords) parsed.data().topicData().iterator().next()
+                .partitionData().get(0).records();
+
+        assertEquals(records.flatten(), parsedRecords);
+        ProduceRequest.validateRecords(version, parsedRecords);
+        for (RecordBatch parsedBatch : parsedRecords.batches()) {
+            parsedBatch.ensureValid();
+            assertEquals(compression.type(), parsedBatch.compressionType());
+        }
+        // What the broker parses decodes back to exactly the values appended.
+        List<byte[]> decoded = new ArrayList<>();
+        TestUtils.records(parsedRecords).forEach(r -> decoded.add(readBytes(r.value())));
+        assertEquals(values.size(), decoded.size());
+        for (int i = 0; i < values.size(); i++) {
+            assertArrayEquals(values.get(i), decoded.get(i));
+        }
+
+        // Serializing through a ByteBufferAccessor instead of a Send must produce the same records.
+        ProduceRequest reparsed = ProduceRequest.parse(request.serialize(), version);
+        assertEquals(parsedRecords, reparsed.data().topicData().iterator().next().partitionData().get(0).records());
+    }
+
     private Deque<ProducerBatch> batchesFor(RecordAccumulator accum, TopicPartition tp) {
         return accum.getDeque(tp);
     }
@@ -1409,7 +1542,8 @@ public class ChunkedRecordAccumulatorTest {
                 /* deliveryTimeoutMs */ 3200, metrics, "producer-metrics", time,
                 /* transactionManager */ null, pool) {
             @Override
-            protected ProducerBatch createProducerBatch(TopicPartition tp, MemoryRecordsBuilder recordsBuilder, long nowMs) {
+            protected ChunkedProducerBatch createChunkedProducerBatch(TopicPartition tp, CompositeMemoryRecordsBuilder recordsBuilder,
+                                                                      long nowMs) {
                 // Count closeForRecordAppends calls on the batches this accumulator creates.
                 return new ChunkedProducerBatch(tp, recordsBuilder, nowMs) {
                     @Override
@@ -1487,7 +1621,8 @@ public class ChunkedRecordAccumulatorTest {
                 /* deliveryTimeoutMs */ 3200, metrics, "producer-metrics", time,
                 /* transactionManager */ null, pool) {
             @Override
-            protected ProducerBatch createProducerBatch(TopicPartition tp, MemoryRecordsBuilder recordsBuilder, long nowMs) {
+            protected ChunkedProducerBatch createChunkedProducerBatch(TopicPartition tp, CompositeMemoryRecordsBuilder recordsBuilder,
+                                                                      long nowMs) {
                 return new ChunkedProducerBatch(tp, recordsBuilder, nowMs) {
                     @Override
                     public void closeForRecordAppends() {
@@ -1931,12 +2066,12 @@ public class ChunkedRecordAccumulatorTest {
         // close() must not return the chunk to the pool: available memory is unchanged, and the
         // built record set is still readable because its bytes still live in the batch's chunk.
         assertEquals(totalMemory - chunkSize, pool.availableMemory(), "close() must not return chunks to the pool");
-        MemoryRecords records = batch.records();
+        BaseRecords records = batch.records();
         assertTrue(records.sizeInBytes() > 0,
                 "batch must produce a non-empty record set after close; chunks were deallocated prematurely");
 
         int count = 0;
-        for (Record r : TestUtils.records(records)) {
+        for (Record r : TestUtils.records(((CompositeMemoryRecords) records).flatten())) {
             count++;
             assertNotNull(r.value());
         }
@@ -1976,7 +2111,7 @@ public class ChunkedRecordAccumulatorTest {
         // extension chunks before appending, and an append without capacity would throw), so the
         // chunks already hold the whole batch by the time it is built.
         batch.close();
-        MemoryRecords records = batch.records();
+        BaseRecords records = batch.records();
         int actualSize = records.sizeInBytes();
         // Under NONE compression, estimatedBytesWritten is exact: physical bytes = header + sum
         // of per-record bytes. The chunks attached must cover that, so actualSize must be >
@@ -2016,14 +2151,6 @@ public class ChunkedRecordAccumulatorTest {
                         + "header double-counting (per-record formula) would inflate this");
 
         accum.close();
-    }
-
-    @Test
-    public void testChunkedBatchRejectsNonChunkedStream() {
-        MemoryRecordsBuilder plainBuilder = MemoryRecords.builder(ByteBuffer.allocate(256),
-                RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE, TimestampType.CREATE_TIME, 0L);
-        assertThrows(IllegalArgumentException.class,
-                () -> new ChunkedProducerBatch(tp1, plainBuilder, time.milliseconds()));
     }
 
     /**

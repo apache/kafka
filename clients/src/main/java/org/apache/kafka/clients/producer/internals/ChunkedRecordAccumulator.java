@@ -26,10 +26,10 @@ import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.AbstractRecords;
+import org.apache.kafka.common.record.internal.AbstractRecordsBuilder;
 import org.apache.kafka.common.record.internal.CompressionRatioEstimator;
 import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.record.internal.DefaultRecord;
-import org.apache.kafka.common.record.internal.MemoryRecordsBuilder;
 import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.utils.Time;
@@ -242,11 +242,12 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                     if (newBatch == null)
                         throw new IllegalStateException("needsNewBatch path reached without an allocated buffer stream");
                     final NewBatchBuffer pendingNewBatch = newBatch;
-                    appendResult = appendNewBatch(tp, dq, timestamp, key, value, headers, callbacks,
-                            () -> new MemoryRecordsBuilder(pendingNewBatch.stream, RecordBatch.CURRENT_MAGIC_VALUE, compression,
+                    final long createdMs = nowMs;
+                    appendResult = appendNewBatch(tp, dq, timestamp, key, value, headers, callbacks, () -> createChunkedProducerBatch(tp,
+                            new CompositeMemoryRecordsBuilder(pendingNewBatch.stream, RecordBatch.CURRENT_MAGIC_VALUE, compression,
                                     TimestampType.CREATE_TIME, 0L, RecordBatch.NO_TIMESTAMP, RecordBatch.NO_PRODUCER_ID,
                                     RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,
-                                    RecordBatch.NO_PARTITION_LEADER_EPOCH, pendingNewBatch.writeLimit), nowMs);
+                                    RecordBatch.NO_PARTITION_LEADER_EPOCH, pendingNewBatch.writeLimit), createdMs), nowMs);
                     if (appendResult.needsNewBatch())
                         throw new IllegalStateException("appendNewBatch must not return a needsNewBatch result");
                     if (appendResult.needsBufferExtension()) {
@@ -281,7 +282,7 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
         int recordUpperBound = DefaultRecord.recordSizeUpperBound(Utils.wrapNullable(key), Utils.wrapNullable(value), headers);
         if (compression.type() == CompressionType.NONE)
             return batchHeaderSize + recordUpperBound;
-        return MemoryRecordsBuilder.estimatedCompressedSizeInBytes(batchHeaderSize, recordUpperBound,
+        return AbstractRecordsBuilder.estimatedCompressedSizeInBytes(batchHeaderSize, recordUpperBound,
                 CompressionRatioEstimator.estimation(topic, compression.type()));
     }
 
@@ -396,8 +397,12 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
         return super.tryAppend(timestamp, key, value, headers, callback, deque, nowMs);
     }
 
-    @Override
-    protected ProducerBatch createProducerBatch(TopicPartition tp, MemoryRecordsBuilder recordsBuilder, long nowMs) {
+    /**
+     * Create the {@link ChunkedProducerBatch} for a new batch. Tests override this to observe the
+     * batches this accumulator creates.
+     */
+    protected ChunkedProducerBatch createChunkedProducerBatch(TopicPartition tp, CompositeMemoryRecordsBuilder recordsBuilder,
+                                                              long nowMs) {
         return new ChunkedProducerBatch(tp, recordsBuilder, nowMs);
     }
 

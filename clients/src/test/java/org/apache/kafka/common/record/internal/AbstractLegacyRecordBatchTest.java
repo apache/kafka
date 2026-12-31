@@ -21,7 +21,6 @@ import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.AbstractLegacyRecordBatch.ByteBufferLegacyRecordBatch;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.BufferSupplier;
-import org.apache.kafka.common.utils.internals.ByteBufferOutputStream;
 import org.apache.kafka.common.utils.internals.CloseableIterator;
 import org.apache.kafka.common.utils.internals.SingleByteBufferOutputStream;
 import org.apache.kafka.test.TestUtils;
@@ -257,7 +256,7 @@ public class AbstractLegacyRecordBatchTest {
      * before allocating it.
      */
     private static ByteBufferLegacyRecordBatch poisonedCompressedLegacyBatch(byte magic, int forgedInnerSize) throws IOException {
-        ByteBufferOutputStream innerOut = new SingleByteBufferOutputStream(64);
+        SingleByteBufferOutputStream innerOut = new SingleByteBufferOutputStream(64);
         try (DataOutputStream compressed = new DataOutputStream(
                 Compression.gzip().build().wrapForOutput(innerOut, magic))) {
             compressed.writeLong(0L);              // inner offset
