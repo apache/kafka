@@ -355,6 +355,8 @@ public abstract class AbstractRequest implements AbstractRequestResponse {
                 return StreamsGroupTopologyDescriptionUpdateRequest.parse(readable, apiVersion);
             case UNREGISTER_CONTROLLER:
                 return UnregisterControllerRequest.parse(readable, apiVersion);
+            case CREATE_CLUSTER_MIRROR:
+                return CreateClusterMirrorRequest.parse(readable, apiVersion);
             default:
                 throw new AssertionError(String.format("ApiKey %s is not currently handled in `parseRequest`, the " +
                         "code should be updated to do so.", apiKey));

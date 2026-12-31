@@ -54,10 +54,11 @@ import org.apache.kafka.metadata.{BrokerHeartbeatReply, BrokerRegistrationReply,
 import org.apache.kafka.network.Request
 import org.apache.kafka.raft.RaftManager
 import org.apache.kafka.security.DelegationTokenManager
-import org.apache.kafka.server.{ApiVersionManager, AuthHelper, EnvelopeUtils, ProcessRole}
+import org.apache.kafka.server.{ApiVersionManager, AuthHelper, EnvelopeUtils, MirrorApis, ProcessRole}
 import org.apache.kafka.server.authorizer.Authorizer
 import org.apache.kafka.server.common.{ApiMessageAndVersion, RequestLocal}
 import org.apache.kafka.server.logger.RuntimeLoggerManager
+import org.apache.kafka.server.mirror.MirrorPartition
 import org.apache.kafka.server.quota.ControllerMutationQuota
 
 import scala.jdk.javaapi.OptionConverters
@@ -86,6 +87,7 @@ class ControllerApis(
   val requestHelper = new RequestHandlerHelper(requestChannel, quotas, time)
   val runtimeLoggerManager = new RuntimeLoggerManager(config.nodeId, logger.underlying)
   private val aclApis = new AclApis(authHelper, authorizerPlugin, requestHelper, ProcessRole.ControllerRole, config)
+  private val mirrorApis = new MirrorApis(authHelper, () => apiVersionManager.features, ProcessRole.ControllerRole, config.nodeId)
 
   def isClosed: Boolean = aclApis.isClosed
 
@@ -109,6 +111,7 @@ class ControllerApis(
         case ApiKeys.BROKER_HEARTBEAT => handleBrokerHeartBeatRequest(request)
         case ApiKeys.UNREGISTER_BROKER => handleUnregisterBroker(request)
         case ApiKeys.UNREGISTER_CONTROLLER => handleUnregisterController(request)
+        case ApiKeys.CREATE_CLUSTER_MIRROR => handleCreateClusterMirror(request)
         case ApiKeys.ALTER_CLIENT_QUOTAS => handleAlterClientQuotas(request)
         case ApiKeys.INCREMENTAL_ALTER_CONFIGS => handleIncrementalAlterConfigs(request)
         case ApiKeys.ALTER_PARTITION_REASSIGNMENTS => handleAlterPartitionReassignments(request)
@@ -681,6 +684,14 @@ class ControllerApis(
       requestHelper.sendResponseMaybeThrottle(request,
         requestThrottleMs => createResponseCallback(requestThrottleMs, e))
     }
+  }
+
+  def handleCreateClusterMirror(request: Request): CompletableFuture[Unit] = {
+    val data = request.body(classOf[CreateClusterMirrorRequest]).data
+    mirrorApis.authorizeMirrorRequest(request, CREATE, data.mirrorName)
+    MirrorPartition.validateMirrorName(data.mirrorName)
+    // TODO: Create the mirror through the controller once the controller logic is available (KIP-1279).
+    throw new UnsupportedVersionException("CreateClusterMirror is not implemented yet.")
   }
 
   private def handleBrokerRegistration(request: Request): CompletableFuture[Unit] = {

@@ -27,6 +27,7 @@ import org.apache.kafka.common.requests.AbstractResponse;
 import org.apache.kafka.common.requests.AddPartitionsToTxnRequest;
 import org.apache.kafka.common.requests.AlterConfigsRequest;
 import org.apache.kafka.common.requests.AlterUserScramCredentialsRequest;
+import org.apache.kafka.common.requests.CreateClusterMirrorRequest;
 import org.apache.kafka.common.requests.CreateDelegationTokenResponse;
 import org.apache.kafka.common.requests.DescribeDelegationTokenResponse;
 import org.apache.kafka.common.requests.DescribeQuorumResponse;
@@ -313,6 +314,12 @@ public final class Request implements BaseRequest {
                 );
             });
             return new IncrementalAlterConfigsRequest.Builder(newData).build(alterConfigs.version());
+        } else if (bodyAndSize.request instanceof CreateClusterMirrorRequest createMirror) {
+            var newData = createMirror.data().duplicate();
+            newData.config().forEach(config ->
+                config.setValue(AbstractKafkaConfig.loggableValue(ConfigResource.Type.CLUSTER_MIRROR, config.name(), config.value()))
+            );
+            return new CreateClusterMirrorRequest(newData, createMirror.version());
         } else if (bodyAndSize.request instanceof AlterUserScramCredentialsRequest alterScram) {
             var newData = alterScram.data().duplicate();
             newData.upsertions().forEach(upsertion -> upsertion.setSalt(new byte[0]).setSaltedPassword(new byte[0]));

@@ -82,6 +82,8 @@ import org.apache.kafka.common.message.ControllerRegistrationRequestData;
 import org.apache.kafka.common.message.ControllerRegistrationResponseData;
 import org.apache.kafka.common.message.CreateAclsRequestData;
 import org.apache.kafka.common.message.CreateAclsResponseData;
+import org.apache.kafka.common.message.CreateClusterMirrorRequestData;
+import org.apache.kafka.common.message.CreateClusterMirrorResponseData;
 import org.apache.kafka.common.message.CreateDelegationTokenRequestData;
 import org.apache.kafka.common.message.CreateDelegationTokenRequestData.CreatableRenewers;
 import org.apache.kafka.common.message.CreateDelegationTokenResponseData;
@@ -1207,6 +1209,7 @@ public class RequestResponseTest {
             case DELETE_SHARE_GROUP_OFFSETS: return createDeleteShareGroupOffsetsRequest(version);
             case STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE: return createStreamsGroupTopologyDescriptionUpdateRequest(version);
             case UNREGISTER_CONTROLLER: return createUnregisterControllerRequest(version);
+            case CREATE_CLUSTER_MIRROR: return createCreateClusterMirrorRequest(version);
             default: throw new IllegalArgumentException("Unknown API key " + apikey);
         }
     }
@@ -1304,6 +1307,7 @@ public class RequestResponseTest {
             case DELETE_SHARE_GROUP_OFFSETS: return createDeleteShareGroupOffsetsResponse();
             case STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE: return createStreamsGroupTopologyDescriptionUpdateResponse();
             case UNREGISTER_CONTROLLER: return createUnregisterControllerResponse();
+            case CREATE_CLUSTER_MIRROR: return createCreateClusterMirrorResponse();
             default: throw new IllegalArgumentException("Unknown API key " + apikey);
         }
     }
@@ -3760,6 +3764,20 @@ public class RequestResponseTest {
 
     private UnregisterControllerResponse createUnregisterControllerResponse() {
         return new UnregisterControllerResponse(new UnregisterControllerResponseData());
+    }
+
+    private CreateClusterMirrorRequest createCreateClusterMirrorRequest(short version) {
+        CreateClusterMirrorRequestData data = new CreateClusterMirrorRequestData()
+            .setMirrorName("mirror-a")
+            .setConfig(List.of(new CreateClusterMirrorRequestData.ClusterMirrorConfig()
+                .setName("bootstrap.servers")
+                .setValue("source:9092")))
+            .setTimeoutMs(30_000);
+        return new CreateClusterMirrorRequest.Builder(data, true).build(version);
+    }
+
+    private CreateClusterMirrorResponse createCreateClusterMirrorResponse() {
+        return new CreateClusterMirrorResponse(new CreateClusterMirrorResponseData());
     }
 
     private DescribeTransactionsRequest createDescribeTransactionsRequest(short version) {
