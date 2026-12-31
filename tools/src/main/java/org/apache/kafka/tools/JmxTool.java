@@ -166,11 +166,13 @@ public class JmxTool {
         Set<ObjectName> querySet = new HashSet<>(queries);
         BiPredicate<Set<ObjectName>, Set<ObjectName>> foundAllObjects = Set::equals;
         long start = System.currentTimeMillis();
+        boolean retrying = false;
         do {
-            if (!result.isEmpty()) {
+            if (retrying) {
                 System.err.println("Could not find all object names, retrying");
                 TimeUnit.MILLISECONDS.sleep(100);
             }
+            retrying = true;
             result.addAll(queryObjects(conn, queries));
         } while (!hasPatternQueries && options.hasWait() && System.currentTimeMillis() - start < waitTimeoutMs && !foundAllObjects.test(querySet, result));
 
@@ -282,7 +284,7 @@ public class JmxTool {
                     keys.forEach(key -> System.out.printf("%s\t%s%n", key, attributes.get(key)));
                     break;
                 default:
-                    System.out.println(mkString(keys.stream().map(attributes::get), ","));
+                    System.out.println(keys.stream().map(key -> String.valueOf(attributes.get(key))).collect(Collectors.joining(",")));
                     break;
             }
         }
