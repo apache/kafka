@@ -42,6 +42,8 @@ import org.apache.kafka.common.acl.AclOperation;
 import org.apache.kafka.common.acl.AclPermissionType;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.config.TopicConfig;
+import org.apache.kafka.common.errors.ControllerIdNotRegisteredException;
+import org.apache.kafka.common.errors.InvalidRequestException;
 import org.apache.kafka.common.errors.InvalidUpdateVersionException;
 import org.apache.kafka.common.errors.MismatchedEndpointTypeException;
 import org.apache.kafka.common.errors.UnsupportedEndpointTypeException;
@@ -56,6 +58,7 @@ import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTestDefaults;
 import org.apache.kafka.common.test.api.Type;
+import org.apache.kafka.metadata.KRaftMetadataCache;
 import org.apache.kafka.metadata.authorizer.StandardAuthorizer;
 import org.apache.kafka.network.SocketServerConfigs;
 import org.apache.kafka.server.common.MetadataVersion;
@@ -77,6 +80,7 @@ import static org.apache.kafka.clients.admin.ConfigEntry.ConfigSource.DYNAMIC_BR
 import static org.apache.kafka.clients.admin.ConfigEntry.ConfigSource.DYNAMIC_DEFAULT_BROKER_CONFIG;
 import static org.apache.kafka.common.config.ConfigResource.Type.BROKER;
 import static org.apache.kafka.server.config.ServerConfigs.AUTHORIZER_CLASS_NAME_CONFIG;
+import static org.apache.kafka.test.TestUtils.assertFutureThrows;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -118,6 +122,16 @@ public class BootstrapControllersIntegrationTest {
         }
     }
 
+    @ClusterTest(metadataVersion = MetadataVersion.IBP_3_6_IV2)
+    public void testDirectToControllerCommunicationFailsOnOlderMetadataVersion(ClusterInstance clusterInstance) {
+        try (Admin admin = Admin.create(adminConfig(clusterInstance, true))) {
+            ExecutionException exception = assertThrows(ExecutionException.class,
+                () -> admin.describeCluster().clusterId().get(1, TimeUnit.MINUTES));
+            assertNotNull(exception.getCause());
+            assertEquals(UnsupportedVersionException.class, exception.getCause().getClass());
+        }
+    }
+
     @ClusterTest
     public void testDescribeClusterByControllers(ClusterInstance clusterInstance) throws Exception {
         testDescribeCluster(clusterInstance, true);
@@ -148,6 +162,80 @@ public class BootstrapControllersIntegrationTest {
             assertNotNull(registration.listeners().get("CONTROLLER"));
             assertNotEquals(0, registration.listeners().get("CONTROLLER").port());
         });
+    }
+
+    @ClusterTest(brokers = 2)
+    public void testUnregisterBrokerByControllers(ClusterInstance clusterInstance) throws Exception {
+        testUnregisterBroker(clusterInstance, true);
+    }
+
+    @ClusterTest(brokers = 2)
+    public void testUnregisterBroker(ClusterInstance clusterInstance) throws Exception {
+        testUnregisterBroker(clusterInstance, false);
+    }
+
+    private void testUnregisterBroker(ClusterInstance clusterInstance, boolean usingBootstrapControllers) throws Exception {
+        var metadataCache = (KRaftMetadataCache) clusterInstance.brokers().get(1).metadataCache();
+        TestUtils.waitForCondition(() -> metadataCache.hasAliveBroker(0), "Timed out waiting for broker 0 to be unfenced.");
+
+        clusterInstance.shutdownBroker(0);
+        TestUtils.waitForCondition(() -> metadataCache.isBrokerFenced(0), "Timed out waiting for broker 0 to be fenced.");
+
+        try (Admin admin = Admin.create(adminConfig(clusterInstance, usingBootstrapControllers))) {
+            admin.unregisterBroker(0).all().get(1, TimeUnit.MINUTES);
+        }
+
+        TestUtils.waitForCondition(() -> metadataCache.currentImage().cluster().broker(0) == null,
+            "Timed out waiting for broker 0 to be unregistered.");
+    }
+
+    @ClusterTest(controllers = 2)
+    public void testUnregisterControllerErrorByControllers(ClusterInstance clusterInstance) throws InterruptedException {
+        testUnregisterControllerError(clusterInstance, true);
+    }
+
+    @ClusterTest(controllers = 2)
+    public void testUnregisterControllerError(ClusterInstance clusterInstance) throws InterruptedException {
+        testUnregisterControllerError(clusterInstance, false);
+    }
+
+    private void testUnregisterControllerError(ClusterInstance clusterInstance, boolean usingBootstrapControllers) throws InterruptedException {
+        int unknownId = 9999;
+        var controllers = clusterInstance.controllers();
+
+        TestUtils.waitForCondition(() -> controllers.values().stream()
+            .anyMatch(controller -> controller.controller().isActive()),
+            60000, "Timed out waiting for an active controller.");
+
+        int activeId = controllers.entrySet().stream()
+            .filter(e -> e.getValue().controller().isActive())
+            .map(Map.Entry::getKey)
+            .findFirst()
+            .orElseThrow();
+
+        // The voter set is static in this cluster, so every controller is a voter
+        int inactiveId = controllers.keySet().stream()
+            .filter(id -> id != activeId)
+            .findFirst()
+            .orElseThrow();
+
+        try (Admin admin = Admin.create(adminConfig(clusterInstance, usingBootstrapControllers))) {
+            assertFutureThrows(
+                ControllerIdNotRegisteredException.class,
+                admin.unregisterController(unknownId).all(),
+                "Controller ID " + unknownId + " is not currently registered."
+            );
+            assertFutureThrows(
+                InvalidRequestException.class,
+                admin.unregisterController(activeId).all(),
+                "Cannot unregister controller " + activeId + " because it is part of the voter set."
+            );
+            assertFutureThrows(
+                InvalidRequestException.class,
+                admin.unregisterController(inactiveId).all(),
+                "Cannot unregister controller " + inactiveId + " because it is part of the voter set."
+            );
+        }
     }
 
     @ClusterTest
