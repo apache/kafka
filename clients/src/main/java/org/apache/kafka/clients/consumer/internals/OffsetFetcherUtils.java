@@ -105,15 +105,33 @@ class OffsetFetcherUtils {
      * @return {@link OffsetFetcherUtils.ListOffsetResult} extracted from the response, containing the fetched offsets
      * and partitions to retry.
      */
-    OffsetFetcherUtils.ListOffsetResult handleListOffsetResponse(ListOffsetsResponse listOffsetsResponse) {
+    /**
+     * @param topicNamesById The names of the topics which the request identified by ID. The response is resolved
+     *                       with them instead of the metadata, which may no longer have the topics.
+     */
+    OffsetFetcherUtils.ListOffsetResult handleListOffsetResponse(ListOffsetsResponse listOffsetsResponse,
+                                                                 Map<Uuid, String> topicNamesById) {
         Map<TopicPartition, OffsetFetcherUtils.ListOffsetData> fetchedOffsets = new HashMap<>();
         Set<TopicPartition> partitionsToRetry = new HashSet<>();
         Set<String> unauthorizedTopics = new HashSet<>();
 
         for (ListOffsetsResponseData.ListOffsetsTopicResponse topic : listOffsetsResponse.topics()) {
             String topicName = topic.name();
-            if (topic.topicId() != null && topic.topicId() != Uuid.ZERO_UUID) {
-                topicName = metadata.getTopicNameById(topic.topicId());
+            if (topic.topicId() != null && !Uuid.ZERO_UUID.equals(topic.topicId())) {
+                topicName = topicNamesById.get(topic.topicId());
+                if (topicName == null) {
+                    log.warn("Ignoring ListOffsets response for topic ID {} which was not in the request", topic.topicId());
+                    continue;
+                }
+                Uuid currentTopicId = metadata.topicIds().get(topicName);
+                if (currentTopicId != null && !currentTopicId.equals(topic.topicId())) {
+                    // The topic was recreated, so the offsets belong to the old topic.
+                    log.debug("Topic {} has a new topic ID {}, retrying the ListOffsets request for topic ID {}",
+                            topicName, currentTopicId, topic.topicId());
+                    for (ListOffsetsResponseData.ListOffsetsPartitionResponse partition : topic.partitions())
+                        partitionsToRetry.add(new TopicPartition(topicName, partition.partitionIndex()));
+                    continue;
+                }
             }
 
             for (ListOffsetsResponseData.ListOffsetsPartitionResponse partition : topic.partitions()) {

@@ -1018,6 +1018,68 @@ public class OffsetFetcherTest {
     }
 
     @Test
+    public void testGetOffsetsForTimesWhenTopicIsRemovedFromMetadataBeforeResponse() {
+        buildFetcher();
+        assignFromUser(Set.of(tp0));
+        Node leader = metadata.fetch().leaderFor(tp0);
+
+        // The metadata no longer has the topic when the response arrives, as it happens when the
+        // consumer unsubscribes from the topic while the request is in flight.
+        client.prepareResponseFrom(body -> {
+            ListOffsetsRequest request = (ListOffsetsRequest) body;
+            metadata.updateWithCurrentRequestVersion(
+                RequestTestUtils.metadataUpdateWithIds(1, emptyMap(), emptyMap()), false, time.milliseconds());
+            return request.version() > ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES &&
+                request.data().topics().get(0).topicId().equals(topicId);
+        }, listOffsetResponseWithTopicId(topicId, 11L), leader);
+
+        Map<TopicPartition, OffsetAndTimestamp> offsetAndTimestampMap =
+            offsetFetcher.offsetsForTimes(Map.of(tp0, ListOffsetsRequest.LATEST_TIMESTAMP), time.timer(5000L));
+
+        assertNotNull(offsetAndTimestampMap.get(tp0));
+        assertEquals(11L, offsetAndTimestampMap.get(tp0).offset());
+    }
+
+    @Test
+    public void testGetOffsetsForTimesRetriesWhenTopicIsRecreatedBeforeResponse() {
+        buildFetcher();
+        assignFromUser(Set.of(tp0));
+        Node leader = metadata.fetch().leaderFor(tp0);
+        Uuid newTopicId = Uuid.randomUuid();
+
+        // The topic is recreated while the request is in flight, so the response is for the old topic.
+        MetadataResponse recreatedTopic = RequestTestUtils.metadataUpdateWithIds("dummy", 1,
+            emptyMap(), singletonMap(topicName, 4), tp -> validLeaderEpoch, Map.of(topicName, newTopicId));
+        client.prepareResponseFrom(body -> {
+            ListOffsetsRequest request = (ListOffsetsRequest) body;
+            metadata.updateWithCurrentRequestVersion(recreatedTopic, false, time.milliseconds());
+            return request.data().topics().get(0).topicId().equals(topicId);
+        }, listOffsetResponseWithTopicId(topicId, 11L), leader);
+        client.prepareMetadataUpdate(recreatedTopic);
+        client.prepareResponseFrom(body -> {
+            ListOffsetsRequest request = (ListOffsetsRequest) body;
+            return request.data().topics().get(0).topicId().equals(newTopicId);
+        }, listOffsetResponseWithTopicId(newTopicId, 22L), leader);
+
+        Map<TopicPartition, OffsetAndTimestamp> offsetAndTimestampMap =
+            offsetFetcher.offsetsForTimes(Map.of(tp0, ListOffsetsRequest.LATEST_TIMESTAMP), time.timer(5000L));
+
+        assertNotNull(offsetAndTimestampMap.get(tp0));
+        assertEquals(22L, offsetAndTimestampMap.get(tp0).offset());
+    }
+
+    private ListOffsetsResponse listOffsetResponseWithTopicId(Uuid topicId, long offset) {
+        return new ListOffsetsResponse(new ListOffsetsResponseData()
+            .setTopics(List.of(new ListOffsetsTopicResponse()
+                .setTopicId(topicId)
+                .setPartitions(List.of(new ListOffsetsPartitionResponse()
+                    .setPartitionIndex(tp0.partition())
+                    .setErrorCode(Errors.NONE.code())
+                    .setTimestamp(1000L)
+                    .setOffset(offset))))));
+    }
+
+    @Test
     public void testGetOffsetsForTimesWhenSomeTopicPartitionLeadersDisconnectException() {
         buildFetcher();
         final String anotherTopic = "another-topic";

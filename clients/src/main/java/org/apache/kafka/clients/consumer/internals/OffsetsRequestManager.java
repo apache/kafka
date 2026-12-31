@@ -661,13 +661,13 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
             Map<TopicPartition, ListOffsetsRequestData.ListOffsetsPartition> targetTimes,
             List<NetworkClientDelegate.UnsentRequest> unsentRequests) {
 
-        boolean canUseTopicIds = !targetTimes.isEmpty() && targetTimes.keySet().stream()
-                .map(tp -> metadata.getTopicIdByName(tp.topic()))
-                .allMatch(topicId -> topicId != null && !topicId.equals(Uuid.ZERO_UUID));
+        Map<String, Uuid> topicIds = ListOffsetsRequest.topicIdsIfAllKnown(targetTimes.keySet(), metadata.topicIds());
+        Map<Uuid, String> topicNamesById = new HashMap<>();
+        topicIds.forEach((name, id) -> topicNamesById.put(id, name));
 
         ListOffsetsRequest.Builder builder = ListOffsetsRequest.Builder
-                .forConsumer(isolationLevel, canUseTopicIds)
-                .setTargetTimes(ListOffsetsRequest.toListOffsetsTopics(targetTimes, metadata))
+                .forConsumer(isolationLevel, !topicIds.isEmpty())
+                .setTargetTimes(ListOffsetsRequest.toListOffsetsTopics(targetTimes, topicIds))
                 .setTimeoutMs(requestTimeoutMs);
 
         log.debug("Creating ListOffset request {} for broker {} to reset positions", builder,
@@ -689,7 +689,7 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
                 ListOffsetsResponse lor = (ListOffsetsResponse) response.responseBody();
                 log.trace("Received ListOffsetResponse {} from broker {}", lor, node);
                 try {
-                    ListOffsetResult listOffsetResult = offsetFetcherUtils.handleListOffsetResponse(lor);
+                    ListOffsetResult listOffsetResult = offsetFetcherUtils.handleListOffsetResponse(lor, topicNamesById);
                     result.complete(listOffsetResult);
                 } catch (RuntimeException e) {
                     result.completeExceptionally(e);

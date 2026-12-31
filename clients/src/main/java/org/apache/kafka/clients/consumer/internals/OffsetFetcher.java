@@ -56,7 +56,6 @@ import static org.apache.kafka.clients.consumer.internals.OffsetFetcherUtils.has
 import static org.apache.kafka.clients.consumer.internals.OffsetFetcherUtils.regroupFetchPositionsByLeader;
 import static org.apache.kafka.clients.consumer.internals.OffsetFetcherUtils.topicsForPartitions;
 
-
 /**
  * {@link OffsetFetcher} is responsible for fetching the {@link OffsetAndTimestamp offsets} for
  * a given set of {@link TopicPartition topic and partition pairs} and for validation and resetting of positions,
@@ -427,13 +426,13 @@ public class OffsetFetcher {
      */
     private RequestFuture<ListOffsetResult> sendListOffsetRequest(final Node node,
                                                                   final Map<TopicPartition, ListOffsetsPartition> timestampsToSearch) {
-        boolean canUseTopicIds = !timestampsToSearch.isEmpty() && timestampsToSearch.keySet().stream()
-                .map(tp -> metadata.getTopicIdByName(tp.topic()))
-                .allMatch(topicId -> topicId != null && !topicId.equals(Uuid.ZERO_UUID));
+        Map<String, Uuid> topicIds = ListOffsetsRequest.topicIdsIfAllKnown(timestampsToSearch.keySet(), metadata.topicIds());
+        Map<Uuid, String> topicNamesById = new HashMap<>();
+        topicIds.forEach((name, id) -> topicNamesById.put(id, name));
 
         ListOffsetsRequest.Builder builder = ListOffsetsRequest.Builder
-                .forConsumer(isolationLevel, canUseTopicIds)
-                .setTargetTimes(ListOffsetsRequest.toListOffsetsTopics(timestampsToSearch, metadata))
+                .forConsumer(isolationLevel, !topicIds.isEmpty())
+                .setTargetTimes(ListOffsetsRequest.toListOffsetsTopics(timestampsToSearch, topicIds))
                 .setTimeoutMs(requestTimeoutMs);
 
         log.debug("Sending ListOffsetRequest {} to broker {}", builder, node);
@@ -443,7 +442,7 @@ public class OffsetFetcher {
                     public void onSuccess(ClientResponse response, RequestFuture<ListOffsetResult> future) {
                         ListOffsetsResponse lor = (ListOffsetsResponse) response.responseBody();
                         log.trace("Received ListOffsetResponse {} from broker {}", lor, node);
-                        handleListOffsetResponse(lor, future);
+                        handleListOffsetResponse(lor, topicNamesById, future);
                     }
                 });
     }
@@ -458,9 +457,10 @@ public class OffsetFetcher {
      *                            particular error are simply left out of the future map.
      */
     private void handleListOffsetResponse(ListOffsetsResponse listOffsetsResponse,
+                                          Map<Uuid, String> topicNamesById,
                                           RequestFuture<ListOffsetResult> future) {
         try {
-            ListOffsetResult result = offsetFetcherUtils.handleListOffsetResponse(listOffsetsResponse);
+            ListOffsetResult result = offsetFetcherUtils.handleListOffsetResponse(listOffsetsResponse, topicNamesById);
             future.complete(result);
         } catch (RuntimeException e) {
             future.raise(e);

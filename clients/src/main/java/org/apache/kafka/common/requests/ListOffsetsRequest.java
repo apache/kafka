@@ -16,7 +16,6 @@
  */
 package org.apache.kafka.common.requests;
 
-import org.apache.kafka.clients.consumer.internals.ConsumerMetadata;
 import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
@@ -32,6 +31,7 @@ import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -252,17 +252,34 @@ public class ListOffsetsRequest extends AbstractRequest {
         return new ListOffsetsRequest(new ListOffsetsRequestData(readable, version), version);
     }
 
-    public static List<ListOffsetsTopic> toListOffsetsTopics(
-            Map<TopicPartition, ListOffsetsPartition> timestampsToSearch,
-            ConsumerMetadata metadata
-    ) {
+    /**
+     * Groups the partitions by topic. A topic gets its ID from {@code topicIds}, or no ID if it is not there.
+     */
+    public static List<ListOffsetsTopic> toListOffsetsTopics(Map<TopicPartition, ListOffsetsPartition> timestampsToSearch,
+                                                             Map<String, Uuid> topicIds) {
         Map<String, ListOffsetsTopic> topics = new HashMap<>();
         for (Map.Entry<TopicPartition, ListOffsetsPartition> entry : timestampsToSearch.entrySet()) {
             TopicPartition tp = entry.getKey();
             ListOffsetsTopic topic = topics.computeIfAbsent(tp.topic(), k -> new ListOffsetsTopic()
-                    .setName(tp.topic()).setTopicId(metadata.getTopicIdByName(tp.topic())));
+                    .setName(tp.topic())
+                    .setTopicId(topicIds.getOrDefault(tp.topic(), Uuid.ZERO_UUID)));
             topic.partitions().add(entry.getValue());
         }
         return new ArrayList<>(topics.values());
+    }
+
+    /**
+     * Returns the topic IDs of the given partitions if all of them have one, otherwise an empty map,
+     * so a request either identifies all its topics by ID or none of them.
+     */
+    public static Map<String, Uuid> topicIdsIfAllKnown(Collection<TopicPartition> partitions, Map<String, Uuid> topicIds) {
+        Map<String, Uuid> result = new HashMap<>();
+        for (TopicPartition tp : partitions) {
+            Uuid topicId = topicIds.get(tp.topic());
+            if (topicId == null || Uuid.ZERO_UUID.equals(topicId))
+                return Map.of();
+            result.put(tp.topic(), topicId);
+        }
+        return result;
     }
 }
