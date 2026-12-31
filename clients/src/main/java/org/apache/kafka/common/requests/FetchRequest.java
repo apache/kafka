@@ -278,9 +278,9 @@ public class FetchRequest extends AbstractRequest {
 
                 if (fetchTopic == null || !topicPartition.topic().equals(fetchTopic.topic())) {
                     fetchTopic = new FetchRequestData.FetchTopic()
-                       .setTopic(topicPartition.topic())
-                       .setTopicId(partitionData.topicId)
-                       .setPartitions(new ArrayList<>());
+                        .setTopic(topicPartition.topic())
+                        .setTopicId(partitionData.topicId)
+                        .setPartitions(new ArrayList<>());
                     fetchRequestData.topics().add(fetchTopic);
                 }
 
