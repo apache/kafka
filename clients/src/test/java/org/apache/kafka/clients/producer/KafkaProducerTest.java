@@ -2746,7 +2746,7 @@ public class KafkaProducerTest {
 
         client.waitForRequests(1, 2000);
         producer.close(Duration.ofMillis(1000));
-        assertionDoneLatch.await(5000, TimeUnit.MILLISECONDS);
+        assertTrue(assertionDoneLatch.await(5000, TimeUnit.MILLISECONDS));
     }
 
     @Test
@@ -2775,7 +2775,7 @@ public class KafkaProducerTest {
 
         client.waitForRequests(1, 2000);
         producer.close(Duration.ofMillis(1000));
-        assertionDoneLatch.await(5000, TimeUnit.MILLISECONDS);
+        assertTrue(assertionDoneLatch.await(5000, TimeUnit.MILLISECONDS));
     }
 
     @Test
@@ -2804,7 +2804,7 @@ public class KafkaProducerTest {
 
         client.waitForRequests(1, 2000);
         producer.close(Duration.ofMillis(1000));
-        assertionDoneLatch.await(5000, TimeUnit.MILLISECONDS);
+        assertTrue(assertionDoneLatch.await(5000, TimeUnit.MILLISECONDS));
     }
 
     @Test

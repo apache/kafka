@@ -1185,7 +1185,7 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
 
             final ListTopicsResult result = env.adminClient().listTopics();
 
-            readyLatch.await(TestUtils.DEFAULT_MAX_WAIT_MS, TimeUnit.MILLISECONDS);
+            assertTrue(readyLatch.await(TestUtils.DEFAULT_MAX_WAIT_MS, TimeUnit.MILLISECONDS));
             log.debug("Advancing clock by 25 ms to trigger client-side disconnect.");
             time.sleep(25);
             disconnectFuture.get();

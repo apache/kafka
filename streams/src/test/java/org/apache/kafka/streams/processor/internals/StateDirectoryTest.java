@@ -486,7 +486,7 @@ public class StateDirectoryTest {
             }
         });
         thread.start();
-        lockLatch.await(5, TimeUnit.SECONDS);
+        assertTrue(lockLatch.await(5, TimeUnit.SECONDS));
 
         assertNull(exceptionOnThread.get(), "should not have had an exception on other thread");
         directory.unlock(taskId);
