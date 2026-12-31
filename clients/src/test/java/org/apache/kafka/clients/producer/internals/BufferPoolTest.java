@@ -326,6 +326,34 @@ public class BufferPoolTest {
     }
 
     @Test
+    public void testAllocateWithLargeFreeList() throws Exception {
+        int poolableSize = 1024 * 1024 * 1024;
+        long memory = 2L * poolableSize;
+        final AtomicInteger freeSize = new AtomicInteger(0);
+        BufferPool pool = new BufferPool(memory, poolableSize, metrics, time, metricGroup) {
+            @Override
+            protected ByteBuffer allocateByteBuffer(int size) {
+                // Ignore size to avoid OOM due to large buffers
+                return ByteBuffer.allocate(0);
+            }
+
+            @Override
+            protected int freeSize() {
+                return freeSize.get();
+            }
+        };
+        pool.allocate(poolableSize, 0);
+        pool.allocate(poolableSize, 0);
+        assertEquals(0, pool.availableMemory());
+
+        // Emulate `deallocate` by increasing `freeSize`. The free list now holds more than Integer.MAX_VALUE bytes.
+        freeSize.set(2);
+        assertEquals(memory, pool.availableMemory());
+        pool.allocate(1024, 0);
+        assertEquals(memory - 1024, pool.availableMemory());
+    }
+
+    @Test
     public void outOfMemoryOnAllocation() {
         BufferPool bufferPool = new BufferPool(1024, 1024, metrics, time, metricGroup) {
             @Override
