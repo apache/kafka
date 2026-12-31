@@ -66,7 +66,6 @@ import static org.apache.kafka.coordinator.group.GroupCoordinatorConfig.OFFSETS_
 import static org.apache.kafka.server.TestUtils.consumeRecords;
 import static org.apache.kafka.server.config.ReplicationConfigs.REPLICA_SELECTOR_CLASS_CONFIG;
 import static org.apache.kafka.server.config.ServerConfigs.BROKER_RACK_CONFIG;
-import static org.apache.kafka.server.config.ServerConfigs.CONTROLLED_SHUTDOWN_ENABLE_CONFIG;
 import static org.apache.kafka.server.config.ServerLogConfigs.NUM_PARTITIONS_CONFIG;
 import static org.apache.kafka.test.TestUtils.waitForCondition;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -79,7 +78,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
         @ClusterConfigProperty(id = 1, key = BROKER_RACK_CONFIG, value = "1"),
         @ClusterConfigProperty(key = REPLICA_SELECTOR_CLASS_CONFIG,
             value = "org.apache.kafka.common.replica.RackAwareReplicaSelector"),
-        @ClusterConfigProperty(key = CONTROLLED_SHUTDOWN_ENABLE_CONFIG, value = "false"),
         @ClusterConfigProperty(key = NUM_PARTITIONS_CONFIG, value = "1"),
         @ClusterConfigProperty(key = OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG, value = "2"),
     }
