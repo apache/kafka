@@ -27,6 +27,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Random;
 
 
@@ -78,10 +79,7 @@ import java.util.Random;
  * we had racks A, B, C, and D, and we were creating a new partition with replication
  * factor 3, our first replica might come from A, our second from B, and our third from C.
  * Of course our placement would not be very fair if we always started with rack A.
- * Therefore, we generate a random starting offset when the RackList is created. So one
- * time we might go B, C, D. Another time we might go C, D, A. And so forth.
- *
- * <p>Note that each partition we generate advances the starting offset by one.
+ * Therefore, the rack of the first replica moves on by one with each partition we generate.
  * So in our 4-rack cluster, with 3 partitions, we might choose these racks:
  * <pre>
  * partition 1: A, B, C
@@ -90,18 +88,27 @@ import java.util.Random;
  * </pre>
  * This is what generates the characteristic "striped" pattern of this placer.
  *
- * <p>So far I haven't said anything about how we choose a replica from within a rack.  In
- * fact, this is also done in a round-robin fashion. So if rack A had replica A0, A1, A2,
- * and A3, we might return A0 the first time, A1, the second, A2 the third, and so on.
- * Just like with the racks, we add a random starting offset to mix things up a bit.
+ * <p>The first replica of a partition is its preferred leader, so we want every unfenced
+ * broker to come first equally often. To get that, we arrange the unfenced brokers in a
+ * list that takes one broker from each rack in turn. For racks A, B, and C with 3 brokers
+ * each, that list is A0, B0, C0, A1, B1, C1, A2, B2, C2. The first replica of each
+ * partition is the next entry of this list, beginning at a random position for a new
+ * topic. When partitions are added to an existing topic, we continue from the position
+ * that the existing partitions reached, which we work out from the first replica of
+ * partition 0. This is how replicas were assigned before KRaft.
+ *
+ * <p>The other replicas of the partition are chosen from within each rack in a round-robin
+ * fashion. So if rack A had replica A0, A1, A2, and A3, we might return A0 the first time,
+ * A1, the second, A2 the third, and so on. Each rack starts at a random offset, so that
+ * different topics do not all begin with the same brokers.
  *
  * <p>So let's say you had a cluster with racks A, B, and C, and each rack had 3 replicas,
  * for 9 nodes in total.
  * If all the offsets were 0, you'd get placements like this:
  * <pre>
  * partition 1: A0, B0, C0
- * partition 2: B1, C1, A1
- * partition 3: C2, A2, B2
+ * partition 2: B0, C1, A1
+ * partition 3: C0, A2, B2
  * </pre>
  * <p>One additional complication with choosing a replica within a rack is that we want to
  * choose the unfenced replicas first. In a big cluster with lots of nodes available,
@@ -157,10 +164,19 @@ public class StripedReplicaPlacer implements ReplicaPlacer {
         }
 
         /**
-         * Randomly shuffle the brokers in this list.
+         * Pick a new random start offset for this list.
          */
         void shuffle(Random random) {
-            Collections.shuffle(brokers, random);
+            if (!brokers.isEmpty()) {
+                this.offset = random.nextInt(brokers.size());
+            }
+        }
+
+        /**
+         * @return          The broker at the given position of the sorted list.
+         */
+        int get(int position) {
+            return brokers.get(position);
         }
 
         /**
@@ -224,19 +240,6 @@ public class StripedReplicaPlacer implements ReplicaPlacer {
         }
 
         /**
-         * Get the next unfenced broker in this rack, or -1 if there are no more brokers
-         * to be returned.
-         *
-         * @param epoch     The current iteration epoch.
-         *
-         * @return          The broker ID, or -1 if there are no more brokers to be
-         *                  returned in this epoch.
-         */
-        int nextUnfenced(int epoch) {
-            return unfenced.next(epoch);
-        }
-
-        /**
          * Get the next broker in this rack, or -1 if there are no more brokers to be
          * returned.
          *
@@ -249,6 +252,21 @@ public class StripedReplicaPlacer implements ReplicaPlacer {
             int result = unfenced.next(epoch);
             if (result >= 0) return result;
             return fenced.next(epoch);
+        }
+
+        /**
+         * Get the next broker in this rack other than the leader, or -1 if there are no
+         * more brokers to be returned.
+         *
+         * @param epoch     The current iteration epoch.
+         * @param leader    The broker which is already the first replica.
+         *
+         * @return          The broker ID, or -1 if there are no more brokers to be
+         *                  returned in this epoch.
+         */
+        int nextFollower(int epoch, int leader) {
+            int result = next(epoch);
+            return result == leader ? next(epoch) : result;
         }
     }
 
@@ -289,11 +307,31 @@ public class StripedReplicaPlacer implements ReplicaPlacer {
         private int epoch = 0;
 
         /**
-         * The offset we use to determine which rack is returned first.
+         * The unfenced brokers, taking one broker from each rack in turn. The first
+         * replica of each partition is the next broker in this list.
          */
-        private int offset;
+        private final List<Integer> leaders = new ArrayList<>();
+
+        /**
+         * The rack of each broker in the leaders list.
+         */
+        private final List<Optional<String>> leaderRacks = new ArrayList<>();
+
+        /**
+         * The position in the leaders list of the first replica of the next partition.
+         */
+        private int leaderIndex;
 
         RackList(Random random, Iterator<UsableBroker> iterator) {
+            this(random, iterator, 0, OptionalInt.empty());
+        }
+
+        RackList(
+            Random random,
+            Iterator<UsableBroker> iterator,
+            int startPartition,
+            OptionalInt partitionZeroLeader
+        ) {
             this.random = random;
             int numTotalBrokersCount = 0, numUnfencedBrokersCount = 0;
             while (iterator.hasNext()) {
@@ -318,7 +356,24 @@ public class StripedReplicaPlacer implements ReplicaPlacer {
             this.rackNames.sort(OptionalStringComparator.INSTANCE);
             this.numTotalBrokers = numTotalBrokersCount;
             this.numUnfencedBrokers = numUnfencedBrokersCount;
-            this.offset = rackNames.isEmpty() ? 0 : random.nextInt(rackNames.size());
+            for (int position = 0; leaders.size() < numUnfencedBrokers; position++) {
+                for (Optional<String> rackName : rackNames) {
+                    BrokerList unfenced = racks.get(rackName).unfenced();
+                    if (position < unfenced.size()) {
+                        leaders.add(unfenced.get(position));
+                        leaderRacks.add(rackName);
+                    }
+                }
+            }
+            int partitionZeroLeaderIndex = partitionZeroLeader.isPresent() ?
+                leaders.indexOf(partitionZeroLeader.getAsInt()) : -1;
+            if (leaders.isEmpty()) {
+                this.leaderIndex = 0;
+            } else if (partitionZeroLeaderIndex < 0) {
+                this.leaderIndex = random.nextInt(leaders.size());
+            } else {
+                this.leaderIndex = (partitionZeroLeaderIndex + startPartition) % leaders.size();
+            }
         }
 
         int numTotalBrokers() {
@@ -341,30 +396,17 @@ public class StripedReplicaPlacer implements ReplicaPlacer {
             // If we have returned as many assignments as there are unfenced brokers in
             // the cluster, shuffle the rack list and broker lists to try to avoid
             // repeating the same assignments again.
-            // But don't reset the iteration epoch for a single unfenced broker -- otherwise we would loop forever
-            if (epoch == numUnfencedBrokers && numUnfencedBrokers > 1) {
+            // The iteration epoch keeps increasing, so that a broker list which was not used
+            // for a while never sees the epoch it was last used in again.
+            if (epoch > 0 && epoch % numUnfencedBrokers == 0 && numUnfencedBrokers > 1) {
                 shuffle();
-                epoch = 0;
             }
-            if (offset == rackNames.size()) {
-                offset = 0;
-            }
+            int leader = leaders.get(leaderIndex);
+            int firstRackIndex = rackNames.indexOf(leaderRacks.get(leaderIndex));
+            leaderIndex = (leaderIndex + 1) % leaders.size();
             List<Integer> brokers = new ArrayList<>(replicationFactor);
-            int firstRackIndex = offset;
-            while (true) {
-                Optional<String> name = rackNames.get(firstRackIndex);
-                Rack rack = racks.get(name);
-                int result = rack.nextUnfenced(epoch);
-                if (result >= 0) {
-                    brokers.add(result);
-                    break;
-                }
-                firstRackIndex++;
-                if (firstRackIndex == rackNames.size()) {
-                    firstRackIndex = 0;
-                }
-            }
-            int rackIndex = offset;
+            brokers.add(leader);
+            int rackIndex = firstRackIndex;
             for (int replica = 1; replica < replicationFactor; replica++) {
                 int result = -1;
                 do {
@@ -373,7 +415,7 @@ public class StripedReplicaPlacer implements ReplicaPlacer {
                     } else {
                         Optional<String> rackName = rackNames.get(rackIndex);
                         Rack rack = racks.get(rackName);
-                        result = rack.next(epoch);
+                        result = rack.nextFollower(epoch, leader);
                     }
                     rackIndex++;
                     if (rackIndex == rackNames.size()) {
@@ -383,7 +425,6 @@ public class StripedReplicaPlacer implements ReplicaPlacer {
                 brokers.add(result);
             }
             epoch++;
-            offset++;
             return brokers;
         }
 
@@ -427,7 +468,8 @@ public class StripedReplicaPlacer implements ReplicaPlacer {
         PlacementSpec placement,
         ClusterDescriber cluster
     ) throws InvalidReplicationFactorException {
-        RackList rackList = new RackList(random, cluster.usableBrokers());
+        RackList rackList = new RackList(random, cluster.usableBrokers(),
+            placement.startPartition(), placement.partitionZeroLeader());
         throwInvalidReplicationFactorIfNonPositive(placement.numReplicas());
         throwInvalidReplicationFactorIfZero(rackList.numUnfencedBrokers());
         throwInvalidReplicationFactorIfTooFewBrokers(placement.numReplicas(),

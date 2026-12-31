@@ -312,13 +312,13 @@ public class ReplicationControlManagerTest {
             setTopicId(result3.response().topics().find("foo").topicId()));
         assertEquals(expectedResponse3, withoutConfigs(result3.response()));
         ctx.replay(result3.records());
-        assertEquals(new PartitionRegistration.Builder().setReplicas(new int[] {1, 2, 0}).
+        assertEquals(new PartitionRegistration.Builder().setReplicas(new int[] {0, 1, 2}).
             setDirectories(new Uuid[] {
+                    Uuid.fromString("TESTBROKER00000DIRAAAA"),
                     Uuid.fromString("TESTBROKER00001DIRAAAA"),
-                    Uuid.fromString("TESTBROKER00002DIRAAAA"),
-                    Uuid.fromString("TESTBROKER00000DIRAAAA")
+                    Uuid.fromString("TESTBROKER00002DIRAAAA")
             }).
-            setIsr(new int[] {1, 2, 0}).setLeader(1).setLeaderRecoveryState(LeaderRecoveryState.RECOVERED).setLeaderEpoch(0).setPartitionEpoch(0).build(),
+            setIsr(new int[] {0, 1, 2}).setLeader(0).setLeaderRecoveryState(LeaderRecoveryState.RECOVERED).setLeaderEpoch(0).setPartitionEpoch(0).build(),
             replicationControl.getPartition(
                 ((TopicRecord) result3.records().get(0).message()).topicId(), 0));
         ControllerResult<CreateTopicsResponseData> result4 =
@@ -382,10 +382,10 @@ public class ReplicationControlManagerTest {
         // Broker 2 cannot be in the ISR because it is fenced and broker 1
         // cannot be in the ISR because it is in controlled shutdown.
         assertEquals(
-            new PartitionRegistration.Builder().setReplicas(new int[]{1, 0, 2}).
+            new PartitionRegistration.Builder().setReplicas(new int[]{0, 1, 2}).
                 setDirectories(new Uuid[] {
-                        Uuid.fromString("TESTBROKER00001DIRAAAA"),
                         Uuid.fromString("TESTBROKER00000DIRAAAA"),
+                        Uuid.fromString("TESTBROKER00001DIRAAAA"),
                         Uuid.fromString("TESTBROKER00002DIRAAAA")
                 }).
                 setIsr(new int[]{0}).
@@ -1472,10 +1472,10 @@ public class ReplicationControlManagerTest {
         // Broker 2 cannot be in the ISR because it is fenced and broker 1
         // cannot be in the ISR because it is in controlled shutdown.
         assertEquals(
-            new PartitionRegistration.Builder().setReplicas(new int[]{0, 1, 2}).
+            new PartitionRegistration.Builder().setReplicas(new int[]{1, 0, 2}).
                 setDirectories(new Uuid[] {
-                    Uuid.fromString("TESTBROKER00000DIRAAAA"),
                     Uuid.fromString("TESTBROKER00001DIRAAAA"),
+                    Uuid.fromString("TESTBROKER00000DIRAAAA"),
                     Uuid.fromString("TESTBROKER00002DIRAAAA")
                 }).
                 setIsr(new int[]{0}).
