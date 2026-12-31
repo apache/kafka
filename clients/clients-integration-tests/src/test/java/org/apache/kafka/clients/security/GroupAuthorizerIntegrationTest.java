@@ -20,6 +20,7 @@ import org.apache.kafka.clients.ClientsTestUtils;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AlterConfigOp;
 import org.apache.kafka.clients.admin.ConfigEntry;
+import org.apache.kafka.clients.consumer.AcknowledgeType;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
@@ -501,6 +502,89 @@ public class GroupAuthorizerIntegrationTest {
                      GROUP_PROTOCOL_CONFIG, GroupProtocol.CONSUMER.name.toLowerCase(Locale.ROOT)))) {
             consumer.subscribe(List.of(topic));
             assertRecoversAfterTopicReadAclIsAdded(clusterInstance, topic, consumer::poll);
+        }
+    }
+
+    /**
+     * A share consumer in explicit acknowledgement mode renews records of one topic while the fetch buffer still has
+     * an authorization error of another topic. The renew acknowledgements must still be sent while fetching is paused,
+     * and the consumer must receive the records of the other topic once the READ ACL is added.
+     */
+    @ClusterTest(serverProperties = {
+        @ClusterConfigProperty(key = "share.coordinator.state.topic.num.partitions", value = "1"),
+        @ClusterConfigProperty(key = "share.coordinator.state.topic.replication.factor", value = "1"),
+        @ClusterConfigProperty(key = "share.coordinator.state.topic.min.isr", value = "1")
+    })
+    public void testShareConsumerRenewWhileAuthorizationErrorIsBuffered(ClusterInstance clusterInstance) throws Exception {
+        setup(clusterInstance);
+        addAndVerifyAcls(
+                Set.of(createAcl(AclOperation.CLUSTER_ACTION, AclPermissionType.ALLOW, BROKER_PRINCIPAL),
+                    createAcl(AclOperation.CLUSTER_ACTION, AclPermissionType.ALLOW, CLIENT_PRINCIPAL)),
+                new ResourcePattern(ResourceType.CLUSTER, Resource.CLUSTER_NAME, PatternType.LITERAL),
+                clusterInstance
+        );
+        String allowed = "allowed";
+        String denied = "denied";
+        String group = "group";
+        Set<AccessControlEntry> allowedAcls = new HashSet<>(topicAclsWithoutRead());
+        allowedAcls.add(createAcl(AclOperation.READ, AclPermissionType.ALLOW, CLIENT_PRINCIPAL));
+        addAndVerifyAcls(allowedAcls, new ResourcePattern(ResourceType.TOPIC, allowed, PatternType.LITERAL), clusterInstance);
+        addAndVerifyAcls(topicAclsWithoutRead(), new ResourcePattern(ResourceType.TOPIC, denied, PatternType.LITERAL), clusterInstance);
+        addAndVerifyAcls(Set.of(
+                createAcl(AclOperation.READ, AclPermissionType.ALLOW, CLIENT_PRINCIPAL),
+                createAcl(AclOperation.ALTER_CONFIGS, AclPermissionType.ALLOW, CLIENT_PRINCIPAL),
+                createAcl(AclOperation.DESCRIBE_CONFIGS, AclPermissionType.ALLOW, CLIENT_PRINCIPAL)
+            ), new ResourcePattern(ResourceType.GROUP, group, PatternType.LITERAL), clusterInstance);
+        clusterInstance.createTopic(allowed, 1, (short) 1);
+        clusterInstance.createTopic(denied, 1, (short) 1);
+        setShareAutoOffsetResetToEarliest(clusterInstance, group);
+        ClientsTestUtils.sendRecords(clusterInstance, new TopicPartition(allowed, 0), 10);
+
+        try (ShareConsumer<byte[], byte[]> consumer = clusterInstance.shareConsumer(Map.of(
+                ConsumerConfig.GROUP_ID_CONFIG, group,
+                ConsumerConfig.SHARE_ACKNOWLEDGEMENT_MODE_CONFIG, "explicit"))) {
+            consumer.subscribe(List.of(allowed, denied));
+
+            // Renew the first records of the allowed topic which the consumer receives.
+            AtomicInteger renewed = new AtomicInteger();
+            TestUtils.waitForCondition(() -> {
+                try {
+                    ConsumerRecords<byte[], byte[]> records = consumer.poll(Duration.ofMillis(200));
+                    records.forEach(record -> consumer.acknowledge(record, AcknowledgeType.RENEW));
+                    renewed.addAndGet(records.count());
+                    return records.count() > 0;
+                } catch (TopicAuthorizationException e) {
+                    return false;
+                }
+            }, "no record of the allowed topic was received");
+
+            Set<AccessControlEntry> deniedAcls = new HashSet<>(topicAclsWithoutRead());
+            deniedAcls.add(createAcl(AclOperation.READ, AclPermissionType.ALLOW, CLIENT_PRINCIPAL));
+            addAndVerifyAcls(deniedAcls, new ResourcePattern(ResourceType.TOPIC, denied, PatternType.LITERAL), clusterInstance);
+            ClientsTestUtils.sendRecords(clusterInstance, new TopicPartition(denied, 0), 10);
+
+            // The consumer must receive the records of the denied topic once the READ ACL is added.
+            Set<Long> deniedOffsets = new HashSet<>();
+            AtomicInteger errors = new AtomicInteger();
+            AtomicInteger emptyPolls = new AtomicInteger();
+            TestUtils.waitForCondition(() -> {
+                try {
+                    ConsumerRecords<byte[], byte[]> records = consumer.poll(Duration.ofMillis(200));
+                    if (records.isEmpty()) {
+                        emptyPolls.incrementAndGet();
+                    }
+                    records.forEach(record -> {
+                        if (record.topic().equals(denied)) {
+                            deniedOffsets.add(record.offset());
+                        }
+                        consumer.acknowledge(record, AcknowledgeType.ACCEPT);
+                    });
+                } catch (TopicAuthorizationException e) {
+                    errors.incrementAndGet();
+                }
+                return deniedOffsets.size() == 10;
+            }, () -> "only " + deniedOffsets.size() + " of 10 records of the denied topic were received after the ACL "
+                + "was added (renewed " + renewed.get() + ", errors " + errors.get() + ", empty polls " + emptyPolls.get() + ")");
         }
     }
 
