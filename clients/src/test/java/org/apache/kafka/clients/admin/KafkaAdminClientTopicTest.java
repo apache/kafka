@@ -1882,6 +1882,50 @@ public class KafkaAdminClientTopicTest extends KafkaAdminClientTestBase {
         }
     }
 
+    /**
+     * The partition leader cache must not keep a listOffsets call for a deleted topic waiting until
+     * the deadline. The broker answers with UNKNOWN_TOPIC_OR_PARTITION, so the call should go back
+     * to the lookup stage and fail with the same error as an uncached call.
+     */
+    @Test
+    public void testListOffsetsFailsFastWhenCachedTopicIsDeleted() throws Exception {
+        Node node0 = new Node(0, "localhost", 8120);
+        final TopicPartition tp0 = new TopicPartition("foo", 0);
+        final Cluster cluster = new Cluster("mockClusterId", singletonList(node0),
+            singletonList(new PartitionInfo("foo", 0, node0, new Node[]{node0}, new Node[]{node0})),
+            emptySet(), emptySet(), node0);
+
+        MockTime time = new MockTime();
+        try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(time, cluster,
+                newStrMap(AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, "5000"))) {
+            MockClient mockClient = env.kafkaClient();
+            mockClient.setNodeApiVersions(NodeApiVersions.create());
+
+            // First call caches node0 as the leader of foo-0.
+            mockClient.prepareResponse(body -> body instanceof MetadataRequest,
+                prepareMetadataResponse(cluster, Errors.NONE));
+            mockClient.prepareResponseFrom(listOffsetsResponse(tp0, 100L), node0);
+            assertEquals(100L, env.adminClient().listOffsets(singletonMap(tp0, OffsetSpec.latest()))
+                .all().get().get(tp0).offset());
+
+            // foo is deleted. The cached leader answers UNKNOWN_TOPIC_OR_PARTITION and a fresh
+            // topic metadata lookup reports the topic as unknown.
+            ListOffsetsResult result = env.adminClient().listOffsets(singletonMap(tp0, OffsetSpec.latest()));
+            TestUtils.waitForCondition(() -> {
+                time.sleep(100);
+                respondToInFlightRequest(mockClient,
+                    request -> request.requestBuilder().build() instanceof ListOffsetsRequest,
+                    new ListOffsetsResponse(new ListOffsetsResponseData().setTopics(singletonList(
+                        ListOffsetsResponse.singletonListOffsetsTopicResponse(tp0, Errors.UNKNOWN_TOPIC_OR_PARTITION, -1L, -1L, -1)))));
+                respondToTopicMetadata(mockClient, "foo", cluster, Errors.UNKNOWN_TOPIC_OR_PARTITION);
+                return result.all().isDone();
+            }, "Timed out waiting for listOffsets to complete");
+
+            ExecutionException e = assertThrows(ExecutionException.class, () -> result.all().get());
+            assertInstanceOf(UnknownTopicOrPartitionException.class, e.getCause());
+        }
+    }
+
     private static ListOffsetsResponse listOffsetsResponse(TopicPartition tp, long offset) {
         return new ListOffsetsResponse(new ListOffsetsResponseData().setTopics(singletonList(
             ListOffsetsResponse.singletonListOffsetsTopicResponse(tp, Errors.NONE, -1L, offset, 5))));
@@ -1911,10 +1955,14 @@ public class KafkaAdminClientTopicTest extends KafkaAdminClientTestBase {
     }
 
     private static boolean respondToTopicMetadata(MockClient mockClient, String topic, Cluster cluster) {
+        return respondToTopicMetadata(mockClient, topic, cluster, Errors.NONE);
+    }
+
+    private static boolean respondToTopicMetadata(MockClient mockClient, String topic, Cluster cluster, Errors error) {
         return respondToInFlightRequest(mockClient, request -> {
             AbstractRequest body = request.requestBuilder().build();
             return body instanceof MetadataRequest && ((MetadataRequest) body).topics().contains(topic);
-        }, prepareMetadataResponse(cluster, Errors.NONE));
+        }, prepareMetadataResponse(cluster, error));
     }
 
     private static boolean respondToListOffsets(MockClient mockClient, TopicPartition tp, long offset, Node node) {
