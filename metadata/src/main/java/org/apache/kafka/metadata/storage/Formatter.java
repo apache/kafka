@@ -35,9 +35,9 @@ import org.apache.kafka.snapshot.FileRawSnapshotWriter;
 import org.apache.kafka.snapshot.RecordsSnapshotWriter;
 import org.apache.kafka.snapshot.Snapshots;
 
-import java.io.File;
 import java.io.PrintStream;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -423,12 +423,24 @@ public class Formatter {
                 throw new FormatterException("No available log directories to format.");
             }
         }
-        if (ensemble.emptyLogDirs().isEmpty()) {
+        List<String> directoriesToFormat = new ArrayList<>(ensemble.emptyLogDirs());
+        metadataLogDirectory.filter(ensemble.emptyLogDirs()::contains).ifPresent(dir -> {
+            Path bootstrapCheckpoint = Path.of(dir, BootstrapMetadata.BINARY_BOOTSTRAP_FILENAME);
+            Path zeroCheckpoint = Snapshots.snapshotPath(clusterMetadataDirectory(dir), Snapshots.BOOTSTRAP_SNAPSHOT_ID);
+            if (Files.exists(bootstrapCheckpoint) || Files.exists(zeroCheckpoint)) {
+                if (!ignoreFormatted) {
+                    throw new FormatterException("Metadata log directory " + dir + " already contains a checkpoint. " +
+                        "Use --ignore-formatted to ignore this directory and format the others.");
+                }
+                directoriesToFormat.remove(dir);
+            }
+        });
+        if (directoriesToFormat.isEmpty()) {
             printStream.println("All of the log directories are already formatted.");
         } else {
             printStream.println("Bootstrap metadata: " + bootstrapMetadata);
             Map<String, DirectoryType> directoryTypes = new HashMap<>();
-            for (String emptyLogDir : ensemble.emptyLogDirs()) {
+            for (String emptyLogDir : directoriesToFormat) {
                 DirectoryType directoryType = DirectoryType.calculate(emptyLogDir,
                     metadataLogDirectory.orElse(""),
                     nodeId,
@@ -503,6 +515,10 @@ public class Formatter {
         }
     }
 
+    private static Path clusterMetadataDirectory(String logDir) {
+        return Path.of(logDir, CLUSTER_METADATA_TOPIC_PARTITION.topic() + "-" + CLUSTER_METADATA_TOPIC_PARTITION.partition());
+    }
+
     public static void writeBoostrapSnapshot(
         String writeLogDir,
         BootstrapMetadata bootstrapMetadata,
@@ -510,15 +526,11 @@ public class Formatter {
         short kraftVersion,
         String controllerListenerName
     ) {
-        File parentDir = new File(writeLogDir);
-        File clusterMetadataDirectory = new File(parentDir, String.format("%s-%d",
-                CLUSTER_METADATA_TOPIC_PARTITION.topic(),
-                CLUSTER_METADATA_TOPIC_PARTITION.partition()));
         RecordsSnapshotWriter.Builder builder = new RecordsSnapshotWriter.Builder().
             setLastContainedLogTimestamp(Time.SYSTEM.milliseconds()).
             setMaxBatchSizeBytes(KafkaRaftClient.MAX_BATCH_SIZE_BYTES).
             setRawSnapshotWriter(FileRawSnapshotWriter.create(
-                clusterMetadataDirectory.toPath(),
+                clusterMetadataDirectory(writeLogDir),
                 Snapshots.BOOTSTRAP_SNAPSHOT_ID)).
             setKraftVersion(KRaftVersion.fromFeatureLevel(kraftVersion)).
             setVoterSet(initialControllers.map(controllers -> controllers.toVoterSet(controllerListenerName)));
