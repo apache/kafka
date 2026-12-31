@@ -306,6 +306,24 @@ public class LogCleanerIntegrationTest {
     }
 
     @Test
+    public void testMaxCompactionDelayIsResetWhenNoLogNeedsCleaning() throws Exception {
+        cleaner = makeCleaner(TOPIC_PARTITIONS, CLEANER_BACKOFF_MS, MIN_COMPACTION_LAG, SEGMENT_SIZE,
+            MAX_COMPACTION_LAG, MIN_CLEANABLE_DIRTY_RATIO);
+        UnifiedLog theLog = cleaner.logs().get(TOPIC_PARTITIONS.get(0));
+        writeKeyDups(100, 3, theLog, Compression.NONE, time.milliseconds(), 0, 1);
+        theLog.roll();
+
+        // the log is overdue by one MAX_COMPACTION_LAG when the cleaner starts
+        time.sleep(2 * MAX_COMPACTION_LAG);
+        cleaner.startup();
+        cleaner.awaitCleaned(TOPIC_PARTITIONS.get(0), theLog.activeSegment().baseOffset(), 60000L);
+
+        Gauge<Integer> maxCompactionDelay = getGauge(LogCleaner.MAX_COMPACTION_DELAY_METRICS_NAME);
+        TestUtils.waitForCondition(() -> maxCompactionDelay.value() == 0,
+            () -> "The compaction delay should be 0 after the overdue log was cleaned, but was " + maxCompactionDelay.value());
+    }
+
+    @Test
     public void testIsThreadFailed() throws Exception {
         cleaner = makeCleaner(TOPIC_PARTITIONS, 100000, 100L);
         cleaner.startup();
