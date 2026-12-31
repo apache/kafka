@@ -1292,7 +1292,100 @@ public class ConsumerMembershipManagerTest {
         CompletableFuture<Void> leaveResult1 = membershipManager.leaveGroup();
         verify(subscriptionState).unsubscribe();
         assertTrue(leaveResult1.isDone());
+        assertEquals(MemberState.UNSUBSCRIBED, membershipManager.state());
+
+        // The next poll resets the timer. A member that unsubscribed while stale must not rejoin.
+        membershipManager.maybeRejoinStaleMember();
+        assertEquals(MemberState.UNSUBSCRIBED, membershipManager.state());
+    }
+
+    @Test
+    public void testStaleMemberDoesNotRejoinIfUnsubscribedWhileAssignmentReleasePending() {
+        ConsumerMembershipManager membershipManager = createMemberInStableState();
+        Uuid topicId = Uuid.randomUuid();
+        String topicName = "topic1";
+        int ownedPartition = 0;
+        TopicPartition tp = new TopicPartition(topicName, ownedPartition);
+        mockOwnedPartitionAndAssignmentReceived(membershipManager, topicId, topicName,
+            Collections.singletonList(new TopicIdPartition(topicId, tp)));
+        CounterConsumerRebalanceListener listener = new CounterConsumerRebalanceListener();
+        ConsumerRebalanceListenerInvoker invoker = consumerRebalanceListenerInvoker();
+        mockListener(listener);
+
+        membershipManager.transitionToSendingLeaveGroup(true);
+        membershipManager.onHeartbeatRequestGenerated();
         assertEquals(MemberState.STALE, membershipManager.state());
+
+        ConsumerRebalanceListenerCallbackCompletedEvent callbackEvent = performCallback(
+            membershipManager,
+            invoker,
+            ConsumerRebalanceListenerMethodName.ON_PARTITIONS_LOST,
+            topicPartitions(topicName, ownedPartition),
+            false
+        );
+
+        // Poll resets the timer and schedules a rejoin once the lost callback completes.
+        membershipManager.maybeRejoinStaleMember();
+        assertEquals(MemberState.STALE, membershipManager.state());
+
+        mockLeaveGroup();
+        membershipManager.leaveGroup();
+        assertEquals(MemberState.UNSUBSCRIBED, membershipManager.state());
+
+        completeCallback(callbackEvent, membershipManager);
+        assertEquals(MemberState.UNSUBSCRIBED, membershipManager.state());
+    }
+
+    @ParameterizedTest(name = "expireAgain={0}")
+    @ValueSource(booleans = {false, true})
+    public void testStaleMemberCallbackDoesNotAffectNewSubscription(boolean expireAgain) {
+        ConsumerMembershipManager membershipManager = createMemberInStableState();
+        Uuid topicId = Uuid.randomUuid();
+        String topicName = "topic1";
+        TopicPartition ownedPartition = new TopicPartition(topicName, 0);
+        mockOwnedPartitionAndAssignmentReceived(membershipManager, topicId, topicName,
+            Collections.singletonList(new TopicIdPartition(topicId, ownedPartition)));
+        mockListener(new CounterConsumerRebalanceListener());
+
+        membershipManager.transitionToSendingLeaveGroup(true);
+        membershipManager.onHeartbeatRequestGenerated();
+        ConsumerRebalanceListenerCallbackCompletedEvent callbackEvent = performCallback(
+            membershipManager,
+            consumerRebalanceListenerInvoker(),
+            ConsumerRebalanceListenerMethodName.ON_PARTITIONS_LOST,
+            topicPartitions(topicName, 0),
+            false
+        );
+        membershipManager.maybeRejoinStaleMember();
+
+        mockLeaveGroup();
+        membershipManager.leaveGroup();
+        assertEquals(MemberState.UNSUBSCRIBED, membershipManager.state());
+        membershipManager.onSubscriptionUpdated();
+        membershipManager.onConsumerPoll();
+        assertEquals(MemberState.JOINING, membershipManager.state());
+
+        Map<Uuid, SortedSet<Integer>> newAssignment = Map.of(topicId, new TreeSet<>(List.of(1)));
+        if (expireAgain) {
+            // The old callback must not rejoin this later stale membership before its next poll.
+            membershipManager.transitionToSendingLeaveGroup(true);
+            membershipManager.onHeartbeatRequestGenerated();
+            assertEquals(MemberState.STALE, membershipManager.state());
+        } else {
+            receiveAssignment(topicId, List.of(1), membershipManager);
+            assertEquals(newAssignment, membershipManager.topicPartitionsAwaitingReconciliation());
+        }
+
+        completeCallback(callbackEvent, membershipManager);
+
+        if (expireAgain) {
+            assertEquals(MemberState.STALE, membershipManager.state());
+            membershipManager.maybeRejoinStaleMember();
+            assertEquals(MemberState.JOINING, membershipManager.state());
+        } else {
+            assertEquals(MemberState.RECONCILING, membershipManager.state());
+            assertEquals(newAssignment, membershipManager.topicPartitionsAwaitingReconciliation());
+        }
     }
 
     /**

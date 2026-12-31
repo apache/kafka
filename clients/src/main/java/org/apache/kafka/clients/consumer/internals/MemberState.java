@@ -108,9 +108,9 @@ public enum MemberState {
      * The member transitions to this state when the poll timer expires, indicating that there
      * hasn't been a call to consumer.poll within the <code>max.poll.interval.ms</code>. While in
      * this state, the member will send a heartbeat to leave the group, invoke the
-     * onPartitionsLost callback, and clear its assignments. The member will only transition
-     * out of this state on the next application poll event. The member will then transition
-     * to JOINING, to rejoin the group.
+     * onPartitionsLost callback, and clear its assignments. The member transitions out of this
+     * state on the next application poll event, to JOINING, to rejoin the group, or on
+     * unsubscribe, to UNSUBSCRIBED, so that a later assign() does not rejoin the group.
      */
     STALE;
 
@@ -136,7 +136,7 @@ public enum MemberState {
 
         LEAVING.previousValidStates = Collections.singletonList(PREPARE_LEAVING);
 
-        UNSUBSCRIBED.previousValidStates = Arrays.asList(PREPARE_LEAVING, LEAVING, FENCED);
+        UNSUBSCRIBED.previousValidStates = Arrays.asList(PREPARE_LEAVING, LEAVING, FENCED, STALE);
 
         STALE.previousValidStates = Collections.singletonList(LEAVING);
     }

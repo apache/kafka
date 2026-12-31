@@ -723,7 +723,10 @@ public class ShareMembershipManagerTest {
         CompletableFuture<Void> leaveResult1 = membershipManager.leaveGroup();
         verify(subscriptionState).unsubscribe();
         assertTrue(leaveResult1.isDone());
-        assertEquals(MemberState.STALE, membershipManager.state());
+        assertEquals(MemberState.UNSUBSCRIBED, membershipManager.state());
+
+        membershipManager.maybeRejoinStaleMember();
+        assertEquals(MemberState.UNSUBSCRIBED, membershipManager.state());
     }
 
     @Test
