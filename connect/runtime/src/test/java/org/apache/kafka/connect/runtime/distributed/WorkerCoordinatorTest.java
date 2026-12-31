@@ -21,7 +21,11 @@ import org.apache.kafka.clients.Metadata;
 import org.apache.kafka.clients.MockClient;
 import org.apache.kafka.clients.consumer.internals.ConsumerNetworkClient;
 import org.apache.kafka.common.Node;
+import org.apache.kafka.common.errors.CoordinatorNotAvailableException;
+import org.apache.kafka.common.errors.NotCoordinatorException;
+import org.apache.kafka.common.errors.UnknownMemberIdException;
 import org.apache.kafka.common.internals.ClusterResourceListeners;
+import org.apache.kafka.common.message.HeartbeatResponseData;
 import org.apache.kafka.common.message.JoinGroupRequestData;
 import org.apache.kafka.common.message.JoinGroupResponseData;
 import org.apache.kafka.common.message.SyncGroupResponseData;
@@ -29,6 +33,7 @@ import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.FindCoordinatorResponse;
+import org.apache.kafka.common.requests.HeartbeatResponse;
 import org.apache.kafka.common.requests.JoinGroupResponse;
 import org.apache.kafka.common.requests.RequestTestUtils;
 import org.apache.kafka.common.requests.SyncGroupRequest;
@@ -41,8 +46,11 @@ import org.apache.kafka.connect.storage.AppliedConnectorConfig;
 import org.apache.kafka.connect.storage.ClusterConfigState;
 import org.apache.kafka.connect.storage.KafkaConfigBackingStore;
 import org.apache.kafka.connect.util.ConnectorTaskId;
+import org.apache.kafka.connect.util.FutureCallback;
+import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -61,6 +69,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -402,6 +412,117 @@ public class WorkerCoordinatorTest {
         assertEquals(List.of(), rebalanceListener.assignment.tasks());
 
         verify(configStorage, times(2)).snapshot();
+    }
+
+    @Test
+    public void testHealthChecksShareHeartbeatSentAfterTheyBegan() throws Exception {
+        joinGroupAsFollower();
+
+        FutureCallback<Void> first = new FutureCallback<>();
+        coordinator.healthCheck(first);
+        awaitHeartbeatInFlight();
+
+        // These begin after the heartbeat was sent, so its response must not complete them
+        FutureCallback<Void> second = new FutureCallback<>();
+        coordinator.healthCheck(second);
+        FutureCallback<Void> third = new FutureCallback<>();
+        coordinator.healthCheck(third);
+        consumerClient.poll(time.timer(0));
+        assertEquals(1, client.inFlightRequestCount(), "Only one heartbeat should be in flight for health checks");
+        assertFalse(first.isDone());
+
+        client.respond(heartbeatResponse(Errors.NONE));
+        awaitCompletion(first);
+        assertFalse(second.isDone());
+        assertFalse(third.isDone());
+
+        awaitHeartbeatInFlight();
+        client.respond(heartbeatResponse(Errors.NONE));
+        awaitCompletion(second);
+        awaitCompletion(third);
+        assertEquals(0, client.inFlightRequestCount(), "The second and third health check should share a heartbeat");
+    }
+
+    @Test
+    public void testHealthCheckSucceedsWhileGroupIsRebalancing() throws Exception {
+        joinGroupAsFollower();
+
+        FutureCallback<Void> healthCheck = new FutureCallback<>();
+        coordinator.healthCheck(healthCheck);
+        awaitHeartbeatInFlight();
+        client.respond(heartbeatResponse(Errors.REBALANCE_IN_PROGRESS));
+
+        awaitCompletion(healthCheck);
+        assertTrue(coordinator.rejoinNeededOrPending());
+    }
+
+    @Test
+    public void testHealthCheckFailsIfCoordinatorRejectsWorker() throws Exception {
+        joinGroupAsFollower();
+
+        FutureCallback<Void> healthCheck = new FutureCallback<>();
+        coordinator.healthCheck(healthCheck);
+        awaitHeartbeatInFlight();
+        client.respond(heartbeatResponse(Errors.UNKNOWN_MEMBER_ID));
+
+        ExecutionException e = assertThrows(ExecutionException.class, () -> awaitCompletion(healthCheck));
+        assertEquals(UnknownMemberIdException.class, e.getCause().getClass());
+    }
+
+    @Test
+    public void testHealthCheckFailsIfCoordinatorMoved() throws Exception {
+        joinGroupAsFollower();
+
+        FutureCallback<Void> healthCheck = new FutureCallback<>();
+        coordinator.healthCheck(healthCheck);
+        awaitHeartbeatInFlight();
+        client.respond(heartbeatResponse(Errors.NOT_COORDINATOR));
+
+        ExecutionException e = assertThrows(ExecutionException.class, () -> awaitCompletion(healthCheck));
+        assertEquals(NotCoordinatorException.class, e.getCause().getClass());
+    }
+
+    @Test
+    public void testHealthCheckDoesNotSendHeartbeatBeforeJoiningGroup() {
+        setup(COMPATIBLE);
+        client.prepareResponse(FindCoordinatorResponse.prepareResponse(Errors.NONE, groupId, node));
+        coordinator.ensureCoordinatorReady(time.timer(Long.MAX_VALUE));
+
+        FutureCallback<Void> healthCheck = new FutureCallback<>();
+        coordinator.healthCheck(healthCheck);
+
+        ExecutionException e = assertThrows(ExecutionException.class, () -> awaitCompletion(healthCheck));
+        assertEquals(CoordinatorNotAvailableException.class, e.getCause().getClass());
+        assertFalse(consumerClient.hasPendingRequests());
+    }
+
+    private void joinGroupAsFollower() {
+        setup(COMPATIBLE);
+        when(configStorage.snapshot()).thenReturn(configState1);
+        client.prepareResponse(FindCoordinatorResponse.prepareResponse(Errors.NONE, groupId, node));
+        client.prepareResponse(joinGroupFollowerResponse(1, "member", "leader", Errors.NONE));
+        client.prepareResponse(syncGroupResponse(ConnectProtocol.Assignment.NO_ERROR, "leader", configState1.offset(),
+                List.of(), List.of(), Errors.NONE));
+        coordinator.ensureActiveGroup();
+    }
+
+    // The heartbeat thread also polls the client, so requests and responses may be handled by either thread
+
+    private void awaitHeartbeatInFlight() throws InterruptedException {
+        TestUtils.waitForCondition(() -> {
+            consumerClient.poll(time.timer(0));
+            return client.inFlightRequestCount() == 1;
+        }, "Heartbeat was not sent");
+        assertEquals(ApiKeys.HEARTBEAT, client.requests().peek().requestBuilder().apiKey());
+    }
+
+    private void awaitCompletion(FutureCallback<Void> healthCheck) throws Exception {
+        consumerClient.poll(time.timer(0));
+        healthCheck.get(10, TimeUnit.SECONDS);
+    }
+
+    private HeartbeatResponse heartbeatResponse(Errors error) {
+        return new HeartbeatResponse(new HeartbeatResponseData().setErrorCode(error.code()));
     }
 
     @ParameterizedTest

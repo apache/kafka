@@ -20,6 +20,9 @@ import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.config.ConfigValue;
+import org.apache.kafka.common.errors.IllegalGenerationException;
+import org.apache.kafka.common.errors.RetriableException;
+import org.apache.kafka.common.errors.UnknownMemberIdException;
 import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.metrics.Sensor;
 import org.apache.kafka.common.metrics.stats.Avg;
@@ -159,6 +162,7 @@ public class DistributedHerder extends AbstractHerder implements Runnable {
     private static final long RECONFIGURE_CONNECTOR_TASKS_BACKOFF_INITIAL_MS = 250;
     static final long RECONFIGURE_CONNECTOR_TASKS_BACKOFF_MAX_MS = 60000;
     private static final long CONFIG_TOPIC_WRITE_PRIVILEGES_BACKOFF_MS = 250;
+    static final long HEALTH_CHECK_RETRY_BACKOFF_MS = 100;
     private static final int START_STOP_THREAD_POOL_SIZE = 8;
     private static final short BACKOFF_RETRIES = 5;
 
@@ -861,13 +865,37 @@ public class DistributedHerder extends AbstractHerder implements Runnable {
 
     @Override
     public void healthCheck(Callback<Void> callback) {
+        healthCheck(0, callback);
+    }
+
+    private void healthCheck(long delayMs, Callback<Void> callback) {
         addRequest(
+                delayMs,
                 () -> {
-                    callback.onCompletion(null, null);
+                    // Reaching this point only shows that the tick thread is running. Do not wait here for the
+                    // coordinator to respond, since that would hold up all other requests.
+                    callback.recordStage(new Stage("waiting for the group coordinator to respond to a heartbeat", time.milliseconds()));
+                    member.healthCheck((error, ignored) -> {
+                        if (isRetriableHealthCheckError(error)) {
+                            log.trace("Will retry health check once the worker is an active member of the group again", error);
+                            healthCheck(HEALTH_CHECK_RETRY_BACKOFF_MS, callback);
+                        } else {
+                            callback.onCompletion(error, null);
+                        }
+                    });
                     return null;
                 },
                 forwardErrorAndTickThreadStages(callback)
         );
+    }
+
+    /**
+     * @return whether the next tick can resolve the error by finding the group coordinator or rejoining the group
+     */
+    private static boolean isRetriableHealthCheckError(Throwable error) {
+        return error instanceof RetriableException
+                || error instanceof UnknownMemberIdException
+                || error instanceof IllegalGenerationException;
     }
 
     @Override

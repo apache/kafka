@@ -41,6 +41,7 @@ import org.apache.kafka.common.utils.internals.AppInfoParser;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.connect.runtime.WorkerConfig;
 import org.apache.kafka.connect.storage.ConfigBackingStore;
+import org.apache.kafka.connect.util.Callback;
 import org.apache.kafka.connect.util.ConnectorTaskId;
 
 import org.slf4j.Logger;
@@ -175,6 +176,13 @@ public class WorkerGroupMember {
         if (timeout < 0)
             throw new IllegalArgumentException("Timeout must not be negative");
         coordinator.poll(timeout, onPoll);
+    }
+
+    /**
+     * Check that the group coordinator responds to this worker. See {@link WorkerCoordinator#healthCheck(Callback)}.
+     */
+    public void healthCheck(Callback<Void> callback) {
+        coordinator.healthCheck(callback);
     }
 
     /**

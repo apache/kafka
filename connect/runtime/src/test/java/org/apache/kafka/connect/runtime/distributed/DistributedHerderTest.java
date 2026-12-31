@@ -22,6 +22,8 @@ import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.ConfigValue;
 import org.apache.kafka.common.errors.AuthorizationException;
+import org.apache.kafka.common.errors.DisconnectException;
+import org.apache.kafka.common.errors.UnknownMemberIdException;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.connect.errors.AlreadyExistsException;
 import org.apache.kafka.connect.errors.ConnectException;
@@ -132,6 +134,7 @@ import static org.apache.kafka.connect.source.SourceTask.TransactionBoundary.CON
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -1891,6 +1894,76 @@ public class DistributedHerderTest {
         assertEquals(ownerUrl, ((NotAssignedException) e.getCause()).forwardUrl());
 
         verifyNoMoreInteractions(worker, member, configBackingStore, statusBackingStore);
+    }
+
+    @Test
+    public void testHealthCheckWaitsForCoordinatorWithoutBlockingOtherRequests() throws Exception {
+        joinGroupWithoutWork();
+
+        FutureCallback<Void> healthCheck = new FutureCallback<>();
+        herder.healthCheck(healthCheck);
+        FutureCallback<Collection<String>> connectors = new FutureCallback<>();
+        herder.connectors(connectors);
+        herder.tick();
+
+        assertFalse(healthCheck.isDone(), "Health check should not succeed before the coordinator has responded");
+        assertTrue(connectors.isDone(), "Other requests should not wait for the health check");
+
+        coordinatorHealthCheck().onCompletion(null, null);
+        assertNull(healthCheck.get(0, TimeUnit.MILLISECONDS));
+    }
+
+    @Test
+    public void testHealthCheckIsRetriedAfterLosingCoordinatorOrMembership() throws Exception {
+        joinGroupWithoutWork();
+
+        FutureCallback<Void> healthCheck = new FutureCallback<>();
+        herder.healthCheck(healthCheck);
+        for (Exception error : List.of(DisconnectException.INSTANCE, new UnknownMemberIdException())) {
+            herder.tick();
+            Callback<Void> firstAttempt = coordinatorHealthCheck();
+            clearInvocations(member);
+            firstAttempt.onCompletion(error, null);
+
+            herder.tick();
+            verify(member, never()).healthCheck(any());
+            assertFalse(healthCheck.isDone());
+            time.sleep(DistributedHerder.HEALTH_CHECK_RETRY_BACKOFF_MS);
+        }
+
+        herder.tick();
+        coordinatorHealthCheck().onCompletion(null, null);
+        assertNull(healthCheck.get(0, TimeUnit.MILLISECONDS));
+    }
+
+    @Test
+    public void testHealthCheckFailsOnUnexpectedCoordinatorError() {
+        joinGroupWithoutWork();
+
+        FutureCallback<Void> healthCheck = new FutureCallback<>();
+        herder.healthCheck(healthCheck);
+        herder.tick();
+        KafkaException error = new KafkaException("Unexpected error in heartbeat response");
+        coordinatorHealthCheck().onCompletion(error, null);
+
+        ExecutionException e = assertThrows(ExecutionException.class, () -> healthCheck.get(0, TimeUnit.MILLISECONDS));
+        assertEquals(error, e.getCause());
+    }
+
+    private void joinGroupWithoutWork() {
+        when(member.memberId()).thenReturn("member");
+        when(member.currentProtocolVersion()).thenReturn(CONNECT_PROTOCOL_V0);
+        expectRebalance(1, List.of(), List.of());
+        expectConfigRefreshAndSnapshot(SNAPSHOT);
+        expectMemberPoll();
+        herder.tick();
+        expectMemberEnsureActive();
+    }
+
+    private Callback<Void> coordinatorHealthCheck() {
+        ArgumentCaptor<Callback<Void>> callback = ArgumentCaptor.forClass(Callback.class);
+        verify(member).healthCheck(callback.capture());
+        return callback.getValue();
     }
 
     @Test
