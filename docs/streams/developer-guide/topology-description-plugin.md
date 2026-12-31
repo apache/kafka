@@ -201,7 +201,7 @@ Before reading broker logs, check the `streams-group-topology-description-*-erro
 
   * See [Removing the plugin or downgrading the broker](#removing-the-plugin-or-downgrading-the-broker) — this is expected, and the storage needs to be cleaned up manually.
 
-  * [Documentation](/documentation)
-  * [Kafka Streams](/documentation/streams)
-  * [Developer Guide](/documentation/streams/developer-guide/)
+  * [Documentation](../../_index.md)
+  * [Kafka Streams](../_index.md)
+  * [Developer Guide](_index.md)
 

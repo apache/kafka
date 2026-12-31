@@ -230,7 +230,7 @@ The following example demonstrates how to use the test driver and helper classes
 
 # Unit Testing Processors
 
-If you [write a Processor](../processor-api), you will want to test it. 
+If you [write a Processor](processor-api.md), you will want to test it. 
 
 Because the `Processor` forwards its results to the context rather than returning them, Unit testing requires a mocked context capable of capturing forwarded data for inspection. For this reason, we provide a `MockProcessorContext` in `test-utils`. 
 
@@ -320,10 +320,10 @@ Processors can schedule punctuators to handle periodic tasks. The mock context d
     final Punctuator punctuator = capturedPunctuator.getPunctuator();
     punctuator.punctuate(/*timestamp*/ 0L);
 
-If you need to write tests involving automatic firing of scheduled punctuators, we recommend creating a simple topology with your processor and using the [`TopologyTestDriver`](.#testing-topologytestdriver). 
+If you need to write tests involving automatic firing of scheduled punctuators, we recommend creating a simple topology with your processor and using the [`TopologyTestDriver`](#testing-a-streams-application). 
 
-  * [Documentation](/documentation)
-  * [Kafka Streams](/documentation/streams)
-  * [Developer Guide](/documentation/streams/developer-guide/)
+  * [Documentation](../../_index.md)
+  * [Kafka Streams](../_index.md)
+  * [Developer Guide](_index.md)
 
 

@@ -205,8 +205,8 @@ Safety:
 
 This page documents `kafka-streams-groups.sh` capabilities for Streams groups as defined by KIP‑1071 and implemented in Apache Kafka.
 
-  * [Documentation](/documentation)
-  * [Kafka Streams](/documentation/streams)
-  * [Developer Guide](/documentation/streams/developer-guide/)
+  * [Documentation](../../_index.md)
+  * [Kafka Streams](../_index.md)
+  * [Developer Guide](_index.md)
 
 

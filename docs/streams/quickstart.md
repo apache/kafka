@@ -255,7 +255,7 @@ Looking beyond the scope of this concrete example, what Kafka Streams is doing h
 
 You can now stop the console consumer, the console producer, the Wordcount application, the Kafka broker in order via **Ctrl-C**.
 
-  * [Documentation](/documentation)
-  * [Kafka Streams](/documentation/streams)
+  * [Documentation](../_index.md)
+  * [Kafka Streams](_index.md)
 
 

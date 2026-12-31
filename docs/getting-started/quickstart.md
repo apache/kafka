@@ -93,7 +93,7 @@ docker run -p 9092:9092 apache/kafka-native:4.4.0
 
 ## Step 3: Create a topic to store your events
 
-Kafka is a distributed _event streaming platform_ that lets you read, write, store, and process [_events_](/documentation/#messages) (also called _records_ or _messages_ in the documentation) across many machines. 
+Kafka is a distributed _event streaming platform_ that lets you read, write, store, and process [_events_](../implementation/messages.md) (also called _records_ or _messages_ in the documentation) across many machines. 
 
 Example events are payment transactions, geolocation updates from mobile phones, shipping orders, sensor measurements from IoT devices or medical equipment, and much more. These events are organized and stored in [_topics_](introduction.md#main-concepts-and-terminology). Very simplified, a topic is similar to a folder in a filesystem, and the events are the files in that folder. 
 
@@ -158,7 +158,7 @@ Because events are durably stored in Kafka, they can be read as many times and b
 
 ## Step 6: Import/export your data as streams of events with Kafka Connect
 
-You probably have lots of data in existing systems like relational databases or traditional messaging systems, along with many applications that already use these systems. [Kafka Connect](/documentation/#connect) allows you to continuously ingest data from external systems into Kafka, and vice versa. It is an extensible tool that runs _connectors_ , which implement the custom logic for interacting with an external system. It is thus very easy to integrate existing systems with Kafka. To make this process even easier, there are hundreds of such connectors readily available. 
+You probably have lots of data in existing systems like relational databases or traditional messaging systems, along with many applications that already use these systems. [Kafka Connect](../kafka-connect/_index.md) allows you to continuously ingest data from external systems into Kafka, and vice versa. It is an extensible tool that runs _connectors_ , which implement the custom logic for interacting with an external system. It is thus very easy to integrate existing systems with Kafka. To make this process even easier, there are hundreds of such connectors readily available. 
 
 In this quickstart we'll see how to run Kafka Connect with simple connectors that import data from a file to a Kafka topic and export data from a Kafka topic to a file. 
 
@@ -222,7 +222,7 @@ You should see the line appear in the console consumer output and in the sink fi
 
 ## Step 7: Process your events with Kafka Streams
 
-Once your data is stored in Kafka as events, you can process the data with the [Kafka Streams](/documentation/streams) client library for Java/Scala. It allows you to implement mission-critical real-time applications and microservices, where the input and/or output data is stored in Kafka topics. Kafka Streams combines the simplicity of writing and deploying standard Java and Scala applications on the client side with the benefits of Kafka's server-side cluster technology to make these applications highly scalable, elastic, fault-tolerant, and distributed. The library supports exactly-once processing, stateful operations and aggregations, windowing, joins, processing based on event-time, and much more. 
+Once your data is stored in Kafka as events, you can process the data with the [Kafka Streams](../streams/_index.md) client library for Java/Scala. It allows you to implement mission-critical real-time applications and microservices, where the input and/or output data is stored in Kafka topics. Kafka Streams combines the simplicity of writing and deploying standard Java and Scala applications on the client side with the benefits of Kafka's server-side cluster technology to make these applications highly scalable, elastic, fault-tolerant, and distributed. The library supports exactly-once processing, stateful operations and aggregations, windowing, joins, processing based on event-time, and much more. 
 
 To give you a first taste, here's how one would implement the popular `WordCount` algorithm:
 
@@ -260,8 +260,8 @@ You have successfully finished the Apache Kafka quickstart.
 
 To learn more, we suggest the following next steps:
 
-  * Read through the brief [Introduction](/intro) to learn how Kafka works at a high level, its main concepts, and how it compares to other technologies. To understand Kafka in more detail, head over to the [Documentation](/documentation/). 
-  * Browse through the [Use Cases](/powered-by) to learn how other users in our world-wide community are getting value out of Kafka. 
-  * Join a [local Kafka meetup group](/events) and [watch talks from Kafka Summit](https://kafka-summit.org/past-events/), the main conference of the Kafka community. 
+  * Read through the brief [Introduction](introduction.md) to learn how Kafka works at a high level, its main concepts, and how it compares to other technologies. To understand Kafka in more detail, head over to the [Documentation](../_index.md). 
+  * Browse through the [Use Cases](https://kafka.apache.org/powered-by/) to learn how other users in our world-wide community are getting value out of Kafka. 
+  * Join a [local Kafka meetup group](https://kafka.apache.org/community/events/) and [watch talks from Kafka Summit](https://kafka-summit.org/past-events/), the main conference of the Kafka community. 
 
 

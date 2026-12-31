@@ -31,7 +31,7 @@ Interactive queries allow you to leverage the state of your application from out
 
 
 
-The full state of your application is typically [split across many distributed instances of your application](../../architecture#streams_architecture_state), and across many state stores that are managed locally by these application instances.
+The full state of your application is typically [split across many distributed instances of your application](../architecture.md#local-state-stores), and across many state stores that are managed locally by these application instances.
 
 ![](/{version}/images/streams-interactive-queries-03.png)
 
@@ -125,7 +125,7 @@ Not supported (you must configure)
 
 # Querying local state stores for an app instance {#querying-local-state-stores-for-an-app-instance}
 
-A Kafka Streams application typically runs on multiple instances. The state that is locally available on any given instance is only a subset of the [application's entire state](../../architecture#streams-architecture-state). Querying the local stores on an instance will only return data locally available on that particular instance.
+A Kafka Streams application typically runs on multiple instances. The state that is locally available on any given instance is only a subset of the [application's entire state](../architecture.md#local-state-stores). Querying the local stores on an instance will only return data locally available on that particular instance.
 
 The method `KafkaStreams#store(...)` finds an application instance's local state stores by name and type. Note that interactive queries are not supported for [versioned state stores](processor-api.md#versioned-key-value-state-stores) at this time.
 
@@ -259,7 +259,7 @@ After the application has started, you can get access to "CountsWindowStore" and
 
 ## Header-aware stores and interactive queries {#header-aware-stores-interactive-queries}
 
-A [header-aware store](processor-api.md#headers-in-state-stores) — built with a `*WithHeaders` supplier and its matching builder ([KIP-1271](../../upgrade-guide/#kip-1271-headers-aware-stores)) — persists each record's [headers](</{version}/javadoc/org/apache/kafka/streams/processor/api/Record.html#headers()>) alongside its value (and, for key-value and window stores, its timestamp). This section shows how to read those headers back interactively, through both the `store()` API and the IQv2 `query()` API.
+A [header-aware store](processor-api.md#headers-in-state-stores) — built with a `*WithHeaders` supplier and its matching builder ([KIP-1271](../upgrade-guide.md#kip-1271-headers-aware-stores)) — persists each record's [headers](</{version}/javadoc/org/apache/kafka/streams/processor/api/Record.html#headers()>) alongside its value (and, for key-value and window stores, its timestamp). This section shows how to read those headers back interactively, through both the `store()` API and the IQv2 `query()` API.
 
 ### Reading headers with the `store()` API
 
@@ -313,7 +313,7 @@ Session stores return `AggregationWithHeaders<V>`, which exposes the aggregated 
 
 Interactive Queries v2 (IQv2) is the query-based interactive-queries API: instead of accessing a store object directly, you build a `Query`, wrap it in a [StateQueryRequest](/{version}/javadoc/org/apache/kafka/streams/query/StateQueryRequest.html), and run it with `KafkaStreams#query(...)`. The call returns a [StateQueryResult](/{version}/javadoc/org/apache/kafka/streams/query/StateQueryResult.html) that holds a per-partition [QueryResult](/{version}/javadoc/org/apache/kafka/streams/query/QueryResult.html): use `getOnlyPartitionResult()` for a single-key lookup, or `getPartitionResults()` for the full `Map<Integer, QueryResult<R>>`. Each `QueryResult` exposes the query result via `getResult()` and its data-freshness `Position` via `getPosition()`. To require a minimum freshness on the request side, bound it with `StateQueryRequest#withPositionBound(...)`; a not-up-to-bound failure (described in the behavior notes below) means the store had not yet reached that bound. For the full IQv2 API — the four-step query flow, all built-in query types, per-partition result handling, and the consistency and availability controls — see the [Interactive Queries v2 (IQv2)](#interactive-queries-v2) section; here we cover only how record headers surface through it.
 
-Before [KIP-1356](../../upgrade-guide/#kip-1356-iqv2-header-queries), no IQv2 query type exposed record headers. [KIP-1356](../../upgrade-guide/#kip-1356-iqv2-header-queries) adds four `@Evolving` query types whose results carry headers. Each returns a [ReadOnlyRecord](/{version}/javadoc/org/apache/kafka/streams/processor/api/ReadOnlyRecord.html) — a read-only view exposing `key()`, `value()`, `timestamp()`, and `headers()` — or, for the range and window queries, a closeable [ReadOnlyRecordIterator](/{version}/javadoc/org/apache/kafka/streams/state/ReadOnlyRecordIterator.html) of such records. `headers()` is never null (an empty `Headers` when the record had none) and must be treated as read-only: records served as IQv2 results have their headers frozen, so adding or removing a header (for example `add(...)`) throws `IllegalStateException`. The freeze is shallow, though — the byte array behind an individual header value can still be mutated in place, so treat header values as read-only too.
+Before [KIP-1356](../upgrade-guide.md#kip-1356-iqv2-header-queries), no IQv2 query type exposed record headers. [KIP-1356](../upgrade-guide.md#kip-1356-iqv2-header-queries) adds four `@Evolving` query types whose results carry headers. Each returns a [ReadOnlyRecord](/{version}/javadoc/org/apache/kafka/streams/processor/api/ReadOnlyRecord.html) — a read-only view exposing `key()`, `value()`, `timestamp()`, and `headers()` — or, for the range and window queries, a closeable [ReadOnlyRecordIterator](/{version}/javadoc/org/apache/kafka/streams/state/ReadOnlyRecordIterator.html) of such records. `headers()` is never null (an empty `Headers` when the record had none) and must be treated as read-only: records served as IQv2 results have their headers frozen, so adding or removing a header (for example `add(...)`) throws `IllegalStateException`. The freeze is shallow, though — the byte array behind an individual header value can still be mutated in place, so treat header values as read-only too.
 
 `TimestampedKeyWithHeadersQuery` is a single-key lookup against a header-aware key-value store, parallel to `TimestampedKeyQuery`:
     
@@ -844,7 +844,7 @@ There are many ways to add an RPC layer. The only requirements are that the RPC 
 
 ## Exposing the RPC endpoints of your application
 
-To enable remote state store discovery in a distributed Kafka Streams application, you must set the [configuration property](../config-streams#streams-developer-guide-required-configs) in the config properties. The `application.server` property defines a unique `host:port` pair that points to the RPC endpoint of the respective instance of a Kafka Streams application. The value of this configuration property will vary across the instances of your application. When this property is set, Kafka Streams will keep track of the RPC endpoint information for every instance of an application, its state stores, and assigned stream partitions through instances of [StreamsMetadata](/{version}/javadoc/org/apache/kafka/streams/StreamsMetadata.html).
+To enable remote state store discovery in a distributed Kafka Streams application, you must set the [configuration property](config-streams.md#configuration-parameter-reference) in the config properties. The `application.server` property defines a unique `host:port` pair that points to the RPC endpoint of the respective instance of a Kafka Streams application. The value of this configuration property will vary across the instances of your application. When this property is set, Kafka Streams will keep track of the RPC endpoint information for every instance of an application, its state stores, and assigned stream partitions through instances of [StreamsMetadata](/{version}/javadoc/org/apache/kafka/streams/StreamsMetadata.html).
 
 **Tip**
 
@@ -952,8 +952,8 @@ At this point the full state of the application is interactively queryable:
 
 To see an end-to-end application with interactive queries, review the demo applications.
 
-  * [Documentation](/documentation)
-  * [Kafka Streams](/documentation/streams)
-  * [Developer Guide](/documentation/streams/developer-guide/)
+  * [Documentation](../../_index.md)
+  * [Kafka Streams](../_index.md)
+  * [Developer Guide](_index.md)
 
 

@@ -122,7 +122,7 @@ To use Kafka Streams DSL for Scala 2.13, add the following Maven dependency to y
 
 The Connect API allows implementing connectors that continually pull from some source data system into Kafka or push from Kafka into some sink data system. 
 
-Many users of Connect won't need to use this API directly, though, they can use pre-built connectors without needing to write any code. Additional information on using Connect is available [here](/documentation.html#connect). 
+Many users of Connect won't need to use this API directly, though, they can use pre-built connectors without needing to write any code. Additional information on using Connect is available [here](../kafka-connect/_index.md). 
 
 Those who want to implement custom connectors can see the [javadoc](/{version}/javadoc/index.html?org/apache/kafka/connect "Kafka 4.4 Javadoc"). 
 

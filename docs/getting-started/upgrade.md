@@ -427,20 +427,20 @@ Note: Apache Kafka 4.0 only supports KRaft mode - ZooKeeper mode has been remove
 
 ## Upgrading to 3.9.3
 
-For the upgrade steps, see the [3.9 documentation](/39/getting-started/upgrade/).
+For the upgrade steps, see the [3.9 documentation](https://kafka.apache.org/39/getting-started/upgrade/).
 
 ### Notable changes in 3.9.3
 
   * Includes fixes for ZooKeeper to KRaft migration bugs that could cause data loss ([KAFKA-21062](https://issues.apache.org/jira/browse/KAFKA-21062)), outdated metadata in ZooKeeper ([KAFKA-21142](https://issues.apache.org/jira/browse/KAFKA-21142), [KAFKA-21693](https://issues.apache.org/jira/browse/KAFKA-21693)), or offline partitions after a revert to ZooKeeper mode ([KAFKA-20488](https://issues.apache.org/jira/browse/KAFKA-20488)).
   * The KRaft controller no longer finalizes a ZooKeeper to KRaft migration while brokers are still registered in ZooKeeper mode ([KAFKA-20960](https://issues.apache.org/jira/browse/KAFKA-20960)). If finalization is blocked, set `zookeeper.metadata.migration.enable=true` on the controllers again until these brokers run in KRaft mode or are unregistered.
-  * Includes fixes for ten [CVEs](/community/cve-list/) ([KAFKA-21381](https://issues.apache.org/jira/browse/KAFKA-21381)).
-  * The new dynamic broker and topic config `max.decompressed.message.bytes` limits the size of a record after decompression ([KAFKA-21417](https://issues.apache.org/jira/browse/KAFKA-21417)). The default is about 2 GiB, so set a lower limit to protect brokers from [CVE-2026-114349](/community/cve-list/#CVE-2026-114349).
+  * Includes fixes for ten [CVEs](https://kafka.apache.org/community/cve-list/) ([KAFKA-21381](https://issues.apache.org/jira/browse/KAFKA-21381)).
+  * The new dynamic broker and topic config `max.decompressed.message.bytes` limits the size of a record after decompression ([KAFKA-21417](https://issues.apache.org/jira/browse/KAFKA-21417)). The default is about 2 GiB, so set a lower limit to protect brokers from [CVE-2026-114349](https://kafka.apache.org/community/cve-list/#CVE-2026-114349).
   * `telemetry.max.bytes` now also limits the decompressed size of a client's telemetry payload. A Java client whose decompressed payload exceeds the limit stops pushing metrics until you restart the client.
   * The `org.apache.kafka.automatic.config.providers` allowlist is now applied when dynamic broker configurations are validated and applied.
   * Protocol message readers now limit array and collection allocations when decoding messages. Arrays and collections with more than 1,000,000 elements and flexible-version tagged-field sections with more than 10,000 fields are rejected before allocation. Arrays and collections are initially allocated with a capacity no greater than 1,000 and grow as needed during decoding.
   * Brokers now limit the memory that TLSv1.3 KeyUpdates and other post-handshake messages can use on a connection. The new dynamic broker config `ssl.max.net.write.buffer.bytes` (default 128 KiB) caps a connection's TLS write buffer. If a peer fills it by not reading, the broker closes the connection.
   * Brokers now limit the number of partitions that a fetch session can cache. The new broker config `max.partitions.per.fetch.session` (default 10000) sets the limit. A fetch that would exceed it is served without a fetch session, so the consumer or follower keeps fetching but sends full fetch requests. If a consumer fetches more than 10,000 partitions from one broker, or a replica fetcher thread fetches more than 10,000 partitions from one leader, raise the limit. For followers, increasing `num.replica.fetchers` also helps, because it spreads each leader's partitions across more fetch sessions. The new `kafka.server:type=FetchSessionCache,name=FetchSessionPartitionLimitExceededPerSec` metric counts the fetches that are served without a fetch session because of the limit.
-  * ACL hosts that are IP addresses are now [matched by address](/39/security/authorization-and-acls/#matching-hosts) rather than by their exact text. ACLs that did not match before can take effect after the upgrade, so review them before upgrading.
+  * ACL hosts that are IP addresses are now [matched by address](https://kafka.apache.org/39/security/authorization-and-acls/#matching-hosts) rather than by their exact text. ACLs that did not match before can take effect after the upgrade, so review them before upgrading.
   * Upgraded ZooKeeper to 3.8.8 ([KAFKA-21511](https://issues.apache.org/jira/browse/KAFKA-21511)) and Jetty to 9.4.58 ([KAFKA-20168](https://issues.apache.org/jira/browse/KAFKA-20168)) to address reported CVEs. TLS connections to ZooKeeper can now fail if `zookeeper.connect` contains an IP address that is not in the ZooKeeper certificate. Use host names instead.
 
 ## Upgrading to 3.9.2
@@ -458,4 +458,4 @@ For the upgrade steps, see the [3.9 documentation](/39/getting-started/upgrade/)
 
 ## Upgrading to 3.9.0 and older versions
 
-See [Upgrading From Previous Versions](/39/documentation/#upgrade) in the 3.9 documentation.
+See [Upgrading From Previous Versions](https://kafka.apache.org/39/getting-started/upgrade/) in the 3.9 documentation.

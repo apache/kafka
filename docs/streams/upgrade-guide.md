@@ -595,11 +595,11 @@ In 2.4.0, we deprecated `WindowStore#put(K key, V value)` that should never be u
 
 Furthermore, the `PartitionGrouper` interface and its corresponding configuration parameter `partition.grouper` were deprecated ([KIP-528](https://cwiki.apache.org/confluence/x/BwzABw)) and will be removed in the next major release ([KAFKA-7785](https://issues.apache.org/jira/browse/KAFKA-7785). Hence, this feature won't be supported in the future any longer and you need to update your code accordingly. If you use a custom `PartitionGrouper` and stop using it, the created tasks might change. Hence, you will need to reset your application to upgrade it. 
 
-For Streams API changes in version older than 2.4.x, please check [3.9 upgrade document](/39/documentation/streams/upgrade-guide).
+For Streams API changes in version older than 2.4.x, please check [3.9 upgrade document](https://kafka.apache.org/39/streams/upgrade-guide/).
 
 ## Streams API broker compatibility
 
-The following table shows which versions of the Kafka Streams API are compatible with various Kafka broker versions. For Kafka Stream version older than 2.4.x, please check [3.9 upgrade document](/39/documentation/streams/upgrade-guide).  
+The following table shows which versions of the Kafka Streams API are compatible with various Kafka broker versions. For Kafka Stream version older than 2.4.x, please check [3.9 upgrade document](https://kafka.apache.org/39/streams/upgrade-guide/).  
   
 <table>
 <tr>
@@ -625,5 +625,5 @@ The following table shows which versions of the Kafka Streams API are compatible
 
 [Previous](developer-guide/app-reset-tool.md) Next
 
-  * [Documentation](/documentation)
-  * [Kafka Streams](/documentation/streams)
+  * [Documentation](../_index.md)
+  * [Kafka Streams](_index.md)

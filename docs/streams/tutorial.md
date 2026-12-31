@@ -458,7 +458,7 @@ The complete code looks like this (assuming lambda expression is used):
         }
     }
 
-  * [Documentation](/documentation)
-  * [Kafka Streams](/documentation/streams)
+  * [Documentation](../_index.md)
+  * [Kafka Streams](_index.md)
 
 

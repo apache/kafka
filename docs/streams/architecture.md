@@ -93,7 +93,7 @@ You can also configure standby replicas with rack awareness. When configured, Ka
 
 There is also a client config `client.rack` which can set the rack for a Kafka consumer. If brokers also have their rack set via `broker.rack`, then rack aware task assignment can be enabled via `rack.aware.assignment.strategy` (cf. [**Kafka Streams Developer Guide**](developer-guide/config-streams.md#rackawareassignmentstrategy)) to compute a task assignment which can reduce cross rack traffic by trying to assign tasks to clients with the same rack. Note that `client.rack` can also be used to distribute standby tasks to different racks from the active ones, which has a similar functionality as `rack.aware.assignment.tags`. Currently, `rack.aware.assignment.tags` takes precedence in distributing standby tasks which means if both configs present, `rack.aware.assignment.tags` will be used for distributing standby tasks on different racks from the active ones because it can configure more tag keys. 
 
-  * [Documentation](/documentation)
-  * [Kafka Streams](/documentation/streams)
+  * [Documentation](../_index.md)
+  * [Kafka Streams](_index.md)
 
 
