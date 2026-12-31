@@ -44,10 +44,10 @@ if [ "$REBUILD" == "t" ]; then
     export CLEAN_BUILD=true
 fi
 
-if ${SCRIPT_DIR}/ducker-ak ssh | grep -q '(none)'; then
-    ${SCRIPT_DIR}/ducker-ak up -n "${KAFKA_NUM_CONTAINERS}" -m "${KAFKA_MODE}" || die "ducker-ak up failed"
+if "${SCRIPT_DIR}/ducker-ak" ssh | grep -q '(none)'; then
+    "${SCRIPT_DIR}/ducker-ak" up -n "${KAFKA_NUM_CONTAINERS}" -m "${KAFKA_MODE}" || die "ducker-ak up failed"
 fi
 
 [[ -n ${_DUCKTAPE_OPTIONS} ]] && _DUCKTAPE_OPTIONS="-- ${_DUCKTAPE_OPTIONS}"
 
-${SCRIPT_DIR}/ducker-ak test ${TC_PATHS} ${_DUCKTAPE_OPTIONS} || die "ducker-ak test failed"
+"${SCRIPT_DIR}/ducker-ak" test ${TC_PATHS} ${_DUCKTAPE_OPTIONS} || die "ducker-ak test failed"
