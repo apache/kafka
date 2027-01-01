@@ -507,6 +507,9 @@ public class UtilsTest {
         assertEquals(2, map3.size());
         assertEquals("v4", map3.get("k4"));
         assertEquals("v5=vv5=vvv5", map3.get("k5"));
+
+        assertThrows(IllegalArgumentException.class,
+            () -> Utils.parseMap("k1=v1,malformed", "=", ","));
     }
 
     @Test
