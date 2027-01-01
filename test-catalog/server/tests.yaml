@@ -686,6 +686,12 @@ org.apache.kafka.server.requests.DeleteGroupsRequestTest:
 - testDeleteGroupsWithOldConsumerGroupProtocol
 org.apache.kafka.server.requests.DescribeUserScramCredentialsRequestNotAuthorizedTest:
 - testDescribeNotAuthorized
+org.apache.kafka.server.requests.FetchFromFollowerIntegrationTest:
+- testFetchFromFollowerWithRollWithClassicProtocol
+- testFetchFromFollowerWithRollWithConsumerProtocol
+- testFetchFromLeaderWhilePreferredReadReplicaIsUnavailable
+- testFollowerCompleteDelayedFetchesOnReplication
+- testRackAwareRangeAssignor
 org.apache.kafka.server.requests.MetadataRequestTest:
 - testAliveBrokersWithNoTopics
 - testAllTopicsRequest

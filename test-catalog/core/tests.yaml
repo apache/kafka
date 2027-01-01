@@ -1546,11 +1546,6 @@ kafka.server.EdgeCaseRequestTest:
 - testInvalidApiVersionRequest
 - testMalformedHeaderRequest
 - testProduceRequestWithNullClientId
-kafka.server.FetchFromFollowerIntegrationTest:
-- testFetchFromFollowerWithRoll
-- testFetchFromLeaderWhilePreferredReadReplicaIsUnavailable
-- testFollowerCompleteDelayedFetchesOnReplication
-- testRackAwareRangeAssignor
 kafka.server.FetchRequestMaxBytesTest:
 - testConsumeMultipleRecords
 kafka.server.FetchRequestTest:
