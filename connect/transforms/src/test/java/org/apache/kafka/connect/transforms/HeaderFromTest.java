@@ -370,6 +370,36 @@ public class HeaderFromTest {
         assertThrows(ConfigException.class, () -> xform.configure(config));
     }
 
+    @ParameterizedTest
+    @MethodSource("tombstoneCases")
+    public void tombstone(boolean keyTransform, HeaderFrom.Operation operation, boolean withSchema) {
+        HeaderFrom<SourceRecord> xform = keyTransform ? new HeaderFrom.Key<>() : new HeaderFrom.Value<>();
+        xform.configure(config(List.of("h1"), List.of("field1"), operation, false));
+        Schema schema = withSchema
+                ? SchemaBuilder.struct().field("field1", STRING_SCHEMA).optional().build()
+                : null;
+        ConnectHeaders headers = new ConnectHeaders();
+        headers.addString("existing", "existing-value");
+        SourceRecord original = keyTransform
+                ? new SourceRecord(Map.of(), Map.of(), "test", 0, schema, null, STRING_SCHEMA, "value", 0L, headers)
+                : new SourceRecord(Map.of(), Map.of(), "test", 0, STRING_SCHEMA, "key", schema, null, 0L, headers);
+
+        SourceRecord xformed = xform.apply(original);
+        assertSameRecord(original, xformed);
+    }
+
+    public static List<Arguments> tombstoneCases() {
+        List<Arguments> result = new ArrayList<>();
+        for (boolean keyTransform : new boolean[]{true, false}) {
+            for (HeaderFrom.Operation operation : HeaderFrom.Operation.values()) {
+                for (boolean withSchema : new boolean[]{true, false}) {
+                    result.add(Arguments.of(keyTransform, operation, withSchema));
+                }
+            }
+        }
+        return result;
+    }
+
     private static void assertSameRecord(SourceRecord expected, SourceRecord xformed) {
         assertEquals(expected.sourcePartition(), xformed.sourcePartition());
         assertEquals(expected.sourceOffset(), xformed.sourceOffset());
