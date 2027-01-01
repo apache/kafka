@@ -37,12 +37,12 @@ There are now two types of consumer groups, named depending upon whether the con
 
 The new consumer protocol is automatically enabled on the server since Apache Kafka 4.0. Enabling and disabling the protocol on the server side is controlled by the `group.version` feature flag.
 
-The consumer heartbeat interval and the session timeout are controlled by the server now with the following configs:
+The server controls the consumer heartbeat interval and session timeout. The following broker configurations set the defaults:
 
   * `group.consumer.heartbeat.interval.ms`
   * `group.consumer.session.timeout.ms`
 
-
+To override these defaults for a consumer group, set [`consumer.heartbeat.interval.ms`](/{version}/configuration/group-configs#groupconfigs_consumer.heartbeat.interval.ms) or [`consumer.session.timeout.ms`](/{version}/configuration/group-configs#groupconfigs_consumer.session.timeout.ms) on the group.
 
 The assignment strategy is also controlled by the server. The `group.consumer.assignors` configuration can be used to specify the list of available assignors for `Consumer` groups. 
 * `uniform` and `range` assignors are provided by default
