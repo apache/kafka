@@ -184,7 +184,7 @@ public final class Sensor {
      */
     public void record() {
         if (shouldRecord()) {
-            recordInternal(1.0d, time.milliseconds(), true);
+            recordInternal(1.0d, true);
         }
     }
 
@@ -196,7 +196,7 @@ public final class Sensor {
      */
     public void record(double value) {
         if (shouldRecord()) {
-            recordInternal(value, time.milliseconds(), true);
+            recordInternal(value, true);
         }
     }
 
@@ -229,20 +229,36 @@ public final class Sensor {
         }
     }
 
-    private void recordInternal(double value, long timeMs, boolean checkQuotas) {
-        this.lastRecordTime = timeMs;
+    private void recordInternal(double value, boolean checkQuotas) {
+        final long timeMs;
         synchronized (this) {
-            synchronized (metricLock()) {
-                // increment all the stats
-                for (StatAndConfig statAndConfig : this.stats) {
-                    statAndConfig.stat.record(statAndConfig.config(), value, timeMs);
-                }
-            }
-            if (checkQuotas)
-                checkQuotas(timeMs);
+            // Read the clock while holding the sensor monitor so lock contention
+            // cannot feed a stale pre-lock timestamp into SampledStat windows.
+            timeMs = time.milliseconds();
+            recordLocked(value, timeMs, checkQuotas);
         }
         for (Sensor parent : parents)
             parent.record(value, timeMs, checkQuotas);
+    }
+
+    private void recordInternal(double value, long timeMs, boolean checkQuotas) {
+        synchronized (this) {
+            recordLocked(value, timeMs, checkQuotas);
+        }
+        for (Sensor parent : parents)
+            parent.record(value, timeMs, checkQuotas);
+    }
+
+    private void recordLocked(double value, long timeMs, boolean checkQuotas) {
+        this.lastRecordTime = timeMs;
+        synchronized (metricLock()) {
+            // increment all the stats
+            for (StatAndConfig statAndConfig : this.stats) {
+                statAndConfig.stat.record(statAndConfig.config(), value, timeMs);
+            }
+        }
+        if (checkQuotas)
+            checkQuotas(timeMs);
     }
 
     /**
