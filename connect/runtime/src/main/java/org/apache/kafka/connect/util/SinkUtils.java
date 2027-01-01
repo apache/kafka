@@ -106,32 +106,39 @@ public final class SinkUtils {
                         partitionMap.get(KAFKA_PARTITION_KEY) + "'. Partition values for sink connectors need " +
                         "to be integers.", e);
             }
+            if (partition < 0) {
+                throw new BadRequestException("Partition values for sink connectors cannot be negative, but found: " + partition);
+            }
             TopicPartition tp = new TopicPartition(topic, partition);
 
-            Map<String, ?> offsetMap = partitionOffset.getValue();
-
-            if (offsetMap == null) {
-                // represents an offset reset
-                parsedOffsetMap.put(tp, null);
-            } else {
-                if (!offsetMap.containsKey(KAFKA_OFFSET_KEY)) {
-                    throw new BadRequestException(String.format("The offset for a sink connector should either be null or contain " +
-                            "the key '%s'", KAFKA_OFFSET_KEY));
-                }
-                long offset;
-                try {
-                    // We parse it this way because both "1000" and 1000 should be accepted as valid offset values in the REST API's
-                    // JSON request payload. If it throws an exception, we should propagate it since it's indicative of a badly formatted value.
-                    offset = Long.parseLong(String.valueOf(offsetMap.get(KAFKA_OFFSET_KEY)));
-                } catch (Exception e) {
-                    throw new BadRequestException("Failed to parse the following Kafka offset value in the provided offsets: '" +
-                            offsetMap.get(KAFKA_OFFSET_KEY) + "'. Offset values for sink connectors need " +
-                            "to be integers.", e);
-                }
-                parsedOffsetMap.put(tp, offset);
-            }
+            parsedOffsetMap.put(tp, parseSinkConnectorOffset(partitionOffset.getValue()));
         }
 
         return parsedOffsetMap;
+    }
+
+    private static Long parseSinkConnectorOffset(Map<String, ?> offsetMap) {
+        if (offsetMap == null) {
+            // represents an offset reset
+            return null;
+        }
+        if (!offsetMap.containsKey(KAFKA_OFFSET_KEY)) {
+            throw new BadRequestException(String.format("The offset for a sink connector should either be null or contain " +
+                    "the key '%s'", KAFKA_OFFSET_KEY));
+        }
+        long offset;
+        try {
+            // We parse it this way because both "1000" and 1000 should be accepted as valid offset values in the REST API's
+            // JSON request payload. If it throws an exception, we should propagate it since it's indicative of a badly formatted value.
+            offset = Long.parseLong(String.valueOf(offsetMap.get(KAFKA_OFFSET_KEY)));
+        } catch (Exception e) {
+            throw new BadRequestException("Failed to parse the following Kafka offset value in the provided offsets: '" +
+                    offsetMap.get(KAFKA_OFFSET_KEY) + "'. Offset values for sink connectors need " +
+                    "to be integers.", e);
+        }
+        if (offset < 0) {
+            throw new BadRequestException("Offset values for sink connectors cannot be negative, but found: " + offset);
+        }
+        return offset;
     }
 }
