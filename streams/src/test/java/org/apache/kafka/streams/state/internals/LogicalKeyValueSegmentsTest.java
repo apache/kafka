@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.File;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -201,6 +202,54 @@ public class LogicalKeyValueSegmentsTest extends AbstractSegmentsTest<LogicalKey
         // verify iterators closed as well
         assertThrows(InvalidStateStoreException.class, all1::hasNext);
         assertThrows(InvalidStateStoreException.class, all2::hasNext);
+    }
+
+    @Test
+    public void shouldReRegisterExistingRegularSegmentsOnOpenExisting() {
+        final Bytes key = Bytes.wrap(new byte[] {1});
+        final List<Long> shuffledSegmentIds =
+            List.of(Long.MAX_VALUE, 20L, 0L, 65_536L, 5L, 1L << 40, 256L, 1L, 65_535L, 9L, 255L);
+
+        for (final long segmentId : shuffledSegmentIds) {
+            segments.getOrCreateSegment(segmentId, context).put(key, new byte[] {1});
+        }
+
+        segments.close();
+        segments = getSegments();
+        segments.openExisting(context, -1L);
+
+        final List<Long> found = segments.allSegments(true).stream()
+            .map(segment -> segment.id())
+            .collect(Collectors.toList());
+
+        final List<Long> expectedSortedIds =
+            List.of(0L, 1L, 5L, 9L, 20L, 255L, 256L, 65_535L, 65_536L, 1L << 40, Long.MAX_VALUE);
+        assertEquals(expectedSortedIds, found);
+    }
+
+    @Test
+    public void shouldNotRegisterReservedSegmentsOnOpenExisting() {
+        final List<Long> regularSegmentIds = List.of(0L, 1L, 2L);
+        final List<Long> reservedSegmentIds = List.of(-1L, -2L, Long.MIN_VALUE);
+        final Bytes key = Bytes.wrap(new byte[] {1});
+
+        for (final long id : regularSegmentIds) {
+            segments.getOrCreateSegment(id, context).put(key, new byte[] {1});
+        }
+
+        for (final long id : reservedSegmentIds) {
+            segments.createReservedSegment(id, "reserved" + id).put(key, new byte[] {1});
+        }
+
+        segments.close();
+        segments = getSegments();
+        segments.openExisting(context, -1L);
+
+        final List<Long> found = segments.allSegments(true).stream()
+            .map(segment -> segment.id())
+            .collect(Collectors.toList());
+
+        assertEquals(regularSegmentIds, found);
     }
 
     private long updateStreamTimeAndCreateSegment(final int segment) {
