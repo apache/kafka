@@ -202,6 +202,11 @@ public class AuthorizerBenchmark {
         return rand.nextDouble() * 100.0 - eps < denyPercentage;
     }
 
+    @Setup(Level.Iteration)
+    public void setupIteration() {
+        authorizer.withPluginMetrics(new PluginMetricsImpl(new Metrics(), new HashMap<>(1000000)));
+    }
+
     @TearDown(Level.Trial)
     public void tearDown() throws IOException {
         authorizer.close();
