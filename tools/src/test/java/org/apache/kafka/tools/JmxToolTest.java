@@ -178,6 +178,26 @@ public class JmxToolTest {
     }
 
     @Test
+    public void skipsUnmarshallableMBean() throws Exception {
+        ObjectName name = new ObjectName("kafka.server:type=BrokerTopicMetrics,name=Unmarshallable");
+        MBeanServer server = ManagementFactory.getPlatformMBeanServer();
+        server.registerMBean(new Unmarshallable(), name);
+        try {
+            String out = executeAndGetOut(
+                "--jmx-url", jmxUrl,
+                "--object-name", "kafka.server:type=BrokerTopicMetrics,*",
+                "--report-format", "csv",
+                "--one-time"
+            );
+            assertNormalExit();
+            assertEquals("1.0", parseCsv(out).get("kafka.server:type=BrokerTopicMetrics,name=MessagesInPerSec:FifteenMinuteRate"));
+            assertFalse(out.contains(name.toString()));
+        } finally {
+            server.unregisterMBean(name);
+        }
+    }
+
+    @Test
     public void filteredMetrics() {
         String[] args = new String[]{
             "--jmx-url", jmxUrl,
@@ -418,6 +438,17 @@ public class JmxToolTest {
     public interface MetricsMBean {
         double getFifteenMinuteRate();
         double getFiveMinuteRate();
+    }
+
+    public interface UnmarshallableMBean {
+        Object getValue();
+    }
+
+    public static class Unmarshallable implements UnmarshallableMBean {
+        @Override
+        public Object getValue() {
+            return new Object();
+        }
     }
 
     public static class Metrics implements MetricsMBean {
