@@ -251,7 +251,7 @@ public class MessageGeneratorTest {
              "'fields': [{'name': 'Field1', 'type': 'int32', 'versions': '2+'}]}").replace('\'', '"'));
 
         Exception exception = assertThrows(RuntimeException.class, () -> runProcessDirectories(input, output));
-        assertEquals("In FooRequest, field Field1 has versions 2+, but the valid versions of FooRequest are 0-1.",
+        assertEquals("In FooRequest, field Field1 has versions 2+, but FooRequest only has versions 0-1.",
             exception.getCause().getMessage());
     }
 

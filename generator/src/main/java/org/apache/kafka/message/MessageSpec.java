@@ -221,17 +221,21 @@ public final class MessageSpec {
     }
 
     /**
-     * Check that each field exists in at least one valid version of the structure that contains it.
+     * Check that each field exists in at least one version of the structure that contains it.
      * A field that does not can never be sent, which usually means that its versions are wrong.
+     *
+     * Versions below the lowest valid version were removed, but they were valid in the past. Fields
+     * that exist only in those versions are allowed, because they document the old versions.
      */
     void checkFieldVersions() {
         if (struct.versions().empty()) {
             return;
         }
-        checkFieldVersions(name(), fields(), struct.versions());
+        Versions currentAndRemovedVersions = new Versions((short) 0, struct.versions().highest());
+        checkFieldVersions(name(), fields(), currentAndRemovedVersions);
         for (StructSpec commonStruct : commonStructs) {
             checkFieldVersions(commonStruct.name(), commonStruct.fields(),
-                    commonStruct.versions().intersect(struct.versions()));
+                    commonStruct.versions().intersect(currentAndRemovedVersions));
         }
     }
 
@@ -240,7 +244,7 @@ public final class MessageSpec {
             Versions fieldVersions = field.versions().intersect(structVersions);
             if (fieldVersions.empty()) {
                 throw new RuntimeException("In " + structName + ", field " + field.name() + " has versions " +
-                        field.versions() + ", but the valid versions of " + structName + " are " +
+                        field.versions() + ", but " + structName + " only has versions " +
                         structVersions + ".");
             }
             checkFieldVersions(field.name(), field.fields(), fieldVersions);
