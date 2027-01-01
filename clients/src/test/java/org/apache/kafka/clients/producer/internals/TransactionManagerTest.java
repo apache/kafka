@@ -1049,6 +1049,56 @@ public class TransactionManagerTest {
         assertFalse(responseFuture2.isDone());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testExpiredBatchAcknowledgedAfterEpochBump(boolean transactionV2Enabled) throws InterruptedException {
+        initializeTransactionManager(Optional.empty(), transactionV2Enabled);
+        initializeIdempotentProducerId(producerId, epoch);
+
+        // Send a batch with sequences 0 and 1
+        Future<RecordMetadata> expiredFuture = appendToAccumulator(tp0);
+        appendToAccumulator(tp0);
+        sender.runOnce();
+        assertEquals(2, transactionManager.sequenceNumber(tp0));
+
+        // Retry the batch after a request timeout, and let it expire while the retried request is in flight
+        time.sleep(REQUEST_TIMEOUT);
+        sender.runOnce();
+        assertEquals(0, client.inFlightRequestCount());
+        time.sleep(1500);
+        sender.runOnce();
+        assertEquals(1, client.inFlightRequestCount());
+        time.sleep(500);
+        sender.runOnce();
+        TestUtils.assertFutureThrows(TimeoutException.class, expiredFuture);
+        assertEquals(1, client.inFlightRequestCount());
+
+        sender.runOnce(); // bump the epoch
+        assertEquals(epoch + 1, transactionManager.producerIdAndEpoch(tp0).epoch);
+        assertEquals(0, transactionManager.sequenceNumber(tp0));
+
+        // The broker acknowledges the expired batch, which must not affect the sequences of the new epoch
+        client.respond(produceResponse(tp0, 0, Errors.NONE, 0));
+        sender.runOnce();
+        assertFalse(transactionManager.lastAckedSequence(tp0).isPresent());
+
+        Future<RecordMetadata> firstFuture = appendToAccumulator(tp0);
+        runUntil(() -> client.inFlightRequestCount() == 1);
+        client.respond(produceResponse(tp0, 2, Errors.NONE, 0));
+        sender.runOnce();
+        assertTrue(firstFuture.isDone());
+        assertEquals(0, transactionManager.lastAckedSequence(tp0).getAsInt());
+
+        // The batch following the last acknowledged one is out of order, so the epoch has to be bumped again
+        Future<RecordMetadata> secondFuture = appendToAccumulator(tp0);
+        runUntil(() -> client.inFlightRequestCount() == 1);
+        client.respond(produceResponse(tp0, -1, Errors.OUT_OF_ORDER_SEQUENCE_NUMBER, 0));
+        sender.runOnce();
+        sender.runOnce();
+        assertFalse(secondFuture.isDone());
+        assertEquals(epoch + 2, transactionManager.producerIdAndEpoch(tp0).epoch);
+    }
+
     private ProducerBatch writeIdempotentBatchWithValue(TransactionManager manager,
                                                         TopicPartition tp,
                                                         String value) {

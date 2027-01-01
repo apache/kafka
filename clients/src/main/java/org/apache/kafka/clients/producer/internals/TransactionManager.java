@@ -784,8 +784,8 @@ public class TransactionManager {
             txnPartitionMap.removeInFlightBatch(batch);
     }
 
-    private int maybeUpdateLastAckedSequence(TopicPartition topicPartition, int sequence) {
-        return txnPartitionMap.maybeUpdateLastAckedSequence(topicPartition, sequence);
+    private int maybeUpdateLastAckedSequence(ProducerBatch batch) {
+        return txnPartitionMap.maybeUpdateLastAckedSequence(batch);
     }
 
     synchronized OptionalInt lastAckedSequence(TopicPartition topicPartition) {
@@ -804,7 +804,7 @@ public class TransactionManager {
     }
 
     public synchronized void handleCompletedBatch(ProducerBatch batch, ProduceResponse.PartitionResponse response) {
-        int lastAckedSequence = maybeUpdateLastAckedSequence(batch.topicPartition, batch.lastSequence());
+        int lastAckedSequence = maybeUpdateLastAckedSequence(batch);
         log.trace("ProducerId: {}; Set last ack'd sequence number for topic-partition {} to {}",
                 batch.producerId(),
                 batch.topicPartition,

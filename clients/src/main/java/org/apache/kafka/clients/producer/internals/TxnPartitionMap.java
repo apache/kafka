@@ -114,10 +114,10 @@ class TxnPartitionMap {
         get(batch.topicPartition).adjustSequencesDueToFailedBatch(batch.baseSequence(), batch.recordCount);
     }
 
-    int maybeUpdateLastAckedSequence(TopicPartition topicPartition, int sequence) {
-        TxnPartitionEntry entry = topicPartitions.get(topicPartition);
+    int maybeUpdateLastAckedSequence(ProducerBatch batch) {
+        TxnPartitionEntry entry = topicPartitions.get(batch.topicPartition);
         if (entry != null)
-            return entry.maybeUpdateLastAckedSequence(sequence);
+            return entry.maybeUpdateLastAckedSequence(batch);
         return TxnPartitionEntry.NO_LAST_ACKED_SEQUENCE_NUMBER;
     }
 
