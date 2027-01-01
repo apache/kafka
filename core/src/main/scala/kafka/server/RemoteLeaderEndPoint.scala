@@ -65,8 +65,6 @@ class RemoteLeaderEndPoint(logPrefix: String,
   private val maxBytes = brokerConfig.replicaFetchResponseMaxBytes
   private val fetchSize = brokerConfig.replicaFetchMaxBytes
 
-  override def isTruncationOnFetchSupported: Boolean = true
-
   override def initiateClose(): Unit = blockingSender.initiateClose()
 
   override def close(): Unit = blockingSender.close()
@@ -119,7 +117,7 @@ class RemoteLeaderEndPoint(logPrefix: String,
           .setCurrentLeaderEpoch(currentLeaderEpoch)
           .setTimestamp(timestamp)))
     val metadataVersion = metadataVersionSupplier()
-    val requestBuilder = ListOffsetsRequest.Builder.forReplica(metadataVersion.listOffsetRequestVersion, brokerConfig.brokerId)
+    val requestBuilder = ListOffsetsRequest.Builder.forReplica(metadataVersion.listOffsetRequestVersion(brokerConfig.unstableApiVersionsEnabled), brokerConfig.brokerId)
       .setTargetTimes(Collections.singletonList(topic))
 
     val clientResponse = blockingSender.sendRequest(requestBuilder)
@@ -149,7 +147,8 @@ class RemoteLeaderEndPoint(logPrefix: String,
       topic.partitions.add(epochData)
     }
 
-    val epochRequest = OffsetsForLeaderEpochRequest.Builder.forFollower(topics, brokerConfig.brokerId)
+    val epochRequest = OffsetsForLeaderEpochRequest.Builder.forFollower(
+      metadataVersionSupplier().offsetForLeaderEpochRequestVersion(brokerConfig.unstableApiVersionsEnabled), topics, brokerConfig.brokerId)
     debug(s"Sending offset for leader epoch request $epochRequest")
 
     try {
@@ -184,10 +183,7 @@ class RemoteLeaderEndPoint(logPrefix: String,
       if (fetchState.isReadyForFetch && !shouldFollowerThrottle(quota, fetchState, topicPartition)) {
         try {
           val logStartOffset = replicaManager.localLogOrException(topicPartition).logStartOffset
-          val lastFetchedEpoch = if (isTruncationOnFetchSupported)
-            fetchState.lastFetchedEpoch()
-          else
-            Optional.empty[Integer]
+          val lastFetchedEpoch = fetchState.lastFetchedEpoch()
           builder.add(topicPartition, new FetchRequest.PartitionData(
             fetchState.topicId().orElse(Uuid.ZERO_UUID),
             fetchState.fetchOffset(),
@@ -212,7 +208,7 @@ class RemoteLeaderEndPoint(logPrefix: String,
       val version: Short = if (!fetchData.canUseTopicIds) {
         12
       } else {
-        metadataVersion.fetchRequestVersion
+        metadataVersion.fetchRequestVersion(brokerConfig.unstableApiVersionsEnabled)
       }
       val requestBuilder = FetchRequest.Builder
         .forReplica(version, brokerConfig.brokerId, brokerEpochSupplier(), maxWait, minBytes, fetchData.toSend)

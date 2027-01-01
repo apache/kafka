@@ -17,7 +17,6 @@
 package org.apache.kafka.common.test.junit;
 
 import org.apache.kafka.common.network.ListenerName;
-import org.apache.kafka.common.test.api.AutoStart;
 import org.apache.kafka.common.test.api.ClusterConfig;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterFeature;
@@ -109,6 +108,10 @@ public class ClusterTestExtensions implements TestTemplateInvocationContextProvi
     private static final String PROCESS_REAPER_THREAD_PREFIX = "process reaper";
     private static final String RMI_THREAD_PREFIX = "RMI";
     private static final String JDK_INTERNAL_CLEANERIMPL_THREAD_PREFIX = "Cleaner-";
+    // The JDK starts this thread to close idle connections of HttpURLConnection. The OAuth callback handlers use
+    // HttpURLConnection, for example in InterBrokerOAuthIntegrationTest. A test cannot stop this thread, and on
+    // Java 21 and later it can stay alive for up to 15 seconds after the last request.
+    private static final String JDK_KEEP_ALIVE_TIMER_THREAD_PREFIX = "Keep-Alive-Timer";
     // Apache MINA I/O threads spawned by MiniKdc (via ApacheDS). They live for the KDC's lifetime,
     // which a SASL/GSSAPI test manages across all its @ClusterTest methods (started in @BeforeAll,
     // stopped in @AfterAll), so they must not be treated as per-test leaks.
@@ -118,7 +121,7 @@ public class ClusterTestExtensions implements TestTemplateInvocationContextProvi
     private static final Set<String> SKIPPED_THREAD_PREFIX = Set.of(METRICS_METER_TICK_THREAD_PREFIX, SCALA_THREAD_PREFIX,
             FORK_JOIN_POOL_THREAD_PREFIX, JUNIT_THREAD_PREFIX, ATTACH_LISTENER_THREAD_PREFIX, PROCESS_REAPER_THREAD_PREFIX,
             RMI_THREAD_PREFIX, SystemTimer.SYSTEM_TIMER_THREAD_PREFIX, JDK_INTERNAL_CLEANERIMPL_THREAD_PREFIX,
-            MINA_NIO_PROCESSOR_THREAD_PREFIX);
+            JDK_KEEP_ALIVE_TIMER_THREAD_PREFIX, MINA_NIO_PROCESSOR_THREAD_PREFIX);
 
     @Override
     public boolean supportsTestTemplate(ExtensionContext context) {
@@ -294,7 +297,6 @@ public class ClusterTestExtensions implements TestTemplateInvocationContextProvi
             .setBrokers(clusterTest.brokers() == 0 ? defaults.brokers() : clusterTest.brokers())
             .setControllers(clusterTest.controllers() == 0 ? defaults.controllers() : clusterTest.controllers())
             .setDisksPerBroker(clusterTest.disksPerBroker() == 0 ? defaults.disksPerBroker() : clusterTest.disksPerBroker())
-            .setAutoStart(clusterTest.autoStart() == AutoStart.DEFAULT ? defaults.autoStart() : clusterTest.autoStart() == AutoStart.YES)
             .setBrokerListenerName(ListenerName.normalised(clusterTest.brokerListener()))
             .setBrokerSecurityProtocol(clusterTest.brokerSecurityProtocol())
             .setControllerListenerName(ListenerName.normalised(clusterTest.controllerListener()))

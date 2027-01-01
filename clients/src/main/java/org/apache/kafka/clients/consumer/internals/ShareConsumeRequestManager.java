@@ -22,6 +22,7 @@ import org.apache.kafka.clients.consumer.internals.NetworkClientDelegate.PollRes
 import org.apache.kafka.clients.consumer.internals.NetworkClientDelegate.UnsentRequest;
 import org.apache.kafka.clients.consumer.internals.events.ShareAcknowledgementEvent;
 import org.apache.kafka.clients.consumer.internals.events.ShareAcknowledgementEventHandler;
+import org.apache.kafka.clients.producer.internals.ShareTransactionParticipant.TransactionContext;
 import org.apache.kafka.common.Cluster;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Node;
@@ -30,6 +31,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.InvalidRecordStateException;
 import org.apache.kafka.common.errors.RetriableException;
+import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.internals.IdempotentCloser;
 import org.apache.kafka.common.message.ShareAcknowledgeRequestData;
 import org.apache.kafka.common.message.ShareAcknowledgeResponseData;
@@ -89,15 +91,17 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
     private final LogContext logContext;
     private final String groupId;
     private final ShareConsumerMetadata metadata;
-    private final SubscriptionState subscriptions;
+    private final ShareSubscriptionState subscriptions;
     private final ShareFetchConfig shareFetchConfig;
     protected final ShareFetchBuffer shareFetchBuffer;
     private final ShareAcknowledgementEventHandler acknowledgeEventHandler;
+    private final TransactionalShareFeature transactionalFeature;
     private final Map<Integer, ShareSessionHandler> sessionHandlers;
     private final Set<Integer> nodesWithPendingRequests;
     private final ShareFetchMetricsManager metricsManager;
     private final IdempotentCloser idempotentCloser = new IdempotentCloser();
     private Uuid memberId;
+    private final List<TransactionalAcknowledgeRequest> transactionalAcknowledgements = new ArrayList<>();
     private boolean fetchMoreRecords = false;
     private final AtomicInteger fetchRecordsNodeId = new AtomicInteger(-1);
     private final Map<TopicPartition, TopicIdPartition> shareSessionTopicIdMap;
@@ -117,11 +121,12 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
                                final LogContext logContext,
                                final String groupId,
                                final ShareConsumerMetadata metadata,
-                               final SubscriptionState subscriptions,
+                               final ShareSubscriptionState subscriptions,
                                final ShareFetchConfig shareFetchConfig,
                                final ShareFetchBuffer shareFetchBuffer,
                                final ShareAcknowledgementEventHandler acknowledgeEventHandler,
                                final ShareFetchMetricsManager metricsManager,
+                               final TransactionalShareFeature transactionalFeature,
                                final long retryBackoffMs,
                                final long retryBackoffMaxMs) {
         this.time = time;
@@ -134,6 +139,7 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
         this.shareFetchBuffer = shareFetchBuffer;
         this.acknowledgeEventHandler = acknowledgeEventHandler;
         this.metricsManager = metricsManager;
+        this.transactionalFeature = transactionalFeature;
         this.retryBackoffMs = retryBackoffMs;
         this.retryBackoffMaxMs = retryBackoffMaxMs;
         this.sessionHandlers = new HashMap<>();
@@ -148,6 +154,10 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
 
     @Override
     public PollResult poll(long currentTimeMs) {
+        PollResult transactionalResult = processTransactionalAcknowledgements(currentTimeMs);
+        if (transactionalResult != null) {
+            return transactionalResult;
+        }
         if (memberId == null) {
             if (closing && !closeFuture.isDone()) {
                 closeFuture.complete(null);
@@ -165,40 +175,18 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
             return PollResult.EMPTY;
         }
 
+        if (shareFetchConfig.transactionalAcknowledgements && transactionalFeature.isMissing()) {
+            stopUnsupportedTransactionalFetch();
+            return PollResult.EMPTY;
+        }
+
         // Iterate over the partitions to fetch, building a map from partition to leader node ID
         Map<Node, ShareSessionHandler> handlerMap = new HashMap<>();
         Cluster cluster = metadata.fetch();
-        Map<String, Uuid> topicIds = metadata.topicIds();
-        for (TopicPartition partition : partitionsToFetch()) {
-            TopicIdPartition tip = shareSessionTopicIdMap.get(partition);
-            if (tip == null) {
-                Uuid topicId = topicIds.get(partition.topic());
-                if (topicId == null) {
-                    log.debug("Requesting metadata update for partition {} since topic ID is missing", partition);
-                    metadata.requestUpdate(false);
-                    continue;
-                }
-
-                tip = new TopicIdPartition(topicId, partition);
-                shareSessionTopicIdMap.put(partition, tip);
-            }
-
-            LeaderIdAndEpoch leader = shareSessionLeaderMap.get(tip);
-            if (leader == null || cluster.nodeById(leader.leaderId) == null) {
-                Metadata.LeaderAndEpoch leaderOpt = metadata.currentLeader(partition);
-                if (leaderOpt.leader.isEmpty() || cluster.nodeById(leaderOpt.leader.get().id()) == null) {
-                    log.debug("Requesting metadata update for partition {} since current leader node is missing", partition);
-                    metadata.requestUpdate(false);
-                    shareSessionLeaderMap.remove(tip);
-                    continue;
-                }
-
-                shareSessionLeaderMap.put(tip, new LeaderIdAndEpoch(leaderOpt.leader.get().id(), leaderOpt.epoch.orElse(-1)));
-            }
-        }
+        resolveShareSessionLeaders(cluster);
 
         Set<Integer> missingNodes = new HashSet<>();
-        for (TopicPartition partition : partitionsToFetch()) {
+        for (TopicPartition partition : subscriptions.fetchablePartitions()) {
             TopicIdPartition tip = shareSessionTopicIdMap.get(partition);
             if (tip == null) {
                 continue;
@@ -310,11 +298,67 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
             removeSessionHandlersForMissingNodes(missingNodes);
         }
 
+        // Fail any acknowledgements which are queued for nodes without a share session, since they can never be sent.
+        failAcknowledgementsForNodesWithoutSession();
+
         return new PollResult(requests);
+    }
+
+    /**
+     * Report the problem from the application's poll and do not fetch again until its next poll.
+     */
+    private void stopUnsupportedTransactionalFetch() {
+        if (fetchMoreRecords) {
+            fetchMoreRecords = false;
+            transactionalFeature.reportMissing();
+        }
     }
 
     private boolean isShareAcquireModeRecordLimit() {
         return shareFetchConfig.shareAcquireMode == ShareAcquireMode.RECORD_LIMIT;
+    }
+
+    /**
+     * Resolve the topic ID and leader for each partition to fetch, caching the information in {@link #shareSessionTopicIdMap}
+     * and {@link #shareSessionLeaderMap}. The cached leader is normally kept up to date by redirects from the brokers
+     * but it is replaced from the metadata if the cached node is no longer in the cluster, or if the metadata holds a
+     * strictly newer leader epoch. A metadata update is requested if the topic ID or leader cannot be resolved.
+     */
+    private void resolveShareSessionLeaders(Cluster cluster) {
+        Map<String, Uuid> topicIds = metadata.topicIds();
+        for (TopicPartition partition : subscriptions.fetchablePartitions()) {
+            TopicIdPartition tip = shareSessionTopicIdMap.get(partition);
+            if (tip == null) {
+                Uuid topicId = topicIds.get(partition.topic());
+                if (topicId == null) {
+                    log.debug("Requesting metadata update for partition {} since topic ID is missing", partition);
+                    metadata.requestUpdate(false);
+                    continue;
+                }
+
+                tip = new TopicIdPartition(topicId, partition);
+                shareSessionTopicIdMap.put(partition, tip);
+            }
+
+            LeaderIdAndEpoch leader = shareSessionLeaderMap.get(tip);
+            Metadata.LeaderAndEpoch metadataLeader = metadata.currentLeader(partition);
+            if (leader == null || cluster.nodeById(leader.leaderId) == null) {
+                if (metadataLeader.leader.isEmpty()) {
+                    log.debug("Requesting metadata update for partition {} since current leader node is missing", partition);
+                    metadata.requestUpdate(false);
+                    shareSessionLeaderMap.remove(tip);
+                    continue;
+                }
+
+                shareSessionLeaderMap.put(tip, new LeaderIdAndEpoch(metadataLeader.leader.get().id(), metadataLeader.epoch.orElse(-1)));
+            } else if (metadataLeader.leader.isPresent() && metadataLeader.epoch.isPresent() && metadataLeader.epoch.get() > leader.epoch) {
+                // The metadata has a newer leader epoch than the cached leader, so the cached leader is stale.
+                // This happens when the leader changes while the cached leader is unreachable and so cannot redirect.
+                log.debug("Updating leader for partition {} from {} to node {} with epoch {} from newer metadata",
+                    partition, leader.leaderId, metadataLeader.leader.get().id(), metadataLeader.epoch.get());
+                shareSessionLeaderMap.put(tip, new LeaderIdAndEpoch(metadataLeader.leader.get().id(), metadataLeader.epoch.get()));
+            }
+        }
     }
 
     /**
@@ -400,6 +444,9 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
      * in flight, or being processed as part of an acknowledge request state.
      */
     private boolean nodeHasPendingAcknowledgements(int nodeId) {
+        if (transactionalAcknowledgements.stream().anyMatch(request -> request.nodeId == nodeId && !request.future.isDone())) {
+            return true;
+        }
         Map<TopicIdPartition, Acknowledgements> acksToSend = fetchAcknowledgementsToSend.get(nodeId);
         if (acksToSend != null && !acksToSend.isEmpty()) {
             return true;
@@ -443,6 +490,30 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
                 sessionHandlers.remove(nodeId);
             }
         });
+    }
+
+    /**
+     * Fail acknowledgements which are waiting to be piggybacked to a node which has no share session handler.
+     * This happens when records fetched from a node are still buffered when the node disappears from the cluster
+     * metadata and its session handler is removed, and the application acknowledges those records. Without a
+     * share session, the acknowledgements cannot be sent and should be failed rather than left pending.
+     */
+    private void failAcknowledgementsForNodesWithoutSession() {
+        Iterator<Map.Entry<Integer, Map<TopicIdPartition, Acknowledgements>>> iterator = fetchAcknowledgementsToSend.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<Integer, Map<TopicIdPartition, Acknowledgements>> entry = iterator.next();
+            int nodeId = entry.getKey();
+            if (sessionHandlers.containsKey(nodeId)) {
+                continue;
+            }
+
+            entry.getValue().forEach((tip, acks) -> {
+                log.debug("No share session handler for node {}, failing acknowledgements for partition {}", nodeId, tip);
+                acks.complete(acknowledgementsCannotBeSentError(nodeId, tip).exception());
+                maybeSendShareAcknowledgementEvent(Map.of(tip, acks), true, Optional.empty());
+            });
+            iterator.remove();
+        }
     }
 
     public void fetch(Map<TopicIdPartition, NodeAcknowledgements> acknowledgementsMap) {
@@ -921,9 +992,6 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
             final short requestVersion = resp.requestHeader().apiVersion();
 
             if (!handler.handleResponse(response, requestVersion)) {
-                if (response.error() == Errors.UNKNOWN_TOPIC_ID) {
-                    metadata.requestUpdate(false);
-                }
                 // Complete any in-flight acknowledgements with the error code from the response, unless the share session was lost,
                 // in which case they are failed with NETWORK_EXCEPTION reflecting a loss of connectivity.
                 final Errors ackError;
@@ -986,16 +1054,18 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
                 if (partitionError == Errors.NOT_LEADER_OR_FOLLOWER || partitionError == Errors.FENCED_LEADER_EPOCH) {
                     log.debug("For {}, received error {}, with leaderIdAndEpoch {} in ShareFetch", tip, partitionError, partitionData.currentLeader());
                     if (partitionData.currentLeader().leaderId() != -1 && partitionData.currentLeader().leaderEpoch() != -1) {
-                        partitionsWithUpdatedLeaderInfo.put(tip.topicPartition(), new Metadata.LeaderIdAndEpoch(
-                            Optional.of(partitionData.currentLeader().leaderId()), Optional.of(partitionData.currentLeader().leaderEpoch())));
-
-                        maybeUpdateLeaderCache(tip, partitionData.currentLeader().leaderId(), partitionData.currentLeader().leaderEpoch());
+                        if (maybeUpdateLeaderCache(tip, partitionData.currentLeader().leaderId(), partitionData.currentLeader().leaderEpoch())) {
+                            partitionsWithUpdatedLeaderInfo.put(tip.topicPartition(), new Metadata.LeaderIdAndEpoch(
+                                Optional.of(partitionData.currentLeader().leaderId()), Optional.of(partitionData.currentLeader().leaderEpoch())));
+                        }
                     } else {
                         shareSessionLeaderMap.remove(tip);
+                        metadata.requestUpdate(false);
                     }
                 } else if (partitionError == Errors.UNKNOWN_TOPIC_OR_PARTITION || partitionError == Errors.UNKNOWN_TOPIC_ID) {
                     shareSessionLeaderMap.remove(tip);
                     shareSessionTopicIdMap.remove(tip.topicPartition());
+                    metadata.requestUpdate(false);
                 }
 
                 completedFetches.add(
@@ -1007,7 +1077,8 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
                         partitionData,
                         responseAcquisitionLockTimeoutMs,
                         shareFetchMetricsAggregator,
-                        requestVersion)
+                        requestVersion,
+                        Uuid.fromString(requestData.memberId()))
                 );
 
                 if (!partitionData.acquiredRecords().isEmpty()) {
@@ -1032,7 +1103,7 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
                     .map(e -> new Node(e.nodeId(), e.host(), e.port(), e.rack()))
                     .filter(e -> !e.equals(Node.noNode()))
                     .collect(Collectors.toList());
-                metadata.updatePartitionLeadership(partitionsWithUpdatedLeaderInfo, leaderNodes);
+                updatePartitionLeadership(partitionsWithUpdatedLeaderInfo, leaderNodes);
             }
         } finally {
             log.debug("Removing pending request for node {} - success", fetchTarget.id());
@@ -1053,6 +1124,10 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
             final ShareSessionHandler handler = sessionHandler(fetchTarget.id());
             if (handler != null) {
                 handler.handleError(error);
+            }
+            forgetLeadersOnNode(fetchTarget.id());
+            if (shareFetchConfig.transactionalAcknowledgements && TransactionalShareFeature.isMissing(error)) {
+                stopUnsupportedTransactionalFetch();
             }
 
             requestData.topics().forEach(topic -> topic.partitions().forEach(partition -> {
@@ -1163,7 +1238,7 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
                     .map(e -> new Node(e.nodeId(), e.host(), e.port(), e.rack()))
                     .filter(e -> !e.equals(Node.noNode()))
                     .collect(Collectors.toList());
-                metadata.updatePartitionLeadership(partitionsWithUpdatedLeaderInfo, leaderNodes);
+                updatePartitionLeadership(partitionsWithUpdatedLeaderInfo, leaderNodes);
             }
 
         } finally {
@@ -1185,6 +1260,7 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
         try {
             log.debug("Completed ShareAcknowledge request from node {} unsuccessfully {}", fetchTarget.id(), Errors.forException(error));
             acknowledgeRequestState.sessionHandler().handleError(error);
+            forgetLeadersOnNode(fetchTarget.id());
             acknowledgeRequestState.onFailedAttempt(responseCompletionTimeMs);
 
             requestData.topics().forEach(topic -> topic.partitions().forEach(partition -> {
@@ -1224,9 +1300,11 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
                 // will have been released. Instead, these records will be re-delivered once they get timed out on the broker.
                 // If the topic or partition has been deleted, we do not retry the failed acknowledgements.
                 updateLeaderInfoMap(partitionData, partitionsWithUpdatedLeaderInfo, partitionError, tip);
+                metadata.requestUpdate(false);
             } else if (partitionError == Errors.UNKNOWN_TOPIC_OR_PARTITION || partitionError == Errors.UNKNOWN_TOPIC_ID) {
                 shareSessionLeaderMap.remove(tip);
                 shareSessionTopicIdMap.remove(tip.topicPartition());
+                metadata.requestUpdate(false);
             } else if (partitionError.exception() instanceof RetriableException) {
                 retry = true;
             }
@@ -1259,35 +1337,69 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
         }
     }
 
+    /**
+     * Forget the cached leader of every share partition routed to a node which a request could not be delivered to.
+     * The share session on that node has been lost. The next poll seeds those partitions from the cluster metadata again,
+     * so a leadership change which coincides with the failure is picked up as soon as the metadata reflects it.
+     */
+    private void forgetLeadersOnNode(int nodeId) {
+        shareSessionLeaderMap.values().removeIf(leader -> leader.leaderId == nodeId);
+    }
+
     private void updateLeaderInfoMap(ShareAcknowledgeResponseData.PartitionData partitionData,
-                                  Map<TopicPartition, Metadata.LeaderIdAndEpoch> partitionsWithUpdatedLeaderInfo,
-                                  Errors partitionError,
-                                  TopicIdPartition tip) {
+                                     Map<TopicPartition, Metadata.LeaderIdAndEpoch> partitionsWithUpdatedLeaderInfo,
+                                     Errors partitionError,
+                                     TopicIdPartition tip) {
 
         log.debug("For {}, received error {}, with leaderIdAndEpoch {} in ShareAcknowledge", tip, partitionError, partitionData.currentLeader());
         if (partitionData.currentLeader().leaderId() != -1 && partitionData.currentLeader().leaderEpoch() != -1) {
-            partitionsWithUpdatedLeaderInfo.put(tip.topicPartition(),
-                new Metadata.LeaderIdAndEpoch(
-                    Optional.of(partitionData.currentLeader().leaderId()),
-                    Optional.of(partitionData.currentLeader().leaderEpoch())
-                ));
-
-            maybeUpdateLeaderCache(tip, partitionData.currentLeader().leaderId(), partitionData.currentLeader().leaderEpoch());
+            if (maybeUpdateLeaderCache(tip, partitionData.currentLeader().leaderId(), partitionData.currentLeader().leaderEpoch())) {
+                partitionsWithUpdatedLeaderInfo.put(tip.topicPartition(),
+                    new Metadata.LeaderIdAndEpoch(
+                        Optional.of(partitionData.currentLeader().leaderId()),
+                        Optional.of(partitionData.currentLeader().leaderEpoch())
+                    ));
+            }
         } else {
             shareSessionLeaderMap.remove(tip);
         }
     }
 
     /**
-     * Update the cache leader for a partition in a share session, only if the new leader epoch is newer than the
-     * currently cached epoch. This mirrors the rules applied by {@link Metadata#updateLastSeenEpochIfNewer(TopicPartition, int)}.
-     * A stale entry is never overwritten by an older epoch.
+     * Pass leadership information from broker redirects to the cluster metadata. The metadata only applies a redirect
+     * whose leader epoch is strictly newer than the one it holds and whose leader it knows, so it can refuse a
+     * redirect which the share session leader cache has already accepted. When that happens, the cache and the
+     * metadata disagree about the leader, and the metadata may not even know the new leader's endpoint. A metadata
+     * refresh is requested so that the two converge, rather than waiting for the periodic refresh.
      */
-    private void maybeUpdateLeaderCache(TopicIdPartition tip, int leaderId, int leaderEpoch) {
-        LeaderIdAndEpoch oldLeader = shareSessionLeaderMap.get(tip);
-        if ((oldLeader == null) || (leaderEpoch > oldLeader.epoch)) {
-            shareSessionLeaderMap.put(tip, new LeaderIdAndEpoch(leaderId, leaderEpoch));
+    private void updatePartitionLeadership(Map<TopicPartition, Metadata.LeaderIdAndEpoch> partitionLeaders, List<Node> leaderNodes) {
+        Set<TopicPartition> updatedPartitions = metadata.updatePartitionLeadership(partitionLeaders, leaderNodes);
+        if (updatedPartitions.size() < partitionLeaders.size()) {
+            partitionLeaders.keySet().stream()
+                .filter(tp -> !updatedPartitions.contains(tp))
+                .forEach(tp -> log.debug("Requesting metadata update for partition {} since the metadata did not apply the leader {} from the broker",
+                    tp, partitionLeaders.get(tp)));
+            metadata.requestUpdate(false);
         }
+    }
+
+    /**
+     * Update the cache leader for a partition in a share session, only if the new leader epoch is at least as large as the
+     * currently cached epoch. A stale entry is never overwritten by an older epoch. This mirrors the rules applied by
+     * {@code Metadata#updateLatestMetadata(MetadataResponse.PartitionMetadata, boolean, Uuid, Uuid)}.
+     * <p>
+     * The broker has explicitly told us it is no longer the leader, so we trust the redirect even if the epoch did
+     * not advance. Without this, the share consumer would keep sending ShareFetch requests to the old leader indefinitely.
+     *
+     * @return True if the cached leader was updated.
+     */
+    private boolean maybeUpdateLeaderCache(TopicIdPartition tip, int leaderId, int leaderEpoch) {
+        LeaderIdAndEpoch oldLeader = shareSessionLeaderMap.get(tip);
+        if ((oldLeader == null) || (leaderEpoch >= oldLeader.epoch)) {
+            shareSessionLeaderMap.put(tip, new LeaderIdAndEpoch(leaderId, leaderEpoch));
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -1331,10 +1443,6 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
         return new TopicIdPartition(topicId, partitionIndex, topicName);
     }
 
-    private List<TopicPartition> partitionsToFetch() {
-        return subscriptions.fetchablePartitions(tp -> true);
-    }
-
     public ShareSessionHandler sessionHandler(int node) {
         return sessionHandlers.get(node);
     }
@@ -1343,7 +1451,116 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
         return !shareFetchBuffer.isEmpty();
     }
 
+    public CompletableFuture<Void> acknowledgeTransactional(TransactionContext transaction,
+                                                            List<TransactionalShareAcknowledgement> acknowledgements,
+                                                            long deadlineMs) {
+        if (closing || memberId == null || acknowledgements.isEmpty()) {
+            return failedTransactionalAcknowledgement(new IllegalStateException("No active share session is available for transactional acknowledgements"));
+        }
+        Map<Integer, List<TransactionalShareAcknowledgement>> byNode = new LinkedHashMap<>();
+        for (TransactionalShareAcknowledgement acknowledgement : acknowledgements) {
+            if (!memberId.equals(acknowledgement.memberId())) {
+                return failedTransactionalAcknowledgement(new IllegalStateException("The acknowledged acquisition belongs to a different share group member"));
+            }
+            byNode.computeIfAbsent(acknowledgement.nodeId(), ignored -> new ArrayList<>()).add(acknowledgement);
+        }
+        List<CompletableFuture<Void>> results = new ArrayList<>();
+        byNode.forEach((nodeId, entries) -> {
+            TransactionalAcknowledgeRequest request = new TransactionalAcknowledgeRequest(nodeId, transaction, entries, deadlineMs);
+            transactionalAcknowledgements.add(request);
+            results.add(request.future);
+        });
+        return CompletableFuture.allOf(results.toArray(new CompletableFuture<?>[0]));
+    }
+
+    private CompletableFuture<Void> failedTransactionalAcknowledgement(RuntimeException exception) {
+        CompletableFuture<Void> failure = new CompletableFuture<>();
+        failure.completeExceptionally(exception);
+        return failure;
+    }
+
+    private PollResult processTransactionalAcknowledgements(long currentTimeMs) {
+        List<UnsentRequest> requests = new ArrayList<>();
+        Iterator<TransactionalAcknowledgeRequest> iterator = transactionalAcknowledgements.iterator();
+        while (iterator.hasNext()) {
+            TransactionalAcknowledgeRequest request = iterator.next();
+            if (currentTimeMs >= request.deadlineMs) {
+                failTransactionalAcknowledgement(request, new TimeoutException("Timed out staging transactional share acknowledgements"));
+            }
+            if (request.future.isDone()) {
+                iterator.remove();
+            } else if (!request.sent && !nodesWithPendingRequests.contains(request.nodeId)) {
+                try {
+                    requests.add(buildTransactionalAcknowledgement(request));
+                } catch (RuntimeException e) {
+                    failTransactionalAcknowledgement(request, e);
+                }
+            }
+        }
+        return requests.isEmpty() ? null : new PollResult(requests);
+    }
+
+    private UnsentRequest buildTransactionalAcknowledgement(TransactionalAcknowledgeRequest request) {
+        ShareSessionHandler session = sessionHandlers.get(request.nodeId);
+        Node node = metadata.fetch().nodeById(request.nodeId);
+        if (session == null || node == null || !request.acknowledgements.get(0).memberId().equals(memberId)) {
+            throw new KafkaException("The acquired share session is no longer available for transactional acknowledgements");
+        }
+        UnsentRequest unsentRequest = new UnsentRequest(TransactionalShareAcknowledgements.buildRequest(
+            request.transaction, groupId, memberId, session, metadata.topicIds(), request.acknowledgements), Optional.of(node));
+        request.sent = true;
+        metricsManager.recordAcknowledgementSent(request.acknowledgements.size());
+        nodesWithPendingRequests.add(request.nodeId);
+        return unsentRequest.whenComplete((response, error) -> handleTransactionalAcknowledgementResponse(request, session, response, error));
+    }
+
+    private void handleTransactionalAcknowledgementResponse(TransactionalAcknowledgeRequest request,
+                                                           ShareSessionHandler session,
+                                                           ClientResponse clientResponse,
+                                                           Throwable error) {
+        nodesWithPendingRequests.remove(request.nodeId);
+        if (error != null) {
+            session.handleError(error);
+            failTransactionalAcknowledgement(request, error);
+            return;
+        }
+        try {
+            TransactionalShareAcknowledgements.handleResponse(session, clientResponse, request.acknowledgements);
+            request.future.complete(null);
+        } catch (RuntimeException e) {
+            failTransactionalAcknowledgement(request, e);
+        }
+    }
+
+    private void failTransactionalAcknowledgement(TransactionalAcknowledgeRequest request, Throwable error) {
+        if (request.future.completeExceptionally(error)) {
+            metricsManager.recordFailedAcknowledgements(request.acknowledgements.size());
+        }
+    }
+
+    private void failTransactionalAcknowledgements(RuntimeException error) {
+        transactionalAcknowledgements.forEach(request -> failTransactionalAcknowledgement(request, error));
+    }
+
+    private static final class TransactionalAcknowledgeRequest {
+        private final int nodeId;
+        private final TransactionContext transaction;
+        private final List<TransactionalShareAcknowledgement> acknowledgements;
+        private final long deadlineMs;
+        private final CompletableFuture<Void> future = new CompletableFuture<>();
+        private boolean sent;
+
+        private TransactionalAcknowledgeRequest(int nodeId, TransactionContext transaction,
+                                              List<TransactionalShareAcknowledgement> acknowledgements, long deadlineMs) {
+            this.nodeId = nodeId;
+            this.transaction = transaction;
+            this.acknowledgements = List.copyOf(acknowledgements);
+            this.deadlineMs = deadlineMs;
+        }
+    }
+
     protected void closeInternal() {
+        failTransactionalAcknowledgements(new KafkaException("Share consumer closed before acknowledgement staging completed"));
         Utils.closeQuietly(shareFetchBuffer, "shareFetchBuffer");
         Utils.closeQuietly(metricsManager, "shareFetchMetricsManager");
     }
@@ -1354,7 +1571,11 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
 
     @Override
     public void onMemberEpochUpdated(Optional<Integer> memberEpochOpt, String memberId) {
-        this.memberId = Uuid.fromString(memberId);
+        Uuid updatedMemberId = Uuid.fromString(memberId);
+        if (this.memberId != null && !this.memberId.equals(updatedMemberId)) {
+            failTransactionalAcknowledgements(new KafkaException("Share group membership changed before acknowledgement staging completed"));
+        }
+        this.memberId = updatedMemberId;
     }
 
     /**
@@ -1652,6 +1873,7 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
         private final Map<TopicIdPartition, Acknowledgements> result;
         private final AtomicInteger remainingResults;
         private final Optional<CompletableFuture<Map<TopicIdPartition, Acknowledgements>>> future;
+        private boolean anyRenewAcknowledgements = false;
 
         ResultHandler(final Optional<CompletableFuture<Map<TopicIdPartition, Acknowledgements>>> future) {
             this(null, future);
@@ -1677,8 +1899,14 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
                 if (acknowledgements != null) {
                     result.put(partition, acknowledgements);
                 }
+                // The results for a commitSync or close arrive one node at a time, and the renew flag is per-node.
+                // The single event sent when all results are known must reflect every node, rather than taken from
+                // whichever node happened to complete last.
+                if (checkForRenewAcknowledgements) {
+                    anyRenewAcknowledgements = true;
+                }
                 if (remainingResults != null && remainingResults.decrementAndGet() == 0) {
-                    maybeSendShareAcknowledgementEvent(result, checkForRenewAcknowledgements, acquisitionLockTimeoutMs);
+                    maybeSendShareAcknowledgementEvent(result, anyRenewAcknowledgements, acquisitionLockTimeoutMs);
                     future.ifPresent(future -> future.complete(result));
                 }
             }

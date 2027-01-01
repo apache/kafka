@@ -132,7 +132,7 @@ class BrokerRegistrationRequestTest {
         short version,
         BrokerRegistrationRequestData input
     ) {
-        BrokerRegistrationRequest.Builder builder = new BrokerRegistrationRequest.Builder(input);
+        BrokerRegistrationRequest.Builder builder = new BrokerRegistrationRequest.Builder(input, true);
         if (input.isMigratingZkBroker()) {
             assertEquals((short) 1, builder.oldestAllowedVersion());
         } else {

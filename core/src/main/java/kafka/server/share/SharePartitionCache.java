@@ -19,7 +19,6 @@ package kafka.server.share;
 import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.server.share.SharePartitionKey;
 
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -82,6 +81,10 @@ public class SharePartitionCache {
         return partitions.remove(partitionKey);
     }
 
+    synchronized SharePartition remove(SharePartitionKey partitionKey, SharePartition expected) {
+        return partitions.get(partitionKey) == expected ? remove(partitionKey) : null;
+    }
+
     /**
      * Computes the value for the given key if it is not already present in the cache. Method also
      * updates the group map with the topic-partition for the group id.
@@ -103,10 +106,6 @@ public class SharePartitionCache {
      *
      * @return The set of all share partition keys.
      */
-    public Collection<SharePartition> values() {
-        return partitions.values();
-    }
-
     public Set<SharePartitionKey> cachedSharePartitionKeys() {
         return partitions.keySet();
     }

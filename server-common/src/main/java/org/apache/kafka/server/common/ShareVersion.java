@@ -30,8 +30,9 @@ public enum ShareVersion implements FeatureVersion {
     // Version 2 adds supports for DLQ (KIP-1191)
     SV_2(2, MetadataVersion.IBP_4_4_IV0, Map.of()),
 
-    // Version 3 adds transactional acknowledgments for share groups (KIP-1289)
-    SV_3(3, MetadataVersion.IBP_4_5_IV0, Map.of());
+    // Experimental transaction participation for share acknowledgements (KIP-1289).
+    // If IBP_4_5_IV1 is promoted before SV_3 is production-ready, move the bootstrap version to a later MetadataVersion.
+    SV_3(3, MetadataVersion.IBP_4_5_IV1, Map.of(TransactionVersion.FEATURE_NAME, TransactionVersion.TV_2.featureLevel()));
 
     public static final String FEATURE_NAME = "share.version";
 
@@ -79,7 +80,7 @@ public enum ShareVersion implements FeatureVersion {
         return featureLevel >= SV_2.featureLevel;
     }
 
-    public boolean supportsTransactionalShareAcknowledge() {
+    public boolean supportsTransactionalAcknowledgements() {
         return featureLevel >= SV_3.featureLevel;
     }
 

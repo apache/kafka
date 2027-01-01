@@ -20,10 +20,13 @@
   "name": "ConsumerGroupDescribeRequest",
   // Version 1 adds MemberType field to ConsumerGroupDescribeResponse (KIP-1099).
   // For ConsumerGroupDescribeRequest, version 1 is same as version 0.
-  "validVersions": "0-1",
+  // Version 2 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-2",
   "flexibleVersions": "0+",
   "headerVersions": {
-    "0+": "2"
+    "0-1": "2",
+    "2+": "3"
   },
   "fields": [
     { "name": "GroupIds", "type": "[]string", "versions": "0+", "entityType": "groupId",

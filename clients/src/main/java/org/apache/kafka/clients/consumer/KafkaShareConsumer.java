@@ -20,8 +20,9 @@ import org.apache.kafka.clients.KafkaClient;
 import org.apache.kafka.clients.consumer.internals.ShareConsumerDelegate;
 import org.apache.kafka.clients.consumer.internals.ShareConsumerDelegateCreator;
 import org.apache.kafka.clients.consumer.internals.ShareConsumerMetadata;
-import org.apache.kafka.clients.consumer.internals.SubscriptionState;
+import org.apache.kafka.clients.consumer.internals.ShareSubscriptionState;
 import org.apache.kafka.clients.consumer.internals.metrics.KafkaShareConsumerMetrics;
+import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Metric;
 import org.apache.kafka.common.MetricName;
@@ -116,7 +117,7 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  * {@code group.share.record.lock.partition.limit}. By limiting the duration of the acquisition lock and automatically
  * releasing the locks, the broker ensures delivery progresses even in the presence of consumer failures.
  * <p>
- * The consumer can choose to use implicit or explicit acknowledgement of the records it processes by using the
+ * The consumer can choose to use implicit, explicit or transactional acknowledgement of the records it processes by using the
  * consumer {@code share.acknowledgement.mode} configuration property.
  * <p>
  * If the application sets the property to "implicit" or does not set it at all, then the consumer is using
@@ -142,6 +143,18 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  *     acknowledgements to Kafka.</li>
  *     <li>Calling {@link #close()} which attempts to commit any pending acknowledgements and releases
  *     any remaining acquired records.</li>
+ * </ul>
+ * If the application sets the property to "transactional", then the consumer is using <em>transactional acknowledgement</em>.
+ * The acknowledgements are part of a transaction of the producer given to {@link #setTransactionContextProvider(KafkaProducer)},
+ * so they take effect together with the records which the application sends in the transaction.
+ * The application must acknowledge all records returned from {@link #poll(Duration)} using
+ * {@link #acknowledge(ConsumerRecord, AcknowledgeType)} with {@link AcknowledgeType#ACCEPT} or {@link AcknowledgeType#REJECT}
+ * after it has called {@link KafkaProducer#beginTransaction()}. In this mode, the application completes delivery by:
+ * <ul>
+ *     <li>Calling {@link KafkaProducer#commitTransaction()} which commits the acknowledgements.</li>
+ *     <li>Calling {@link KafkaProducer#abortTransaction()} which makes the acknowledged records available for another
+ *     delivery attempt.</li>
+ *     <li>Calling {@link #close()} which releases any remaining acquired records.</li>
  * </ul>
  * The consumer guarantees that the records returned in the {@code ConsumerRecords} object for a specific topic-partition
  * are in order of increasing offset. For each topic-partition, Kafka guarantees that acknowledgements for the records
@@ -482,7 +495,7 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
                        final Deserializer<V> valueDeserializer,
                        final Time time,
                        final KafkaClient client,
-                       final SubscriptionState subscriptions,
+                       final ShareSubscriptionState subscriptions,
                        final ShareConsumerMetadata metadata) {
         delegate = CREATOR.create(
                 logContext, clientId, groupId, config, keyDeserializer, valueDeserializer,
@@ -697,13 +710,34 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
     }
 
     /**
+     * Binds the transactional producer which commits the acknowledgements of this consumer. This is required before
+     * calling {@link #poll(Duration)} when <code>share.acknowledgement.mode</code> is <code>transactional</code>.
+     * <p>
+     * The records returned by one poll can be acknowledged in a single transaction or in several transactions, one after
+     * the other. All of them must be acknowledged, and the last transaction completed, before the next poll. The
+     * acquisition locks start when the records are fetched and cannot be renewed in this mode, so use a small
+     * <code>max.poll.records</code> if processing is slow.
+     * <p>
+     * A different producer can be bound when no transaction is pending, for example after the previous producer was fenced.
+     *
+     * @param producer the transactional producer
+     *
+     * @throws IllegalStateException if the acknowledgement mode is not transactional, or a transaction with
+     *                               acknowledgements of this consumer has not completed
+     */
+    @Override
+    public void setTransactionContextProvider(KafkaProducer<?, ?> producer) {
+        delegate.setTransactionContextProvider(producer);
+    }
+
+    /**
      * Determines the client's unique client instance ID used for telemetry. This ID is unique to
      * this specific client instance and will not change after it is initially generated.
      * The ID is useful for correlating client operations with telemetry sent to the broker and
      * to its eventual monitoring destinations.
      * <p>
-     * If telemetry is enabled, this will first require a connection to the cluster to generate
-     * the unique client instance ID. This method waits up to {@code timeout} for the consumer
+     * If telemetry is enabled, this will first require a connection to the cluster to receive
+     * a telemetry subscription. This method waits up to {@code timeout} for the consumer
      * client to complete the request.
      * <p>
      * Client telemetry is controlled by the {@link ConsumerConfig#ENABLE_METRICS_PUSH_CONFIG}
@@ -713,7 +747,7 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
      *                The value must be non-negative. Specifying a timeout of zero means do not
      *                wait for the initial request to complete if it hasn't already.
      *
-     * @return The client's assigned instance id used for metrics collection.
+     * @return The client's instance id used for metrics collection.
      *
      * @throws IllegalArgumentException if the {@code timeout} is negative
      * @throws IllegalStateException if telemetry is not enabled
@@ -722,10 +756,30 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
      * @throws KafkaException if an unexpected error occurs while trying to determine the client
      *                        instance ID, though this error does not necessarily imply the
      *                        consumer client is otherwise unusable
+     * @deprecated Since 4.5, to be removed in Kafka 5.0. Use {@link #clientInstanceId()}.
      */
+    @Deprecated(since = "4.5", forRemoval = true)
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(Duration timeout) {
         return delegate.clientInstanceId(timeout);
+    }
+
+    /**
+     * Determines the client's unique client instance ID used for telemetry. This ID is unique to
+     * this specific client instance and will not change after it is initially generated.
+     * The ID is useful for correlating client operations with telemetry sent to the broker and
+     * to its eventual monitoring destinations.
+     *
+     * @return The client's instance id used for metrics collection.
+     *
+     * @throws KafkaException if an unexpected error occurs while trying to determine the client
+     *                        instance ID, though this error does not necessarily imply the
+     *                        consumer client is otherwise unusable
+     */
+    @Override
+    public Uuid clientInstanceId() {
+        return delegate.clientInstanceId();
     }
 
     /**
@@ -840,30 +894,6 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
     @Override
     public void wakeup() {
         delegate.wakeup();
-    }
-
-    /**
-     * Returns a snapshot of the current share group membership metadata for this consumer.
-     * Pass to {@link org.apache.kafka.clients.producer.Producer#sendShareAcknowledgementsToTransaction}
-     * to atomically bind acknowledgments to a producer transaction (KIP-1289).
-     */
-    @Override
-    public ShareGroupMetadata shareGroupMetadata() {
-        return delegate.shareGroupMetadata();
-    }
-
-    /**
-     * Returns and clears acknowledgements prepared for a producer transaction.
-     * <p>This method can only be used with explicit acknowledgement mode.
-     */
-    @Override
-    public ShareAcknowledgements acknowledgementsForTransaction() {
-        return delegate.acknowledgementsForTransaction();
-    }
-
-    // Functions below are for testing only
-    String clientId() {
-        return delegate.clientId();
     }
 
     Metrics metricsRegistry() {

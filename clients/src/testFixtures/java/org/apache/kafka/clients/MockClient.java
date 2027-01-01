@@ -358,8 +358,8 @@ public class MockClient implements KafkaClient {
     private void checkTimeoutOfPendingRequests(long nowMs) {
         ClientRequest request = requests.peek();
         while (request != null && elapsedTimeMs(nowMs, request.createdTimeMs()) >= request.requestTimeoutMs()) {
+            // Removes every pending request to this node, including the timed out one
             disconnect(request.destination());
-            requests.poll();
             request = requests.peek();
         }
     }
@@ -587,6 +587,10 @@ public class MockClient implements KafkaClient {
     @Override
     public boolean active() {
         return active;
+    }
+
+    public Uuid clientInstanceId() {
+        return clientInstanceId;
     }
 
     @Override

@@ -33,6 +33,8 @@ public class ShareCoordinatorRecordHelpers {
                 .setTopicId(topicId)
                 .setPartition(partitionId),
             new ApiMessageAndVersion(new ShareSnapshotValue()
+                .setStateIncarnationId(offsetData.stateIncarnationId())
+                .setWriterGeneration(offsetData.writerGeneration())
                 .setSnapshotEpoch(offsetData.snapshotEpoch())
                 .setStateEpoch(offsetData.stateEpoch())
                 .setLeaderEpoch(offsetData.leaderEpoch())
@@ -43,11 +45,7 @@ public class ShareCoordinatorRecordHelpers {
                         .setFirstOffset(batch.firstOffset())
                         .setLastOffset(batch.lastOffset())
                         .setDeliveryCount(batch.deliveryCount())
-                        .setDeliveryState(batch.deliveryState())
-                        .setStagedProducerId(batch.stagedProducerId())
-                        .setStagedProducerEpoch(batch.stagedProducerEpoch())
-                        .setStagedAckType(batch.stagedAckType())
-                        .setStagedDeliveryState(batch.stagedDeliveryState()))
+                        .setDeliveryState(batch.deliveryState()))
                     .toList())
                 .setCreateTimestamp(offsetData.createTimestamp())
                 .setWriteTimestamp(offsetData.writeTimestamp()),
@@ -63,6 +61,7 @@ public class ShareCoordinatorRecordHelpers {
                 .setTopicId(topicId)
                 .setPartition(partitionId),
             new ApiMessageAndVersion(new ShareUpdateValue()
+                .setStateIncarnationId(offsetData.stateIncarnationId())
                 .setSnapshotEpoch(offsetData.snapshotEpoch())
                 .setLeaderEpoch(offsetData.leaderEpoch())
                 .setStartOffset(offsetData.startOffset())
@@ -72,11 +71,7 @@ public class ShareCoordinatorRecordHelpers {
                         .setFirstOffset(batch.firstOffset())
                         .setLastOffset(batch.lastOffset())
                         .setDeliveryCount(batch.deliveryCount())
-                        .setDeliveryState(batch.deliveryState())
-                        .setStagedProducerId(batch.stagedProducerId())
-                        .setStagedProducerEpoch(batch.stagedProducerEpoch())
-                        .setStagedAckType(batch.stagedAckType())
-                        .setStagedDeliveryState(batch.stagedDeliveryState()))
+                        .setDeliveryState(batch.deliveryState()))
                     .toList()),
                 (short) 0
             )

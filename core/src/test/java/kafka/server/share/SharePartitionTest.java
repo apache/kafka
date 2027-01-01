@@ -15,7 +15,6 @@
  * limitations under the License.
  */
 package kafka.server.share;
-
 import kafka.server.ReplicaManager;
 import kafka.server.share.SharePartition.GapWindow;
 import kafka.server.share.SharePartition.SharePartitionState;
@@ -49,9 +48,10 @@ import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.record.internal.Records;
 import org.apache.kafka.common.record.internal.SimpleRecord;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
-import org.apache.kafka.common.requests.TransactionResult;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.BufferSupplier;
+import org.apache.kafka.common.utils.internals.CloseableIterator;
 import org.apache.kafka.coordinator.group.GroupConfig;
 import org.apache.kafka.coordinator.group.GroupConfigManager;
 import org.apache.kafka.coordinator.group.ShareGroupAutoOffsetResetStrategy;
@@ -93,13 +93,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -220,60 +220,6 @@ public class SharePartitionTest {
         assertEquals(2, sharePartitionMetrics.inFlightBatchMessageCount().count());
         assertEquals(5, sharePartitionMetrics.inFlightBatchMessageCount().min());
         assertEquals(6, sharePartitionMetrics.inFlightBatchMessageCount().max());
-    }
-
-    @Test
-    public void testMaybeInitializeRestoresPendingTxnAckMetadata() {
-        Persister persister = Mockito.mock(Persister.class);
-        ReadShareGroupStateResult readShareGroupStateResult = Mockito.mock(ReadShareGroupStateResult.class);
-        Mockito.when(readShareGroupStateResult.topicsData()).thenReturn(List.of(
-            new TopicData<>(TOPIC_ID_PARTITION.topicId(), List.of(
-                PartitionFactory.newPartitionAllData(0, 3, 5L, Errors.NONE.code(), Errors.NONE.message(),
-                    List.of(new PersisterStateBatch(
-                        5L,
-                        10L,
-                        RecordState.TX_PENDING.id,
-                        (short) 1,
-                        100L,
-                        (short) 1,
-                        AcknowledgeType.ACCEPT.id)))))));
-        Mockito.when(persister.readState(Mockito.any())).thenReturn(CompletableFuture.completedFuture(readShareGroupStateResult));
-        Mockito.when(persister.writeState(Mockito.any()))
-            .thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult(Errors.NONE)));
-        SharePartition sharePartition = SharePartitionBuilder.builder()
-            .withPersister(persister)
-            .build();
-
-        CompletableFuture<Void> result = sharePartition.maybeInitialize();
-        assertTrue(result.isDone());
-        assertFalse(result.isCompletedExceptionally());
-
-        InFlightBatch inFlightBatch = sharePartition.cachedState().get(5L);
-        assertEquals(RecordState.TX_PENDING, inFlightBatch.batchState());
-        assertEquals(100L, inFlightBatch.batchStagedTxnOwnerId());
-        assertEquals((short) 1, inFlightBatch.batchStagedTxnOwnerEpoch());
-        assertEquals(AcknowledgeType.ACCEPT.id, inFlightBatch.batchStagedAckType());
-
-        sharePartition.applyTxnMarker(100L, (short) 1, TransactionResult.COMMIT).join();
-        assertTrue(sharePartition.cachedState().isEmpty());
-        assertEquals(11, sharePartition.startOffset());
-
-        ArgumentCaptor<WriteShareGroupStateParameters> captor =
-            ArgumentCaptor.forClass(WriteShareGroupStateParameters.class);
-        Mockito.verify(persister, Mockito.times(1)).writeState(captor.capture());
-        PartitionStateBatchData partitionData = captor.getValue()
-            .groupTopicPartitionData()
-            .topicsData()
-            .get(0)
-            .partitions()
-            .get(0);
-        PersisterStateBatch stateBatch = partitionData.stateBatches().get(0);
-        assertEquals(5L, stateBatch.firstOffset());
-        assertEquals(10L, stateBatch.lastOffset());
-        assertEquals(RecordState.ACKNOWLEDGED.id(), stateBatch.deliveryState());
-        assertEquals(PersisterStateBatch.NO_STAGED_PRODUCER_ID, stateBatch.stagedProducerId());
-        assertEquals(PersisterStateBatch.NO_STAGED_PRODUCER_EPOCH, stateBatch.stagedProducerEpoch());
-        assertEquals(PersisterStateBatch.NO_STAGED_ACK_TYPE, stateBatch.stagedAckType());
     }
 
     @Test
@@ -3102,6 +3048,32 @@ public class SharePartitionTest {
         Mockito.verify(replicaManager, Mockito.times(0))
             .completeDelayedShareFetchRequest(new DelayedShareFetchGroupKey(GROUP_ID, TOPIC_ID_PARTITION));
         assertEquals(1, sharePartition.deliveryCompleteCount());
+    }
+
+    @Test
+    public void testAcknowledgeBatchAcrossStartOffsetWithEmptyCache() {
+        SharePartition sharePartition = SharePartitionBuilder.builder()
+            .withState(SharePartitionState.ACTIVE)
+            .build();
+
+        List<AcquiredRecords> acquiredRecordsList = fetchAcquiredRecords(sharePartition, memoryRecords(5), 5);
+        assertEquals(1, acquiredRecordsList.size());
+
+        CompletableFuture<Void> ackResult = sharePartition.acknowledge(
+            MEMBER_ID,
+            List.of(new ShareAcknowledgementBatch(0, 4, List.of(AcknowledgeType.ACCEPT.id))));
+        assertNull(ackResult.join());
+        // All records are acknowledged, hence the start offset moves past them and the cache is empty.
+        assertEquals(5, sharePartition.startOffset());
+        assertTrue(sharePartition.cachedState().isEmpty());
+
+        // The batch spans the start offset, but no cached batch sits at or below the start offset.
+        ackResult = sharePartition.acknowledge(
+            MEMBER_ID,
+            List.of(new ShareAcknowledgementBatch(2, 8, List.of(AcknowledgeType.ACCEPT.id))));
+        assertFutureThrows(InvalidRecordStateException.class, ackResult);
+        assertEquals(5, sharePartition.startOffset());
+        assertTrue(sharePartition.cachedState().isEmpty());
     }
 
     @Test
@@ -7660,6 +7632,63 @@ public class SharePartitionTest {
     }
 
     @Test
+    public void testLsoMovementIntoReadGapOfInitializedState() {
+        Persister persister = Mockito.mock(Persister.class);
+        ReadShareGroupStateResult readShareGroupStateResult = Mockito.mock(ReadShareGroupStateResult.class);
+        Mockito.when(readShareGroupStateResult.topicsData()).thenReturn(List.of(
+            new TopicData<>(TOPIC_ID_PARTITION.topicId(), List.of(
+                PartitionFactory.newPartitionAllData(0, 3, 10L, Errors.NONE.code(), Errors.NONE.message(),
+                    List.of(
+                        new PersisterStateBatch(15L, 20L, RecordState.ACKNOWLEDGED.id, (short) 2), // There is a gap from 10 to 14
+                        new PersisterStateBatch(21L, 30L, RecordState.AVAILABLE.id, (short) 3)))))));
+        Mockito.when(persister.readState(Mockito.any())).thenReturn(CompletableFuture.completedFuture(readShareGroupStateResult));
+        WriteShareGroupStateResult writeShareGroupStateResult = Mockito.mock(WriteShareGroupStateResult.class);
+        Mockito.when(writeShareGroupStateResult.topicsData()).thenReturn(List.of(
+            new TopicData<>(TOPIC_ID_PARTITION.topicId(), List.of(
+                PartitionFactory.newPartitionErrorData(0, Errors.NONE.code(), Errors.NONE.message())))));
+        Mockito.when(persister.writeState(Mockito.any())).thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult));
+        SharePartition sharePartition = SharePartitionBuilder.builder().withPersister(persister).build();
+        sharePartition.maybeInitialize().join();
+        assertEquals(10, sharePartition.nextFetchOffset());
+
+        sharePartition.updateCacheAndOffsets(13);
+
+        assertEquals(13, sharePartition.startOffset());
+        assertEquals(13, sharePartition.nextFetchOffset());
+        fetchAcquiredRecords(sharePartition, memoryRecords(13, 2), 2);
+        sharePartition.acknowledge(MEMBER_ID, List.of(new ShareAcknowledgementBatch(13, 14, List.of(AcknowledgeType.ACCEPT.id)))).join();
+        assertEquals(21, sharePartition.nextFetchOffset());
+        assertTrue(sharePartition.startOffset() >= 15);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testLsoMovementPastAcquiredRecordsThenAcquisitionLockTimeout(boolean perOffsetState) throws InterruptedException {
+        SharePartition sharePartition = SharePartitionBuilder.builder()
+            .withDefaultAcquisitionLockTimeoutMs(ACQUISITION_LOCK_TIMEOUT_MS)
+            .withState(SharePartitionState.ACTIVE)
+            .build();
+
+        fetchAcquiredRecords(sharePartition, memoryRecords(2, 5), 5);
+        if (perOffsetState) {
+            sharePartition.acknowledge(MEMBER_ID, List.of(
+                new ShareAcknowledgementBatch(3, 3, List.of(AcknowledgeType.ACCEPT.id)))).join();
+        }
+        sharePartition.updateCacheAndOffsets(20);
+        assertEquals(1, sharePartition.cachedState().size());
+
+        mockTimer.advanceClock(DEFAULT_MAX_WAIT_ACQUISITION_LOCK_TIMEOUT_MS);
+        TestUtils.waitForCondition(() -> sharePartition.cachedState().isEmpty(),
+            DEFAULT_MAX_WAIT_ACQUISITION_LOCK_TIMEOUT_MS,
+            () -> assertionFailedMessage(sharePartition, Map.of()));
+
+        assertEquals(20, sharePartition.startOffset());
+        assertEquals(20, sharePartition.endOffset());
+        assertEquals(20, sharePartition.nextFetchOffset());
+        assertEquals(0, sharePartition.deliveryCompleteCount());
+    }
+
+    @Test
     public void testLsoMovementThenAcquisitionLockTimeoutThenAcknowledgeBatchLastOffsetAheadOfStartOffsetBatch() throws InterruptedException {
         SharePartition sharePartition = SharePartitionBuilder.builder()
             .withDefaultAcquisitionLockTimeoutMs(ACQUISITION_LOCK_TIMEOUT_MS)
@@ -8960,9 +8989,9 @@ public class SharePartitionTest {
         try (MemoryRecordsBuilder builder = MemoryRecords.builder(buffer, Compression.NONE,
             TimestampType.CREATE_TIME, 5, 2)) {
             // Append records from offset 10.
-            memoryRecords(10, 2).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(10, 2)).forEach(builder::append);
             // Append records from offset 15.
-            memoryRecords(15, 2).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(15, 2)).forEach(builder::append);
         }
         buffer.flip();
         MemoryRecords records = MemoryRecords.readableRecords(buffer);
@@ -9038,15 +9067,15 @@ public class SharePartitionTest {
         try (MemoryRecordsBuilder builder = MemoryRecords.builder(buffer, Compression.NONE,
             TimestampType.CREATE_TIME, 0, 2)) {
             // Append only 2 records for 0 offset batch starting from offset 1.
-            memoryRecords(1, 2).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(1, 2)).forEach(builder::append);
         }
         // Do not include batch from offset 5. And compact batch starting at offset 20.
         try (MemoryRecordsBuilder builder = MemoryRecords.builder(buffer, Compression.NONE,
             TimestampType.CREATE_TIME, 20, 2)) {
             // Append 2 records for 20 offset batch starting from offset 20.
-            memoryRecords(20, 2).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(20, 2)).forEach(builder::append);
             // And append 2 records matching the end offset of the batch.
-            memoryRecords(33, 2).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(33, 2)).forEach(builder::append);
         }
         // Send the full batch at offset 40.
         memoryRecordsBuilder(buffer, 40, 5).close();
@@ -9054,11 +9083,11 @@ public class SharePartitionTest {
         try (MemoryRecordsBuilder builder = MemoryRecords.builder(buffer, Compression.NONE,
             TimestampType.CREATE_TIME, 50, 2)) {
             // Append 5 records for 50 offset batch starting from offset 51.
-            memoryRecords(51, 5).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(51, 5)).forEach(builder::append);
             // Append 2 records for in middle of the batch.
-            memoryRecords(58, 2).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(58, 2)).forEach(builder::append);
             // And append 1 record prior to the end offset.
-            memoryRecords(63, 1).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(63, 1)).forEach(builder::append);
         }
         buffer.flip();
         records = MemoryRecords.readableRecords(buffer);
@@ -9125,7 +9154,7 @@ public class SharePartitionTest {
         try (MemoryRecordsBuilder builder = MemoryRecords.builder(buffer, Compression.NONE,
             TimestampType.CREATE_TIME, 5, 2)) {
             // Append only 4 records for 5th offset batch starting from offset 6.
-            memoryRecords(6, 4).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(6, 4)).forEach(builder::append);
         }
         buffer.flip();
         MemoryRecords records = MemoryRecords.readableRecords(buffer);
@@ -9239,7 +9268,7 @@ public class SharePartitionTest {
         try (MemoryRecordsBuilder builder = MemoryRecords.builder(buffer, Compression.NONE,
             TimestampType.CREATE_TIME, 5, 2)) {
             // Append only 4 records for 5th offset batch starting from offset 6.
-            memoryRecords(6, 4).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(6, 4)).forEach(builder::append);
         }
         buffer.flip();
         records = MemoryRecords.readableRecords(buffer);
@@ -9508,15 +9537,15 @@ public class SharePartitionTest {
 
         // Record batch is a control batch but doesn't contain any records.
         recordBatch = mock(RecordBatch.class);
-        Iterator batchIterator = mock(Iterator.class);
+        CloseableIterator batchIterator = mock(CloseableIterator.class);
         when(batchIterator.hasNext()).thenReturn(false);
-        when(recordBatch.iterator()).thenReturn(batchIterator);
+        when(recordBatch.streamingIterator(BufferSupplier.NO_CACHING)).thenReturn(batchIterator);
         when(recordBatch.isControlBatch()).thenReturn(true);
         assertFalse(sharePartition.containsAbortMarker(recordBatch));
 
         // Record batch is a control batch which contains a record of type ControlRecordType.ABORT.
         recordBatch = mock(RecordBatch.class);
-        batchIterator = mock(Iterator.class);
+        batchIterator = mock(CloseableIterator.class);
         when(batchIterator.hasNext()).thenReturn(true);
         DefaultRecord record = mock(DefaultRecord.class);
         ByteBuffer buffer = ByteBuffer.allocate(4096);
@@ -9527,13 +9556,14 @@ public class SharePartitionTest {
         buffer.flip();
         when(record.key()).thenReturn(buffer);
         when(batchIterator.next()).thenReturn(record);
-        when(recordBatch.iterator()).thenReturn(batchIterator);
+        when(recordBatch.streamingIterator(BufferSupplier.NO_CACHING)).thenReturn(batchIterator);
         when(recordBatch.isControlBatch()).thenReturn(true);
         assertTrue(sharePartition.containsAbortMarker(recordBatch));
+        Mockito.verify(batchIterator).close();
 
         // Record batch is a control batch which contains a record of type ControlRecordType.COMMIT.
         recordBatch = mock(RecordBatch.class);
-        batchIterator = mock(Iterator.class);
+        batchIterator = mock(CloseableIterator.class);
         when(batchIterator.hasNext()).thenReturn(true);
         record = mock(DefaultRecord.class);
         buffer = ByteBuffer.allocate(4096);
@@ -9544,7 +9574,7 @@ public class SharePartitionTest {
         buffer.flip();
         when(record.key()).thenReturn(buffer);
         when(batchIterator.next()).thenReturn(record);
-        when(recordBatch.iterator()).thenReturn(batchIterator);
+        when(recordBatch.streamingIterator(BufferSupplier.NO_CACHING)).thenReturn(batchIterator);
         when(recordBatch.isControlBatch()).thenReturn(true);
         assertFalse(sharePartition.containsAbortMarker(recordBatch));
     }
@@ -10386,10 +10416,10 @@ public class SharePartitionTest {
     }
 
     @Test
-    public void testFetchAckTypeMapForBatch() {
+    public void testValidateAckTypesForBatch() {
         ShareAcknowledgementBatch batch = mock(ShareAcknowledgementBatch.class);
         when(batch.acknowledgeTypes()).thenReturn(List.of((byte) -1));
-        assertThrows(IllegalArgumentException.class, () -> SharePartition.fetchAckTypeMapForBatch(batch));
+        assertThrows(IllegalArgumentException.class, () -> SharePartition.validateAckTypesForBatch(batch));
     }
 
     @Test
@@ -10962,9 +10992,9 @@ public class SharePartitionTest {
         try (MemoryRecordsBuilder builder = MemoryRecords.builder(buffer, Compression.NONE,
             TimestampType.CREATE_TIME, 5, 2)) {
             // Append records from offset 10.
-            memoryRecords(10, 4).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(10, 4)).forEach(builder::append);
             // Append records from offset 19.
-            memoryRecords(16, 5).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(16, 5)).forEach(builder::append);
         }
 
         buffer.flip();
@@ -12640,13 +12670,6 @@ public class SharePartitionTest {
         Mockito.when(persister.readState(Mockito.any())).thenReturn(CompletableFuture.completedFuture(readShareGroupStateResult));
     }
 
-    private static WriteShareGroupStateResult writeShareGroupStateResult(Errors error) {
-        return new WriteShareGroupStateResult.Builder()
-            .setTopicsData(List.of(new TopicData<>(TOPIC_ID_PARTITION.topicId(), List.of(
-                PartitionFactory.newPartitionErrorData(0, error.code(), error.message())))))
-            .build();
-    }
-
     @Test
     public void testMaxDeliveryCountUsesGroupConfigWhenPresent() {
         GroupConfigManager groupConfigManager = Mockito.mock(GroupConfigManager.class);
@@ -13853,475 +13876,6 @@ public class SharePartitionTest {
         Mockito.when(configProvider.partitionMaxRecordLocksOrDefault(GROUP_ID, DEFAULT_MAX_IN_FLIGHT_RECORDS)).thenReturn(DEFAULT_MAX_IN_FLIGHT_RECORDS);
         Mockito.when(configProvider.deliveryCountLimitOrDefault(GROUP_ID, DEFAULT_MAX_DELIVERY_COUNT)).thenReturn(DEFAULT_MAX_DELIVERY_COUNT);
         return configProvider;
-    }
-
-    @Test
-    public void testStageTxnAcknowledgeAcceptThenCommitMarkerTransitionsToAcknowledged() {
-        SharePartition sharePartition = SharePartitionBuilder.builder().withState(SharePartitionState.ACTIVE).build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-
-        CompletableFuture<Void> stage = sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.ACCEPT.id))));
-        assertNull(stage.join());
-        assertEquals(RecordState.TX_PENDING, sharePartition.cachedState().get(10L).batchState());
-
-        sharePartition.applyTxnMarker(100L, (short) 1, TransactionResult.COMMIT);
-        assertTrue(sharePartition.cachedState().isEmpty());
-        assertEquals(15, sharePartition.startOffset());
-    }
-
-    @Test
-    public void testStageTxnAcknowledgePersistsPendingAckMetadata() {
-        Persister persister = Mockito.mock(Persister.class);
-        Mockito.when(persister.writeState(Mockito.any()))
-            .thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult(Errors.NONE)));
-        SharePartition sharePartition = SharePartitionBuilder.builder()
-            .withPersister(persister)
-            .withState(SharePartitionState.ACTIVE)
-            .build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-
-        sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.ACCEPT.id)))).join();
-
-        ArgumentCaptor<WriteShareGroupStateParameters> captor =
-            ArgumentCaptor.forClass(WriteShareGroupStateParameters.class);
-        Mockito.verify(persister, Mockito.times(1)).writeState(captor.capture());
-        PartitionStateBatchData partitionData = captor.getValue()
-            .groupTopicPartitionData()
-            .topicsData()
-            .get(0)
-            .partitions()
-            .get(0);
-        PersisterStateBatch stateBatch = partitionData.stateBatches().get(0);
-        assertEquals(10L, stateBatch.firstOffset());
-        assertEquals(14L, stateBatch.lastOffset());
-        assertEquals(RecordState.TX_PENDING.id(), stateBatch.deliveryState());
-        assertEquals((short) 1, stateBatch.deliveryCount());
-        assertEquals(100L, stateBatch.stagedProducerId());
-        assertEquals((short) 1, stateBatch.stagedProducerEpoch());
-        assertEquals(AcknowledgeType.ACCEPT.id, stateBatch.stagedAckType());
-    }
-
-    @Test
-    public void testStageTxnAcknowledgeSubsetPersistsOnlyRequestedOffset() {
-        Persister persister = Mockito.mock(Persister.class);
-        Mockito.when(persister.writeState(Mockito.any()))
-            .thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult(Errors.NONE)));
-        SharePartition sharePartition = SharePartitionBuilder.builder()
-            .withPersister(persister)
-            .withState(SharePartitionState.ACTIVE)
-            .build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-
-        sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(12, 12, List.of(AcknowledgeType.ACCEPT.id)))).join();
-
-        Map<Long, InFlightState> offsetState = sharePartition.cachedState().get(10L).offsetState();
-        assertNotNull(offsetState);
-        assertEquals(RecordState.ACQUIRED, offsetState.get(10L).state());
-        assertEquals(RecordState.ACQUIRED, offsetState.get(11L).state());
-        assertEquals(RecordState.TX_PENDING, offsetState.get(12L).state());
-        assertEquals(RecordState.ACQUIRED, offsetState.get(13L).state());
-        assertEquals(RecordState.ACQUIRED, offsetState.get(14L).state());
-        assertEquals(100L, offsetState.get(12L).stagedTxnOwnerId());
-        assertEquals((short) 1, offsetState.get(12L).stagedTxnOwnerEpoch());
-        assertEquals(AcknowledgeType.ACCEPT.id, offsetState.get(12L).stagedAckType());
-        assertEquals(RecordState.ACKNOWLEDGED.id(), offsetState.get(12L).stagedDeliveryState());
-
-        ArgumentCaptor<WriteShareGroupStateParameters> captor =
-            ArgumentCaptor.forClass(WriteShareGroupStateParameters.class);
-        Mockito.verify(persister, Mockito.times(1)).writeState(captor.capture());
-        PartitionStateBatchData partitionData = captor.getValue()
-            .groupTopicPartitionData()
-            .topicsData()
-            .get(0)
-            .partitions()
-            .get(0);
-        assertEquals(1, partitionData.stateBatches().size());
-        PersisterStateBatch stateBatch = partitionData.stateBatches().get(0);
-        assertEquals(12L, stateBatch.firstOffset());
-        assertEquals(12L, stateBatch.lastOffset());
-        assertEquals(RecordState.TX_PENDING.id(), stateBatch.deliveryState());
-        assertEquals((short) 1, stateBatch.deliveryCount());
-        assertEquals(100L, stateBatch.stagedProducerId());
-        assertEquals((short) 1, stateBatch.stagedProducerEpoch());
-        assertEquals(AcknowledgeType.ACCEPT.id, stateBatch.stagedAckType());
-        assertEquals(RecordState.ACKNOWLEDGED.id(), stateBatch.stagedDeliveryState());
-    }
-
-    @Test
-    public void testStageTxnAcknowledgePerOffsetAckTypesArePreserved() {
-        Persister persister = Mockito.mock(Persister.class);
-        Mockito.when(persister.writeState(Mockito.any()))
-            .thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult(Errors.NONE)));
-        SharePartition sharePartition = SharePartitionBuilder.builder()
-            .withPersister(persister)
-            .withState(SharePartitionState.ACTIVE)
-            .build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-        List<Byte> acknowledgeTypes = List.of(
-            AcknowledgeType.ACCEPT.id,
-            AcknowledgeType.ACCEPT.id,
-            AcknowledgeType.REJECT.id,
-            AcknowledgeType.ACCEPT.id,
-            AcknowledgeType.REJECT.id
-        );
-
-        sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, acknowledgeTypes))).join();
-
-        Map<Long, InFlightState> offsetState = sharePartition.cachedState().get(10L).offsetState();
-        assertNotNull(offsetState);
-        for (long offset = 10L; offset <= 14L; offset++) {
-            int index = Math.toIntExact(offset - 10L);
-            assertEquals(RecordState.TX_PENDING, offsetState.get(offset).state());
-            assertEquals(100L, offsetState.get(offset).stagedTxnOwnerId());
-            assertEquals((short) 1, offsetState.get(offset).stagedTxnOwnerEpoch());
-            assertEquals(acknowledgeTypes.get(index), offsetState.get(offset).stagedAckType());
-            assertEquals(acknowledgeTypes.get(index) == AcknowledgeType.ACCEPT.id ?
-                RecordState.ACKNOWLEDGED.id() : RecordState.ARCHIVED.id(), offsetState.get(offset).stagedDeliveryState());
-        }
-
-        ArgumentCaptor<WriteShareGroupStateParameters> captor =
-            ArgumentCaptor.forClass(WriteShareGroupStateParameters.class);
-        Mockito.verify(persister, Mockito.times(1)).writeState(captor.capture());
-        PartitionStateBatchData partitionData = captor.getValue()
-            .groupTopicPartitionData()
-            .topicsData()
-            .get(0)
-            .partitions()
-            .get(0);
-        assertEquals(5, partitionData.stateBatches().size());
-        for (int index = 0; index < acknowledgeTypes.size(); index++) {
-            long offset = 10L + index;
-            PersisterStateBatch stateBatch = partitionData.stateBatches().get(index);
-            assertEquals(offset, stateBatch.firstOffset());
-            assertEquals(offset, stateBatch.lastOffset());
-            assertEquals(RecordState.TX_PENDING.id(), stateBatch.deliveryState());
-            assertEquals((short) 1, stateBatch.deliveryCount());
-            assertEquals(100L, stateBatch.stagedProducerId());
-            assertEquals((short) 1, stateBatch.stagedProducerEpoch());
-            assertEquals(acknowledgeTypes.get(index), stateBatch.stagedAckType());
-            assertEquals(acknowledgeTypes.get(index) == AcknowledgeType.ACCEPT.id ?
-                RecordState.ACKNOWLEDGED.id() : RecordState.ARCHIVED.id(), stateBatch.stagedDeliveryState());
-        }
-    }
-
-    @Test
-    public void testStageTxnAcknowledgeRetryWithSameAckIsIdempotent() {
-        Persister persister = Mockito.mock(Persister.class);
-        Mockito.when(persister.writeState(Mockito.any()))
-            .thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult(Errors.NONE)));
-        SharePartition sharePartition = SharePartitionBuilder.builder()
-            .withPersister(persister)
-            .withState(SharePartitionState.ACTIVE)
-            .build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-
-        sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.ACCEPT.id)))).join();
-        sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.ACCEPT.id)))).join();
-
-        assertEquals(RecordState.TX_PENDING, sharePartition.cachedState().get(10L).batchState());
-        assertEquals(AcknowledgeType.ACCEPT.id, sharePartition.cachedState().get(10L).batchStagedAckType());
-        Mockito.verify(persister, Mockito.times(1)).writeState(Mockito.any());
-    }
-
-    @Test
-    public void testStageTxnAcknowledgeRetryWithDifferentAckFailsWithoutRollback() {
-        Persister persister = Mockito.mock(Persister.class);
-        Mockito.when(persister.writeState(Mockito.any()))
-            .thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult(Errors.NONE)));
-        SharePartition sharePartition = SharePartitionBuilder.builder()
-            .withPersister(persister)
-            .withState(SharePartitionState.ACTIVE)
-            .build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-
-        sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.ACCEPT.id)))).join();
-        CompletableFuture<Void> conflictingRetry = sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.REJECT.id))));
-
-        assertFutureThrows(InvalidRecordStateException.class, conflictingRetry);
-        assertEquals(RecordState.TX_PENDING, sharePartition.cachedState().get(10L).batchState());
-        assertEquals(AcknowledgeType.ACCEPT.id, sharePartition.cachedState().get(10L).batchStagedAckType());
-        Mockito.verify(persister, Mockito.times(1)).writeState(Mockito.any());
-    }
-
-    @Test
-    public void testStageTxnAcknowledgeRevertsPendingAckOnPersistFailure() {
-        Persister persister = Mockito.mock(Persister.class);
-        Mockito.when(persister.writeState(Mockito.any()))
-            .thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult(Errors.GROUP_ID_NOT_FOUND)));
-        SharePartition sharePartition = SharePartitionBuilder.builder()
-            .withPersister(persister)
-            .withState(SharePartitionState.ACTIVE)
-            .build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-
-        CompletableFuture<Void> stage = sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.ACCEPT.id))));
-
-        assertFutureThrows(GroupIdNotFoundException.class, stage);
-        assertEquals(RecordState.ACQUIRED, sharePartition.cachedState().get(10L).batchState());
-        assertEquals(-1L, sharePartition.cachedState().get(10L).batchStagedTxnOwnerId());
-    }
-
-    @Test
-    public void testStageTxnAcknowledgeReArmsAcquisitionLockOnRevert() throws InterruptedException {
-        // Staging cancels the acquisition-lock timer (the transaction governs the hold). When a
-        // stage fails and the records revert to ACQUIRED, the timer must be re-armed, otherwise the
-        // records are held with no timer until the session ends instead of being released for
-        // redelivery (KIP-1289 hold-governance invariant). The first persister write (staging)
-        // fails; the later timeout-release write succeeds.
-        Persister persister = Mockito.mock(Persister.class);
-        Mockito.when(persister.writeState(Mockito.any()))
-            .thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult(Errors.GROUP_ID_NOT_FOUND)))
-            .thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult(Errors.NONE)));
-        SharePartition sharePartition = SharePartitionBuilder.builder()
-            .withPersister(persister)
-            .withDefaultAcquisitionLockTimeoutMs(ACQUISITION_LOCK_TIMEOUT_MS)
-            .withSharePartitionMetrics(sharePartitionMetrics)
-            .withState(SharePartitionState.ACTIVE)
-            .build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-        assertNotNull(sharePartition.cachedState().get(10L).batchAcquisitionLockTimeoutTask());
-
-        CompletableFuture<Void> stage = sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.ACCEPT.id))));
-
-        assertFutureThrows(GroupIdNotFoundException.class, stage);
-        assertEquals(RecordState.ACQUIRED, sharePartition.cachedState().get(10L).batchState());
-        // The acquisition-lock timer cancelled by staging is re-armed on revert.
-        assertNotNull(sharePartition.cachedState().get(10L).batchAcquisitionLockTimeoutTask());
-
-        // On expiry the re-armed timer releases the records for redelivery.
-        mockTimer.advanceClock(DEFAULT_MAX_WAIT_ACQUISITION_LOCK_TIMEOUT_MS);
-        TestUtils.waitForCondition(
-            () -> sharePartition.cachedState().get(10L).batchState() == RecordState.AVAILABLE &&
-                  sharePartition.cachedState().get(10L).batchAcquisitionLockTimeoutTask() == null,
-            DEFAULT_MAX_WAIT_ACQUISITION_LOCK_TIMEOUT_MS,
-            () -> "Reverted records were not released by the re-armed acquisition-lock timer");
-    }
-
-    @Test
-    public void testApplyTxnMarkerPersistsFinalState() {
-        Persister persister = Mockito.mock(Persister.class);
-        Mockito.when(persister.writeState(Mockito.any()))
-            .thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult(Errors.NONE)))
-            .thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult(Errors.NONE)));
-        SharePartition sharePartition = SharePartitionBuilder.builder()
-            .withPersister(persister)
-            .withState(SharePartitionState.ACTIVE)
-            .build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-        sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.ACCEPT.id)))).join();
-
-        sharePartition.applyTxnMarker(100L, (short) 1, TransactionResult.COMMIT).join();
-
-        ArgumentCaptor<WriteShareGroupStateParameters> captor =
-            ArgumentCaptor.forClass(WriteShareGroupStateParameters.class);
-        Mockito.verify(persister, Mockito.times(2)).writeState(captor.capture());
-        PartitionStateBatchData partitionData = captor.getAllValues()
-            .get(1)
-            .groupTopicPartitionData()
-            .topicsData()
-            .get(0)
-            .partitions()
-            .get(0);
-        PersisterStateBatch stateBatch = partitionData.stateBatches().get(0);
-        assertEquals(10L, stateBatch.firstOffset());
-        assertEquals(14L, stateBatch.lastOffset());
-        assertEquals(RecordState.ACKNOWLEDGED.id(), stateBatch.deliveryState());
-        assertEquals((short) 1, stateBatch.deliveryCount());
-        assertEquals(PersisterStateBatch.NO_STAGED_PRODUCER_ID, stateBatch.stagedProducerId());
-        assertEquals(PersisterStateBatch.NO_STAGED_PRODUCER_EPOCH, stateBatch.stagedProducerEpoch());
-        assertEquals(PersisterStateBatch.NO_STAGED_ACK_TYPE, stateBatch.stagedAckType());
-    }
-
-    @Test
-    public void testApplyTxnMarkerRetryAfterCommitIsIdempotent() {
-        Persister persister = Mockito.mock(Persister.class);
-        Mockito.when(persister.writeState(Mockito.any()))
-            .thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult(Errors.NONE)))
-            .thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult(Errors.NONE)));
-        SharePartition sharePartition = SharePartitionBuilder.builder()
-            .withPersister(persister)
-            .withState(SharePartitionState.ACTIVE)
-            .build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-        sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.ACCEPT.id)))).join();
-
-        sharePartition.applyTxnMarker(100L, (short) 1, TransactionResult.COMMIT).join();
-        sharePartition.applyTxnMarker(100L, (short) 1, TransactionResult.COMMIT).join();
-
-        assertTrue(sharePartition.cachedState().isEmpty());
-        assertEquals(15, sharePartition.startOffset());
-        Mockito.verify(persister, Mockito.times(2)).writeState(Mockito.any());
-    }
-
-    @Test
-    public void testApplyTxnMarkerLeavesPendingStateOnPersistFailure() {
-        Persister persister = Mockito.mock(Persister.class);
-        Mockito.when(persister.writeState(Mockito.any()))
-            .thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult(Errors.NONE)))
-            .thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult(Errors.GROUP_ID_NOT_FOUND)));
-        SharePartition sharePartition = SharePartitionBuilder.builder()
-            .withPersister(persister)
-            .withState(SharePartitionState.ACTIVE)
-            .build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-        sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.ACCEPT.id)))).join();
-
-        CompletableFuture<Void> marker = sharePartition.applyTxnMarker(100L, (short) 1, TransactionResult.COMMIT);
-
-        assertFutureThrows(GroupIdNotFoundException.class, marker);
-        assertEquals(RecordState.TX_PENDING, sharePartition.cachedState().get(10L).batchState());
-        assertEquals(100L, sharePartition.cachedState().get(10L).batchStagedTxnOwnerId());
-    }
-
-    @Test
-    public void testStageTxnAcknowledgeAcceptThenAbortMarkerTransitionsToAvailable() {
-        SharePartition sharePartition = SharePartitionBuilder.builder().withState(SharePartitionState.ACTIVE).build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-
-        sharePartition.stageTxnAcknowledge(MEMBER_ID, 200L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.ACCEPT.id)))).join();
-        assertEquals(RecordState.TX_PENDING, sharePartition.cachedState().get(10L).batchState());
-
-        sharePartition.applyTxnMarker(200L, (short) 1, TransactionResult.ABORT);
-        assertEquals(RecordState.AVAILABLE, sharePartition.cachedState().get(10L).batchState());
-        assertEquals(10, sharePartition.nextFetchOffset());
-        assertArrayEquals(expectedAcquiredRecord(10, 14, 2).toArray(),
-            fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5).toArray());
-    }
-
-    @Test
-    public void testStageTxnAcknowledgeRejectsReleaseType() {
-        SharePartition sharePartition = SharePartitionBuilder.builder().withState(SharePartitionState.ACTIVE).build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-
-        CompletableFuture<Void> stage = sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.RELEASE.id))));
-        assertTrue(stage.isCompletedExceptionally());
-        assertEquals(RecordState.ACQUIRED, sharePartition.cachedState().get(10L).batchState());
-    }
-
-    @Test
-    public void testApplyTxnMarkerWithMismatchedTxnOwnerIsNoop() {
-        SharePartition sharePartition = SharePartitionBuilder.builder().withState(SharePartitionState.ACTIVE).build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-
-        sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.ACCEPT.id)))).join();
-
-        sharePartition.applyTxnMarker(999L, (short) 1, TransactionResult.COMMIT);
-        assertEquals(RecordState.TX_PENDING, sharePartition.cachedState().get(10L).batchState());
-    }
-
-    @Test
-    public void testApplyTxnMarkerWithMismatchedTxnOwnerEpochIsNoop() {
-        Persister persister = Mockito.mock(Persister.class);
-        Mockito.when(persister.writeState(Mockito.any()))
-            .thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult(Errors.NONE)));
-        SharePartition sharePartition = SharePartitionBuilder.builder()
-            .withPersister(persister)
-            .withState(SharePartitionState.ACTIVE)
-            .build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-
-        sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 2,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.ACCEPT.id)))).join();
-
-        sharePartition.applyTxnMarker(100L, (short) 1, TransactionResult.COMMIT).join();
-        assertEquals(RecordState.TX_PENDING, sharePartition.cachedState().get(10L).batchState());
-        assertEquals(100L, sharePartition.cachedState().get(10L).batchStagedTxnOwnerId());
-        assertEquals((short) 2, sharePartition.cachedState().get(10L).batchStagedTxnOwnerEpoch());
-        Mockito.verify(persister, Mockito.times(1)).writeState(Mockito.any());
-    }
-
-    @Test
-    public void testStageTxnAcknowledgeRollsBackEarlierBatchesOnLaterBatchFailure() {
-        SharePartition sharePartition = SharePartitionBuilder.builder().withState(SharePartitionState.ACTIVE).build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-
-        CompletableFuture<Void> stage = sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(
-                new ShareAcknowledgementBatch(10, 12, List.of(AcknowledgeType.ACCEPT.id)),
-                new ShareAcknowledgementBatch(13, 14, List.of(AcknowledgeType.RELEASE.id))
-            ));
-
-        assertTrue(stage.isCompletedExceptionally());
-        Map<Long, InFlightState> offsetState = sharePartition.cachedState().get(10L).offsetState();
-        assertNotNull(offsetState);
-        for (long offset = 10L; offset <= 14L; offset++) {
-            assertEquals(RecordState.ACQUIRED, offsetState.get(offset).state());
-            assertEquals(-1L, offsetState.get(offset).stagedTxnOwnerId());
-        }
-    }
-
-    @Test
-    public void testRevertStagedTxnAcknowledgeRestoresAcquired() {
-        SharePartition sharePartition = SharePartitionBuilder.builder().withState(SharePartitionState.ACTIVE).build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-
-        sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.ACCEPT.id)))).join();
-        assertEquals(RecordState.TX_PENDING, sharePartition.cachedState().get(10L).batchState());
-
-        assertTrue(sharePartition.cachedState().get(10L).revertBatchStagedTxnAcknowledge(100L, (short) 1));
-        assertEquals(RecordState.ACQUIRED, sharePartition.cachedState().get(10L).batchState());
-        assertEquals(-1L, sharePartition.cachedState().get(10L).batchStagedTxnOwnerId());
-    }
-
-    @Test
-    public void testRevertStagedTxnAcknowledgeRejectsMismatchedTxnOwner() {
-        SharePartition sharePartition = SharePartitionBuilder.builder().withState(SharePartitionState.ACTIVE).build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-
-        sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.ACCEPT.id)))).join();
-
-        assertFalse(sharePartition.cachedState().get(10L).revertBatchStagedTxnAcknowledge(999L, (short) 1));
-        assertEquals(RecordState.TX_PENDING, sharePartition.cachedState().get(10L).batchState());
-    }
-
-    @Test
-    public void testApplyTxnMarkerForCommitRejectTransitionsToArchivedWhenDlqDisabled() {
-        SharePartition sharePartition = SharePartitionBuilder.builder().withState(SharePartitionState.ACTIVE).build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-
-        sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.REJECT.id)))).join();
-        assertEquals(RecordState.TX_PENDING, sharePartition.cachedState().get(10L).batchState());
-
-        sharePartition.applyTxnMarker(100L, (short) 1, TransactionResult.COMMIT);
-        assertTrue(sharePartition.cachedState().isEmpty());
-        assertEquals(15, sharePartition.startOffset());
-    }
-
-    @Test
-    public void testApplyTxnMarkerForCommitRejectArchivesAfterDlqWhenEnabled() throws Exception {
-        SharePartition sharePartition = SharePartitionBuilder.builder()
-            .withState(SharePartitionState.ACTIVE)
-            .withShareGroupDlqEnableSupplier(() -> true)
-            .build();
-        fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
-
-        sharePartition.stageTxnAcknowledge(MEMBER_ID, 100L, (short) 1,
-            List.of(new ShareAcknowledgementBatch(10, 14, List.of(AcknowledgeType.REJECT.id)))).join();
-        assertEquals(RecordState.TX_PENDING, sharePartition.cachedState().get(10L).batchState());
-
-        sharePartition.applyTxnMarker(100L, (short) 1, TransactionResult.COMMIT);
-        TestUtils.waitForCondition(sharePartition.cachedState()::isEmpty,
-            "Committed transactional reject should complete DLQ archive flow");
-        assertEquals(15, sharePartition.startOffset());
     }
 
     private static class SharePartitionBuilder {

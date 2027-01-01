@@ -54,15 +54,11 @@ import org.mockito.internal.stubbing.answers.CallsRealMethods;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.time.Duration;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -86,11 +82,11 @@ public class ClientTelemetryReporterTest {
     @BeforeEach
     public void setUp() {
         time = new MockTime();
-        clientTelemetryReporter = new ClientTelemetryReporter(time);
+        uuid = Uuid.randomUuid();
+        clientTelemetryReporter = new ClientTelemetryReporter(time, uuid);
         configs = new HashMap<>();
         metricsContext = new KafkaMetricsContext("test");
-        uuid = Uuid.randomUuid();
-        subscription = new ClientTelemetryReporter.ClientTelemetrySubscription(uuid, 1234, 20000,
+        subscription = new ClientTelemetryReporter.ClientTelemetrySubscription(1234, 20000,
             Collections.emptyList(), true, null);
     }
 
@@ -227,10 +223,11 @@ public class ClientTelemetryReporterTest {
         assertNotNull(requestOptional);
         assertTrue(requestOptional.isPresent());
         assertInstanceOf(GetTelemetrySubscriptionsRequest.class, requestOptional.get().build());
-        GetTelemetrySubscriptionsRequest request = (GetTelemetrySubscriptionsRequest) requestOptional.get().build();
+        // Built at v0, where the client instance ID is part of the body rather than the request header.
+        GetTelemetrySubscriptionsRequest request = (GetTelemetrySubscriptionsRequest) requestOptional.get().build((short) 0);
 
         GetTelemetrySubscriptionsRequest expectedResult = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(Uuid.ZERO_UUID), true).build();
+            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(uuid), true).build((short) 0);
 
         assertEquals(expectedResult.data(), request.data());
         assertEquals(ClientTelemetryState.SUBSCRIPTION_IN_PROGRESS, telemetrySender.state());
@@ -246,10 +243,10 @@ public class ClientTelemetryReporterTest {
         assertNotNull(requestOptional);
         assertTrue(requestOptional.isPresent());
         assertInstanceOf(GetTelemetrySubscriptionsRequest.class, requestOptional.get().build());
-        GetTelemetrySubscriptionsRequest request = (GetTelemetrySubscriptionsRequest) requestOptional.get().build();
+        GetTelemetrySubscriptionsRequest request = (GetTelemetrySubscriptionsRequest) requestOptional.get().build((short) 0);
 
         GetTelemetrySubscriptionsRequest expectedResult = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(subscription.clientInstanceId()), true).build();
+            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(uuid), true).build((short) 0);
 
         assertEquals(expectedResult.data(), request.data());
         assertEquals(ClientTelemetryState.SUBSCRIPTION_IN_PROGRESS, telemetrySender.state());
@@ -270,11 +267,11 @@ public class ClientTelemetryReporterTest {
         assertNotNull(requestOptional);
         assertTrue(requestOptional.isPresent());
         assertInstanceOf(PushTelemetryRequest.class, requestOptional.get().build());
-        PushTelemetryRequest request = (PushTelemetryRequest) requestOptional.get().build();
+        PushTelemetryRequest request = (PushTelemetryRequest) requestOptional.get().build((short) 0);
 
         PushTelemetryRequest expectedResult = new PushTelemetryRequest.Builder(
-            new PushTelemetryRequestData().setClientInstanceId(subscription.clientInstanceId())
-                .setSubscriptionId(subscription.subscriptionId()), true).build();
+            new PushTelemetryRequestData().setClientInstanceId(uuid)
+                .setSubscriptionId(subscription.subscriptionId()), true).build((short) 0);
 
         assertEquals(expectedResult.data(), request.data());
         assertEquals(ClientTelemetryState.PUSH_IN_PROGRESS, telemetrySender.state());
@@ -335,6 +332,65 @@ public class ClientTelemetryReporterTest {
         assertEquals(now + 1000, telemetrySender.lastRequestMs());
     }
 
+    @Test
+    public void testCreateRequestPushPayloadFailureRetriesOnNextInterval() {
+        clientTelemetryReporter.configure(configs);
+        clientTelemetryReporter.contextChange(metricsContext);
+
+        KafkaMetricsCollector failingCollector = Mockito.mock(KafkaMetricsCollector.class);
+        Mockito.doThrow(new RuntimeException("Error collecting metrics")).when(failingCollector).collect(any());
+        clientTelemetryReporter.metricsCollector(failingCollector);
+
+        ClientTelemetryReporter.DefaultClientTelemetrySender telemetrySender = (ClientTelemetryReporter.DefaultClientTelemetrySender) clientTelemetryReporter.telemetrySender();
+        assertTrue(telemetrySender.maybeSetState(ClientTelemetryState.SUBSCRIPTION_IN_PROGRESS));
+        assertTrue(telemetrySender.maybeSetState(ClientTelemetryState.PUSH_NEEDED));
+        telemetrySender.updateSubscriptionResult(subscription, time.milliseconds());
+
+        assertFalse(telemetrySender.createRequest().isPresent());
+        /*
+         No request was sent, so no response or failure callback can arrive to move the state on.
+         The sender must not be left in PUSH_IN_PROGRESS, otherwise timeToNextUpdate keeps
+         returning requestTimeoutMs and no telemetry request is ever made again.
+        */
+        assertEquals(ClientTelemetryState.PUSH_NEEDED, telemetrySender.state());
+        assertTrue(telemetrySender.enabled());
+
+        // The push is retried once the push interval elapses.
+        assertEquals(subscription.pushIntervalMs(), telemetrySender.timeToNextUpdate(100));
+        time.sleep(subscription.pushIntervalMs());
+        assertEquals(0, telemetrySender.timeToNextUpdate(100));
+
+        Mockito.reset(failingCollector);
+        Optional<AbstractRequest.Builder<?>> requestOptional = telemetrySender.createRequest();
+        assertTrue(requestOptional.isPresent());
+        assertInstanceOf(PushTelemetryRequest.class, requestOptional.get().build());
+        assertEquals(ClientTelemetryState.PUSH_IN_PROGRESS, telemetrySender.state());
+    }
+
+    @Test
+    public void testCreateRequestTerminatingPushPayloadFailure() {
+        clientTelemetryReporter.configure(configs);
+        clientTelemetryReporter.contextChange(metricsContext);
+
+        KafkaMetricsCollector failingCollector = Mockito.mock(KafkaMetricsCollector.class);
+        Mockito.doThrow(new RuntimeException("Error collecting metrics")).when(failingCollector).collect(any());
+        clientTelemetryReporter.metricsCollector(failingCollector);
+
+        ClientTelemetryReporter.DefaultClientTelemetrySender telemetrySender = (ClientTelemetryReporter.DefaultClientTelemetrySender) clientTelemetryReporter.telemetrySender();
+        assertTrue(telemetrySender.maybeSetState(ClientTelemetryState.SUBSCRIPTION_IN_PROGRESS));
+        assertTrue(telemetrySender.maybeSetState(ClientTelemetryState.TERMINATING_PUSH_NEEDED));
+        telemetrySender.updateSubscriptionResult(subscription, time.milliseconds());
+
+        assertFalse(telemetrySender.createRequest().isPresent());
+        // A terminating push can only transition to TERMINATED, and close() follows it, so
+        // remaining in TERMINATING_PUSH_IN_PROGRESS is expected rather than a stuck state.
+        assertEquals(ClientTelemetryState.TERMINATING_PUSH_IN_PROGRESS, telemetrySender.state());
+        assertTrue(telemetrySender.enabled());
+
+        telemetrySender.close();
+        assertEquals(ClientTelemetryState.TERMINATED, telemetrySender.state());
+    }
+
     @ParameterizedTest
     @EnumSource(CompressionType.class)
     public void testCreateRequestPushCompression(CompressionType compressionType) {
@@ -346,16 +402,17 @@ public class ClientTelemetryReporterTest {
         assertTrue(telemetrySender.maybeSetState(ClientTelemetryState.PUSH_NEEDED));
 
         ClientTelemetryReporter.ClientTelemetrySubscription subscription = new ClientTelemetryReporter.ClientTelemetrySubscription(
-            uuid, 1234, 20000, Collections.singletonList(compressionType), true, null);
+            1234, 20000, Collections.singletonList(compressionType), true, null);
         telemetrySender.updateSubscriptionResult(subscription, time.milliseconds());
 
         Optional<AbstractRequest.Builder<?>> requestOptional = telemetrySender.createRequest();
         assertNotNull(requestOptional);
         assertTrue(requestOptional.isPresent());
         assertInstanceOf(PushTelemetryRequest.class, requestOptional.get().build());
-        PushTelemetryRequest request = (PushTelemetryRequest) requestOptional.get().build();
+        // Built at v0, where the client instance ID is part of the body rather than the request header.
+        PushTelemetryRequest request = (PushTelemetryRequest) requestOptional.get().build((short) 0);
 
-        assertEquals(subscription.clientInstanceId(), request.data().clientInstanceId());
+        assertEquals(uuid, request.data().clientInstanceId());
         assertEquals(subscription.subscriptionId(), request.data().subscriptionId());
         assertEquals(compressionType.id, request.data().compressionType());
         assertEquals(ClientTelemetryState.PUSH_IN_PROGRESS, telemetrySender.state());
@@ -371,7 +428,7 @@ public class ClientTelemetryReporterTest {
         assertTrue(telemetrySender.maybeSetState(ClientTelemetryState.PUSH_NEEDED));
 
         ClientTelemetryReporter.ClientTelemetrySubscription subscription = new ClientTelemetryReporter.ClientTelemetrySubscription(
-            uuid, 1234, 20000, Collections.singletonList(CompressionType.GZIP), true, null);
+            1234, 20000, Collections.singletonList(CompressionType.GZIP), true, null);
         telemetrySender.updateSubscriptionResult(subscription, time.milliseconds());
 
         Compression.Builder<? extends Compression> failingCompression = compressionFailingWithIOException();
@@ -382,9 +439,10 @@ public class ClientTelemetryReporterTest {
             assertNotNull(requestOptional);
             assertTrue(requestOptional.isPresent());
             assertInstanceOf(PushTelemetryRequest.class, requestOptional.get().build());
-            PushTelemetryRequest request = (PushTelemetryRequest) requestOptional.get().build();
+            // Built at v0, where the client instance ID is part of the body rather than the request header.
+            PushTelemetryRequest request = (PushTelemetryRequest) requestOptional.get().build((short) 0);
 
-            assertEquals(subscription.clientInstanceId(), request.data().clientInstanceId());
+            assertEquals(uuid, request.data().clientInstanceId());
             assertEquals(subscription.subscriptionId(), request.data().subscriptionId());
             // CompressionType.NONE is used when compression fails.
             assertEquals(CompressionType.NONE.id, request.data().compressionType());
@@ -403,7 +461,7 @@ public class ClientTelemetryReporterTest {
 
         // Set up subscription with multiple compression types: GZIP -> LZ4 -> SNAPPY
         ClientTelemetryReporter.ClientTelemetrySubscription subscription = new ClientTelemetryReporter.ClientTelemetrySubscription(
-            uuid, 1234, 20000, List.of(CompressionType.GZIP, CompressionType.LZ4, CompressionType.SNAPPY), true, null);
+            1234, 20000, List.of(CompressionType.GZIP, CompressionType.LZ4, CompressionType.SNAPPY), true, null);
         telemetrySender.updateSubscriptionResult(subscription, time.milliseconds());
 
         try (MockedStatic<Compression> mockedCompression = Mockito.mockStatic(Compression.class, new CallsRealMethods())) {
@@ -480,7 +538,7 @@ public class ClientTelemetryReporterTest {
 
         // Set up subscription with ZSTD compression type
         ClientTelemetryReporter.ClientTelemetrySubscription subscription = new ClientTelemetryReporter.ClientTelemetrySubscription(
-            uuid, 1234, 20000, List.of(CompressionType.ZSTD, CompressionType.LZ4), true, null);
+            1234, 20000, List.of(CompressionType.ZSTD, CompressionType.LZ4), true, null);
         telemetrySender.updateSubscriptionResult(subscription, time.milliseconds());
 
         try (MockedStatic<Compression> mockedCompression = Mockito.mockStatic(Compression.class, new CallsRealMethods())) {
@@ -540,10 +598,8 @@ public class ClientTelemetryReporterTest {
         ClientTelemetryReporter.DefaultClientTelemetrySender telemetrySender = (ClientTelemetryReporter.DefaultClientTelemetrySender) clientTelemetryReporter.telemetrySender();
         assertTrue(telemetrySender.maybeSetState(ClientTelemetryState.SUBSCRIPTION_IN_PROGRESS));
 
-        Uuid clientInstanceId = Uuid.randomUuid();
         GetTelemetrySubscriptionsResponse response = new GetTelemetrySubscriptionsResponse(
             new GetTelemetrySubscriptionsResponseData()
-                .setClientInstanceId(clientInstanceId)
                 .setSubscriptionId(5678)
                 .setAcceptedCompressionTypes(Collections.singletonList(CompressionType.GZIP.id))
                 .setPushIntervalMs(20000)
@@ -554,7 +610,6 @@ public class ClientTelemetryReporterTest {
 
         ClientTelemetryReporter.ClientTelemetrySubscription subscription = telemetrySender.subscription();
         assertNotNull(subscription);
-        assertEquals(clientInstanceId, subscription.clientInstanceId());
         assertEquals(5678, subscription.subscriptionId());
         assertEquals(Collections.singletonList(CompressionType.GZIP), subscription.acceptedCompressionTypes());
         assertEquals(20000, subscription.pushIntervalMs());
@@ -562,14 +617,19 @@ public class ClientTelemetryReporterTest {
     }
 
     @Test
+    public void testReporterRejectsInvalidClientInstanceId() {
+        assertThrows(IllegalArgumentException.class, () -> new ClientTelemetryReporter(time, null));
+        assertThrows(IllegalArgumentException.class, () -> new ClientTelemetryReporter(time, Uuid.ZERO_UUID));
+        assertThrows(IllegalArgumentException.class, () -> new ClientTelemetryReporter(time, Uuid.ONE_UUID));
+    }
+
+    @Test
     public void testHandleResponseGetSubscriptionsWithoutMetrics() {
         ClientTelemetryReporter.DefaultClientTelemetrySender telemetrySender = (ClientTelemetryReporter.DefaultClientTelemetrySender) clientTelemetryReporter.telemetrySender();
         assertTrue(telemetrySender.maybeSetState(ClientTelemetryState.SUBSCRIPTION_IN_PROGRESS));
 
-        Uuid clientInstanceId = Uuid.randomUuid();
         GetTelemetrySubscriptionsResponse response = new GetTelemetrySubscriptionsResponse(
             new GetTelemetrySubscriptionsResponseData()
-                .setClientInstanceId(clientInstanceId)
                 .setSubscriptionId(5678)
                 .setAcceptedCompressionTypes(Collections.singletonList(CompressionType.GZIP.id))
                 .setPushIntervalMs(20000));
@@ -580,7 +640,6 @@ public class ClientTelemetryReporterTest {
 
         ClientTelemetryReporter.ClientTelemetrySubscription subscription = telemetrySender.subscription();
         assertNotNull(subscription);
-        assertEquals(clientInstanceId, subscription.clientInstanceId());
         assertEquals(5678, subscription.subscriptionId());
         assertEquals(Collections.singletonList(CompressionType.GZIP), subscription.acceptedCompressionTypes());
         assertEquals(20000, subscription.pushIntervalMs());
@@ -643,10 +702,8 @@ public class ClientTelemetryReporterTest {
         clientTelemetryReporter.metricsCollector(kafkaMetricsCollector);
         assertTrue(telemetrySender.maybeSetState(ClientTelemetryState.SUBSCRIPTION_IN_PROGRESS));
 
-        Uuid clientInstanceId = Uuid.randomUuid();
         GetTelemetrySubscriptionsResponse response = new GetTelemetrySubscriptionsResponse(
             new GetTelemetrySubscriptionsResponseData()
-                .setClientInstanceId(clientInstanceId)
                 .setSubscriptionId(15678)
                 .setAcceptedCompressionTypes(Collections.singletonList(CompressionType.ZSTD.id))
                 .setPushIntervalMs(10000)
@@ -658,7 +715,6 @@ public class ClientTelemetryReporterTest {
 
         ClientTelemetryReporter.ClientTelemetrySubscription responseSubscription = telemetrySender.subscription();
         assertNotNull(responseSubscription);
-        assertEquals(clientInstanceId, responseSubscription.clientInstanceId());
         assertEquals(15678, responseSubscription.subscriptionId());
         assertEquals(Collections.singletonList(CompressionType.ZSTD), responseSubscription.acceptedCompressionTypes());
         assertEquals(10000, responseSubscription.pushIntervalMs());
@@ -809,36 +865,6 @@ public class ClientTelemetryReporterTest {
         assertEquals(ClientTelemetryState.SUBSCRIPTION_NEEDED, telemetrySender.state());
         assertEquals(Integer.MAX_VALUE, telemetrySender.intervalMs());
         assertFalse(telemetrySender.enabled());
-    }
-
-    @Test
-    public void testClientInstanceId() throws InterruptedException {
-        ClientTelemetryReporter.DefaultClientTelemetrySender telemetrySender = (ClientTelemetryReporter.DefaultClientTelemetrySender) clientTelemetryReporter.telemetrySender();
-        assertTrue(telemetrySender.maybeSetState(ClientTelemetryState.SUBSCRIPTION_IN_PROGRESS));
-
-        CountDownLatch lock = new CountDownLatch(2);
-
-        AtomicReference<Optional<Uuid>> clientInstanceId = new AtomicReference<>();
-        new Thread(() -> {
-            try {
-                clientInstanceId.set(telemetrySender.clientInstanceId(Duration.ofMillis(10000)));
-            } finally {
-                lock.countDown();
-            }
-        }).start();
-
-        new Thread(() -> {
-            try {
-                telemetrySender.updateSubscriptionResult(subscription, time.milliseconds());
-            } finally {
-                lock.countDown();
-            }
-        }).start();
-
-        assertTrue(lock.await(2000, TimeUnit.MILLISECONDS));
-        assertNotNull(clientInstanceId.get());
-        assertTrue(clientInstanceId.get().isPresent());
-        assertEquals(uuid, clientInstanceId.get().get());
     }
 
     @Test

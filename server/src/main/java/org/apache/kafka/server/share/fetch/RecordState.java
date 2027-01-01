@@ -28,8 +28,7 @@ public enum RecordState {
     ACQUIRED((byte) 1),
     ACKNOWLEDGED((byte) 2),
     ARCHIVING((byte) 3),    // Per KIP-1191
-    ARCHIVED((byte) 4),
-    TX_PENDING((byte) 5);   // Per KIP-1289: staged into an open producer transaction
+    ARCHIVED((byte) 4);
 
     public final byte id;
 
@@ -63,19 +62,8 @@ public enum RecordState {
             throw new IllegalStateException("The state can only be transitioned to ACQUIRED from AVAILABLE");
         }
 
-        if (newState == TX_PENDING && this != ACQUIRED) {
-            throw new IllegalStateException("TX_PENDING can only be transitioned to from ACQUIRED");
-        }
-
-        if (this == TX_PENDING
-            && newState != ACKNOWLEDGED
-            && newState != AVAILABLE
-            && newState != ARCHIVING
-            && newState != ARCHIVED
-        ) {
-            throw new IllegalStateException("Invalid transition from TX_PENDING to " + newState);
-        }
-
+        // Either the transition is from Available -> Acquired or from Acquired -> Available/
+        // Acknowledged/Archived.
         return newState;
     }
 
@@ -86,7 +74,6 @@ public enum RecordState {
             case 2 -> ACKNOWLEDGED;
             case 3 -> ARCHIVING;
             case 4 -> ARCHIVED;
-            case 5 -> TX_PENDING;
             default -> throw new IllegalArgumentException("Unknown record state id: " + id);
         };
     }

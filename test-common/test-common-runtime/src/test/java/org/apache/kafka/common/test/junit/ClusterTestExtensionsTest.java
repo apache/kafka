@@ -25,7 +25,7 @@ import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.DescribeLogDirsResult;
-import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.admin.FinalizedVersionRange;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
@@ -42,14 +42,15 @@ import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.errors.ClusterAuthorizationException;
 import org.apache.kafka.common.errors.SaslAuthenticationException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
+import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.JaasUtils;
-import org.apache.kafka.common.test.api.AutoStart;
 import org.apache.kafka.common.test.api.ClusterConfig;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
+import org.apache.kafka.common.test.api.ClusterFeature;
 import org.apache.kafka.common.test.api.ClusterTemplate;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTestDefaults;
@@ -60,7 +61,10 @@ import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
 import org.apache.kafka.metadata.properties.MetaProperties;
 import org.apache.kafka.metadata.properties.MetaPropertiesEnsemble;
 import org.apache.kafka.metadata.properties.MetaPropertiesVersion;
+import org.apache.kafka.server.common.Feature;
 import org.apache.kafka.server.common.MetadataVersion;
+import org.apache.kafka.server.common.ShareVersion;
+import org.apache.kafka.server.common.TransactionVersion;
 
 import org.junit.jupiter.api.Assertions;
 
@@ -80,8 +84,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-
-import scala.jdk.javaapi.CollectionConverters;
 
 import static org.apache.kafka.clients.consumer.ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG;
 import static org.apache.kafka.clients.consumer.ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG;
@@ -106,7 +108,7 @@ public class ClusterTestExtensionsTest {
 
     private final ClusterInstance clusterInstance;
 
-    ClusterTestExtensionsTest(ClusterInstance clusterInstance) {     // Constructor injections
+    ClusterTestExtensionsTest(ClusterInstance clusterInstance) {
         this.clusterInstance = clusterInstance;
     }
 
@@ -218,13 +220,6 @@ public class ClusterTestExtensionsTest {
         }
     }
 
-    @ClusterTest(autoStart = AutoStart.NO)
-    public void testNoAutoStart() {
-        Assertions.assertThrows(RuntimeException.class, () -> clusterInstance.brokers().values().stream().map(KafkaBroker::socketServer).findFirst());
-        clusterInstance.start();
-        assertTrue(clusterInstance.brokers().values().stream().map(KafkaBroker::socketServer).findFirst().isPresent());
-    }
-
     @ClusterTest
     public void testDefaults(ClusterInstance clusterInstance) {
         assertEquals(MetadataVersion.latestTesting(), clusterInstance.config().metadataVersion());
@@ -278,8 +273,6 @@ public class ClusterTestExtensionsTest {
 
     @ClusterTest(types = {Type.CO_KRAFT, Type.KRAFT}, brokers = 4)
     public void testClusterAliveBrokers(ClusterInstance clusterInstance) throws Exception {
-        clusterInstance.waitForReadyBrokers();
-
         // Remove broker id 0
         clusterInstance.shutdownBroker(0);
         Assertions.assertFalse(clusterInstance.aliveBrokers().containsKey(0));
@@ -292,24 +285,18 @@ public class ClusterTestExtensionsTest {
     }
 
 
-    @ClusterTest(
-        types = {Type.CO_KRAFT, Type.KRAFT},
-        brokers = 4,
-        serverProperties = {
-            @ClusterConfigProperty(key = "log.initial.task.delay.ms", value = "100"),
-            @ClusterConfigProperty(key = "log.segment.delete.delay.ms", value = "1000")
-        }
-    )
-    public void testVerifyTopicDeletion(ClusterInstance clusterInstance) throws Exception {
+    @ClusterTest(types = {Type.CO_KRAFT, Type.KRAFT}, brokers = 4)
+    public void testDeleteTopic(ClusterInstance clusterInstance) throws Exception {
+        String testTopic = "testTopic";
+        clusterInstance.createTopic(testTopic, 1, (short) 1);
         try (Admin admin = clusterInstance.admin()) {
-            String testTopic = "testTopic";
-            admin.createTopics(List.of(new NewTopic(testTopic, 1, (short) 1)));
-            clusterInstance.waitTopicCreation(testTopic, 1);
-            admin.deleteTopics(List.of(testTopic));
-            clusterInstance.waitTopicDeletion(testTopic);
+            clusterInstance.deleteTopic(testTopic);
             Assertions.assertTrue(admin.listTopics().listings().get().stream().noneMatch(
                     topic -> topic.name().equals(testTopic)
             ));
+
+            assertInstanceOf(UnknownTopicOrPartitionException.class,
+                assertThrows(RuntimeException.class, () -> clusterInstance.deleteTopic("non-existent-topic")).getCause());
         }
     }
 
@@ -318,8 +305,8 @@ public class ClusterTestExtensionsTest {
         String topic = "topic";
         String key = "key";
         String value = "value";
-        try (Admin adminClient = cluster.admin();
-             Producer<String, String> producer = cluster.producer(Map.of(
+        cluster.createTopic(topic, 1, (short) 1);
+        try (Producer<String, String> producer = cluster.producer(Map.of(
                  ACKS_CONFIG, "all",
                  KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName(),
                  VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName()));
@@ -327,7 +314,6 @@ public class ClusterTestExtensionsTest {
                  KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName(),
                  VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName()))
         ) {
-            adminClient.createTopics(Set.of(new NewTopic(topic, 1, (short) 1)));
             assertNotNull(producer);
             assertNotNull(consumer);
             producer.send(new ProducerRecord<>(topic, key, value));
@@ -351,11 +337,10 @@ public class ClusterTestExtensionsTest {
         String topic = "topic";
         byte[] key = "key".getBytes(StandardCharsets.UTF_8);
         byte[] value = "value".getBytes(StandardCharsets.UTF_8);
-        try (Admin adminClient = cluster.admin();
-             Producer<byte[], byte[]> producer = cluster.producer();
+        cluster.createTopic(topic, 1, (short) 1);
+        try (Producer<byte[], byte[]> producer = cluster.producer();
              Consumer<byte[], byte[]> consumer = cluster.consumer()
         ) {
-            adminClient.createTopics(Set.of(new NewTopic(topic, 1, (short) 1)));
             assertNotNull(producer);
             assertNotNull(consumer);
             producer.send(new ProducerRecord<>(topic, key, value));
@@ -382,14 +367,10 @@ public class ClusterTestExtensionsTest {
     @ClusterTest(types = {Type.CO_KRAFT, Type.KRAFT}, brokers = 1)
     public void testBrokerRestart(ClusterInstance cluster) throws ExecutionException, InterruptedException {
         final String topicName = "topic";
-        try (Admin admin = cluster.admin();
-             Producer<String, String> producer = cluster.producer(Map.of(
+        cluster.createTopic(topicName, 1, (short) 1);
+        try (Producer<String, String> producer = cluster.producer(Map.of(
                  ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName(),
                  ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName()))) {
-            admin.createTopics(List.of(new NewTopic(topicName, 1, (short) 1))).all().get();
-
-            cluster.waitTopicCreation(topicName, 1);
-
             cluster.brokers().values().forEach(broker -> {
                 broker.shutdown();
                 broker.awaitShutdown();
@@ -552,7 +533,7 @@ public class ClusterTestExtensionsTest {
 
     private static void assertSecurityProtocol(ClusterInstance clusterInstance, SecurityProtocol saslPlaintext, String message) {
         clusterInstance.aliveBrokers().values().forEach(broker -> {
-            List<Endpoint> endpoints = CollectionConverters.asJava(broker.config().dataPlaneListeners());
+            List<Endpoint> endpoints = broker.config().dataPlaneListeners();
             assertTrue(
                     endpoints.stream().anyMatch(ep -> ep.securityProtocol() == saslPlaintext),
                     message
@@ -596,6 +577,15 @@ public class ClusterTestExtensionsTest {
                 () -> admin.describeAcls(AclBindingFilter.ANY).values().get()
             );
             assertInstanceOf(SaslAuthenticationException.class, exception.getCause());
+        }
+    }
+
+    @ClusterTest(features = {@ClusterFeature(feature = Feature.TRANSACTION_VERSION, version = 1)})
+    public void testDefaultFeatureLevelsFitSpecifiedLevels(ClusterInstance clusterInstance) throws Exception {
+        try (Admin admin = clusterInstance.admin()) {
+            Map<String, FinalizedVersionRange> features = admin.describeFeatures().featureMetadata().get().finalizedFeatures();
+            assertEquals(1, features.get(TransactionVersion.FEATURE_NAME).maxVersionLevel());
+            assertEquals(2, features.get(ShareVersion.FEATURE_NAME).maxVersionLevel());
         }
     }
 

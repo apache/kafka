@@ -31,6 +31,10 @@
     // DeliveryCompleteCount was added in Apache Kafka 4.2 (KIP-1226).
     { "name": "DeliveryCompleteCount", "type": "int32", "versions": "0+", "taggedVersions": "0+", "tag": 0, "default": "-1",
       "about": "The number of offsets greater than or equal to share-partition start offset for which delivery has been completed." },
+    { "name": "StateIncarnationId", "type": "uuid", "versions": "0+", "taggedVersions": "0+", "tag": 1,
+      "about": "The identity of the logical share state." },
+    { "name": "WriterGeneration", "type": "uuid", "versions": "0+", "taggedVersions": "0+", "tag": 2,
+      "about": "The current writer generation for this share-partition." },
     { "name": "CreateTimestamp", "type": "int64", "versions": "0+",
       "about": "The time at which the state was created." },
     { "name": "WriteTimestamp", "type": "int64", "versions": "0+",
@@ -44,15 +48,8 @@
       { "name": "DeliveryState", "type": "int8", "versions": "0+",
         "about": "The delivery state - 0:Available,2:Acked,4:Archived." },
       { "name": "DeliveryCount", "type": "int16", "versions": "0+",
-        "about": "The delivery count." },
-      { "name": "StagedProducerId", "type": "int64", "versions": "0+", "taggedVersions": "0+", "tag": 0, "default": "-1",
-        "about": "The producer id for a pending transactional share acknowledgement, or -1 if none." },
-      { "name": "StagedProducerEpoch", "type": "int16", "versions": "0+", "taggedVersions": "0+", "tag": 1, "default": "-1",
-        "about": "The producer epoch for a pending transactional share acknowledgement, or -1 if none." },
-      { "name": "StagedAckType", "type": "int8", "versions": "0+", "taggedVersions": "0+", "tag": 2, "default": "-1",
-        "about": "The acknowledgement type staged by the pending transaction, or -1 if none." },
-      { "name": "StagedDeliveryState", "type": "int8", "versions": "0+", "taggedVersions": "0+", "tag": 3, "default": "-1",
-        "about": "The delivery state to apply if the pending transaction commits, or -1 if none." }
+        "about": "The delivery count." }
     ]}
   ]
 }
+

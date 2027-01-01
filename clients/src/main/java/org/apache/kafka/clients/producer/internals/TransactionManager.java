@@ -18,26 +18,22 @@ package org.apache.kafka.clients.producer.internals;
 
 import org.apache.kafka.clients.ApiVersions;
 import org.apache.kafka.clients.ClientResponse;
+import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.Metadata;
 import org.apache.kafka.clients.NodeApiVersions;
 import org.apache.kafka.clients.RequestCompletionHandler;
 import org.apache.kafka.clients.consumer.CommitFailedException;
 import org.apache.kafka.clients.consumer.ConsumerGroupMetadata;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
-import org.apache.kafka.clients.consumer.ShareAcknowledgementBatch;
-import org.apache.kafka.clients.consumer.ShareAcknowledgements;
-import org.apache.kafka.clients.consumer.ShareGroupMetadata;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Node;
-import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.AuthenticationException;
 import org.apache.kafka.common.errors.ClusterAuthorizationException;
 import org.apache.kafka.common.errors.GroupAuthorizationException;
-import org.apache.kafka.common.errors.InvalidMetadataException;
 import org.apache.kafka.common.errors.InvalidPidMappingException;
 import org.apache.kafka.common.errors.InvalidProducerEpochException;
 import org.apache.kafka.common.errors.InvalidTxnStateException;
@@ -58,11 +54,6 @@ import org.apache.kafka.common.message.InitProducerIdRequestData;
 import org.apache.kafka.common.message.TxnOffsetCommitRequestData;
 import org.apache.kafka.common.message.TxnOffsetCommitRequestData.TxnOffsetCommitRequestTopic;
 import org.apache.kafka.common.message.TxnOffsetCommitResponseData;
-import org.apache.kafka.common.message.TxnShareAcknowledgeRequestData;
-import org.apache.kafka.common.message.TxnShareAcknowledgeRequestData.TxnShareAcknowledgeBatch;
-import org.apache.kafka.common.message.TxnShareAcknowledgeRequestData.TxnShareAcknowledgePartition;
-import org.apache.kafka.common.message.TxnShareAcknowledgeRequestData.TxnShareAcknowledgeTopic;
-import org.apache.kafka.common.message.TxnShareAcknowledgeResponseData;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.internal.RecordBatch;
@@ -84,15 +75,14 @@ import org.apache.kafka.common.requests.TransactionResult;
 import org.apache.kafka.common.requests.TxnOffsetCommitRequest;
 import org.apache.kafka.common.requests.TxnOffsetCommitRequest.CommittedOffset;
 import org.apache.kafka.common.requests.TxnOffsetCommitResponse;
-import org.apache.kafka.common.requests.TxnShareAcknowledgeRequest;
-import org.apache.kafka.common.requests.TxnShareAcknowledgeResponse;
+import org.apache.kafka.common.utils.internals.ExponentialBackoff;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.common.utils.internals.ProducerIdAndEpoch;
 
 import org.slf4j.Logger;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -100,12 +90,13 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
+import java.util.Objects;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.PriorityQueue;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.function.Supplier;
 
 /**
@@ -123,9 +114,6 @@ public class TransactionManager {
     private final TxnPartitionMap txnPartitionMap;
 
     private final Map<TopicPartition, CommittedOffset> pendingTxnOffsetCommits;
-
-    // Pending transactional share-group acks staged awaiting commit/abort marker (KIP-1289).
-    private final Map<TopicIdPartition, List<ShareAcknowledgementBatch>> pendingTxnShareAcks;
 
     // If a batch bound for a partition expired locally after being sent at least once, the partition is considered
     // to have an unresolved state. We keep track of such partitions here, and cannot assign any more sequence numbers
@@ -147,11 +135,27 @@ public class TransactionManager {
     private final Set<TopicPartition> pendingPartitionsInTransaction;
     private final Set<TopicPartition> partitionsInTransaction;
     private PendingStateTransition pendingTransition;
+    private ShareTransactionRegistration shareTransactionRegistration;
+    private ShareTransactionState shareTransactionState;
+    private long shareTransactionSequence;
+    private final ArrayDeque<Runnable> shareTransactionCallbacks = new ArrayDeque<>();
+    private final Object shareTransactionCallbackLock = new Object();
 
     // This is used by the TxnRequestHandlers to control how long to back off before a given request is retried.
     // For instance, this value is lowered by the AddPartitionsToTxnHandler when it receives a CONCURRENT_TRANSACTIONS
     // error for the first AddPartitionsRequest in a transaction.
     private final long retryBackoffMs;
+
+    // Delays the coordinator lookups that follow repeated failed connections to a known coordinator, or connections
+    // that dropped a request in flight to it. Without it, a producer that can reach some broker but not its
+    // coordinator repeats the lookup as fast as the broker answers it.
+    private final ExponentialBackoff coordinatorLookupBackoff;
+    // Number of times a coordinator connection failed since a coordinator last returned a response. The
+    // transaction and group coordinators share it, so a response from either one resets the backoff for both.
+    private int coordinatorConnectionFailures = 0;
+    // Earliest time at which the coordinator lookup that follows the last failed coordinator connection may be sent,
+    // or 0 if at most one coordinator connection failed since a coordinator last returned a response.
+    private long coordinatorLookupNotBeforeMs = 0;
 
     // The retryBackoff is overridden to the following value if the first AddPartitions receives a
     // CONCURRENT_TRANSACTIONS error.
@@ -234,8 +238,7 @@ public class TransactionManager {
         SEND("send"),
         BEGIN_TRANSACTION("beginTransaction"),
         PREPARE_TRANSACTION("prepareTransaction"),
-        SEND_OFFSETS_TO_TRANSACTION("sendOffsetsToTransaction"),
-        SEND_SHARE_ACKNOWLEDGEMENTS_TO_TRANSACTION("sendShareAcknowledgementsToTransaction");
+        SEND_OFFSETS_TO_TRANSACTION("sendOffsetsToTransaction");
         
         final String displayName;
 
@@ -256,6 +259,18 @@ public class TransactionManager {
                               final ApiVersions apiVersions,
                               final Metadata metadata,
                               final boolean enable2PC) {
+        this(logContext, transactionalId, transactionTimeoutMs, retryBackoffMs,
+            CommonClientConfigs.DEFAULT_RETRY_BACKOFF_MAX_MS, apiVersions, metadata, enable2PC);
+    }
+
+    public TransactionManager(final LogContext logContext,
+                              final String transactionalId,
+                              final int transactionTimeoutMs,
+                              final long retryBackoffMs,
+                              final long retryBackoffMaxMs,
+                              final ApiVersions apiVersions,
+                              final Metadata metadata,
+                              final boolean enable2PC) {
         this.producerIdAndEpoch = ProducerIdAndEpoch.NONE;
         this.transactionalId = transactionalId;
         this.log = logContext.logger(TransactionManager.class);
@@ -267,10 +282,14 @@ public class TransactionManager {
         this.partitionsInTransaction = new HashSet<>();
         this.pendingRequests = new PriorityQueue<>(10, Comparator.comparingInt(o -> o.priority().priority));
         this.pendingTxnOffsetCommits = new HashMap<>();
-        this.pendingTxnShareAcks = new HashMap<>();
         this.partitionsWithUnresolvedSequences = new HashMap<>();
         this.partitionsToRewriteSequences = new HashSet<>();
         this.retryBackoffMs = retryBackoffMs;
+        this.coordinatorLookupBackoff = new ExponentialBackoff(
+            retryBackoffMs,
+            CommonClientConfigs.RETRY_BACKOFF_EXP_BASE,
+            retryBackoffMaxMs,
+            CommonClientConfigs.RETRY_BACKOFF_JITTER);
         this.txnPartitionMap = new TxnPartitionMap(logContext);
         this.apiVersions = apiVersions;
         this.metadata = metadata;
@@ -347,6 +366,9 @@ public class TransactionManager {
         boolean keepPreparedTxn
     ) {
         maybeFailWithError();
+        if (keepPreparedTxn && shareTransactionRegistration != null) {
+            throw new IllegalStateException("Prepared transactions cannot be restored with a share consumer bound");
+        }
 
         boolean isEpochBump = producerIdAndEpoch != ProducerIdAndEpoch.NONE;
         return handleCachedTransactionRequestResult(() -> {
@@ -368,7 +390,10 @@ public class TransactionManager {
                     .setEnable2Pc(enable2PC)
                     .setKeepPreparedTxn(keepPreparedTxn);
 
-            InitProducerIdHandler handler = new InitProducerIdHandler(new InitProducerIdRequest.Builder(requestData),
+            // Use unstable API version when 2PC features are enabled (requires InitProducerId v6)
+            boolean enableUnstableLastVersion = enable2PC || keepPreparedTxn;
+            InitProducerIdHandler handler = new InitProducerIdHandler(
+                    new InitProducerIdRequest.Builder(requestData, enableUnstableLastVersion),
                     isEpochBump);
             enqueueRequest(handler);
             return handler.result;
@@ -385,17 +410,239 @@ public class TransactionManager {
     /**
      * Prepare a transaction for a two-phase commit.
      * This transitions the transaction to the PREPARED_TRANSACTION state.
-     * The preparedTxnState is set with the current transaction owner fence.
+     * The preparedTxnState is set with the current producer ID and epoch.
      */
     public synchronized void prepareTransaction() {
         ensureTransactional();
         throwIfPendingState(TransactionOperation.PREPARE_TRANSACTION);
         maybeFailWithError();
+        ensureNoShareTransactionParticipant();
         transitionTo(State.PREPARED_TRANSACTION);
         this.preparedTxnState = new ProducerIdAndEpoch(
             this.producerIdAndEpoch.producerId,
             this.producerIdAndEpoch.epoch
         );
+    }
+
+    public synchronized void ensureNoShareTransactionParticipant() {
+        if (shareTransactionRegistration != null) {
+            throw new IllegalStateException("Transactions cannot be prepared with a share consumer bound");
+        }
+    }
+
+    public synchronized ShareTransactionParticipant.Registration registerShareTransactionParticipant(
+        ShareTransactionParticipant participant,
+        Runnable wakeup
+    ) {
+        ensureTransactional();
+        maybeFailWithError();
+        Objects.requireNonNull(participant, "participant cannot be null");
+        Objects.requireNonNull(wakeup, "wakeup cannot be null");
+        if (shareTransactionRegistration != null && !shareTransactionRegistration.closed) {
+            if (shareTransactionRegistration.participant == participant) {
+                return shareTransactionRegistration;
+            }
+            throw new IllegalStateException("Only one share consumer can be bound to a producer");
+        }
+        if (hasOngoingTransaction() || isPrepared() || currentState == State.INITIALIZING) {
+            throw new IllegalStateException("A share consumer cannot be bound while a transaction is active");
+        }
+        shareTransactionRegistration = new ShareTransactionRegistration(participant, wakeup);
+        return shareTransactionRegistration;
+    }
+
+    public void runShareTransactionCallbacks() {
+        synchronized (shareTransactionCallbackLock) {
+            drainShareTransactionCallbacks();
+        }
+    }
+
+    private void drainShareTransactionCallbacks() {
+        List<Runnable> callbacks;
+        synchronized (this) {
+            if (shareTransactionState != null && currentState == State.COMMITTING_TRANSACTION
+                && shareTransactionState.pendingReservations == 0 && !shareTransactionState.stageStarted) {
+                ShareTransactionState transaction = shareTransactionState;
+                transaction.stageStarted = true;
+                transactionStarted = true;
+                shareTransactionCallbacks.add(() -> stageShareTransaction(transaction));
+            }
+            if (shareTransactionCallbacks.isEmpty()) {
+                return;
+            }
+            callbacks = new ArrayList<>(shareTransactionCallbacks);
+            shareTransactionCallbacks.clear();
+        }
+        for (Runnable callback : callbacks) {
+            try {
+                callback.run();
+            } catch (RuntimeException e) {
+                log.warn("Share transaction participant callback failed", e);
+            }
+        }
+    }
+
+    /**
+     * Applications abort the transaction when they catch a KafkaException.
+     */
+    private static KafkaException stagingException(Throwable error) {
+        return error instanceof KafkaException ? (KafkaException) error : new KafkaException("Share acknowledgement staging failed", error);
+    }
+
+    private void stageShareTransaction(ShareTransactionState transaction) {
+        try {
+            CompletableFuture<Void> result = Objects.requireNonNull(
+                transaction.registration.participant.stage(transaction.context), "stage future cannot be null");
+            result.whenComplete((ignored, error) -> {
+                synchronized (TransactionManager.this) {
+                    if (shareTransactionState == transaction) {
+                        transaction.stageCompleted = true;
+                        if (error != null && !hasFatalError()) {
+                            RuntimeException exception = stagingException(error instanceof CompletionException ? error.getCause() : error);
+                            if (exception instanceof InvalidProducerEpochException) {
+                                exception = Errors.PRODUCER_FENCED.exception();
+                            }
+                            maybeTransitionToErrorState(exception);
+                        }
+                    }
+                }
+                transaction.registration.wakeup.run();
+            });
+        } catch (RuntimeException e) {
+            synchronized (this) {
+                if (shareTransactionState == transaction && !hasFatalError()) {
+                    transaction.stageCompleted = true;
+                    maybeTransitionToErrorState(stagingException(e));
+                }
+            }
+            transaction.registration.wakeup.run();
+        }
+    }
+
+    private synchronized void completeShareTransaction(ShareTransactionParticipant.Outcome outcome, RuntimeException exception) {
+        if (shareTransactionState != null) {
+            ShareTransactionState transaction = shareTransactionState;
+            shareTransactionState = null;
+            shareTransactionCallbacks.add(() -> transaction.registration.participant.complete(transaction.context, outcome, exception));
+        }
+        if (shareTransactionRegistration != null && shareTransactionRegistration.closed) {
+            shareTransactionRegistration = null;
+        }
+    }
+
+    private synchronized void cancelShareTransactionReservations() {
+        if (shareTransactionState != null) {
+            shareTransactionState.reservationsCancelled = true;
+            shareTransactionState.pendingReservations = 0;
+        }
+    }
+
+    private final class ShareTransactionRegistration implements ShareTransactionParticipant.Registration {
+        private final ShareTransactionParticipant participant;
+        private final Runnable wakeup;
+        private boolean closed;
+
+        private ShareTransactionRegistration(ShareTransactionParticipant participant, Runnable wakeup) {
+            this.participant = participant;
+            this.wakeup = wakeup;
+        }
+
+        @Override
+        public ShareTransactionParticipant.Reservation reserve() {
+            synchronized (TransactionManager.this) {
+                ensureTransactional();
+                throwIfPendingState(TransactionOperation.SEND);
+                maybeFailWithError();
+                if (closed || shareTransactionRegistration != this) {
+                    throw new IllegalStateException("The share consumer binding has been closed");
+                }
+                if (currentState != State.IN_TRANSACTION) {
+                    throw new IllegalStateException("Share acknowledgements require an open transaction");
+                }
+                if (!isTransactionV2Enabled()) {
+                    throw new UnsupportedVersionException("Transactional share acknowledgements require transaction version 2");
+                }
+                if (shareTransactionState == null) {
+                    shareTransactionState = new ShareTransactionState(this, new ShareTransactionParticipant.TransactionContext(
+                        transactionalId, producerIdAndEpoch.producerId, producerIdAndEpoch.epoch, ++shareTransactionSequence));
+                }
+                shareTransactionState.pendingReservations++;
+                return new ShareTransactionReservation(shareTransactionState);
+            }
+        }
+
+        @Override
+        public void close() {
+            synchronized (TransactionManager.this) {
+                closed = true;
+                if (shareTransactionRegistration == this) {
+                    cancelShareTransactionReservations();
+                }
+                if (shareTransactionRegistration == this && shareTransactionState != null
+                    && !shareTransactionState.stageCompleted && !hasError()) {
+                    transitionToAbortableError(new KafkaException("The share consumer closed before acknowledgement staging completed"));
+                }
+                if (shareTransactionState == null && shareTransactionRegistration == this) {
+                    shareTransactionRegistration = null;
+                }
+            }
+            wakeup.run();
+        }
+    }
+
+    private final class ShareTransactionReservation implements ShareTransactionParticipant.Reservation {
+        private final ShareTransactionState transaction;
+        private boolean completed;
+
+        private ShareTransactionReservation(ShareTransactionState transaction) {
+            this.transaction = transaction;
+        }
+
+        @Override
+        public ShareTransactionParticipant.TransactionContext transaction() {
+            return transaction.context;
+        }
+
+        @Override
+        public void complete() {
+            finish(null);
+        }
+
+        @Override
+        public void fail(RuntimeException exception) {
+            finish(Objects.requireNonNull(exception, "exception cannot be null"));
+        }
+
+        private void finish(RuntimeException exception) {
+            synchronized (TransactionManager.this) {
+                if (completed) {
+                    return;
+                }
+                completed = true;
+                if (shareTransactionState != transaction || transaction.reservationsCancelled) {
+                    throw new IllegalStateException("The acknowledgement transaction is no longer active");
+                }
+                transaction.pendingReservations--;
+                if (exception != null && !hasFatalError()) {
+                    maybeTransitionToErrorState(exception);
+                }
+            }
+            transaction.registration.wakeup.run();
+        }
+    }
+
+    private static final class ShareTransactionState {
+        private final ShareTransactionRegistration registration;
+        private final ShareTransactionParticipant.TransactionContext context;
+        private int pendingReservations;
+        private boolean reservationsCancelled;
+        private boolean stageStarted;
+        private boolean stageCompleted;
+
+        private ShareTransactionState(ShareTransactionRegistration registration, ShareTransactionParticipant.TransactionContext context) {
+            this.registration = registration;
+            this.context = context;
+        }
     }
 
     public synchronized TransactionalRequestResult beginCommit() {
@@ -411,6 +658,7 @@ public class TransactionManager {
             if (currentState != State.ABORTABLE_ERROR)
                 maybeFailWithError();
             transitionTo(State.ABORTING_TRANSACTION);
+            cancelShareTransactionReservations();
 
             // We're aborting the transaction, so there should be no need to add new partitions
             newPartitionsInTransaction.clear();
@@ -480,44 +728,6 @@ public class TransactionManager {
 
         enqueueRequest(handler);
         return handler.result;
-    }
-
-    public synchronized TransactionalRequestResult sendShareAcknowledgementsToTransaction(
-            final ShareAcknowledgements acknowledgements,
-            final ShareGroupMetadata groupMetadata) {
-        ensureTransactional();
-        throwIfPendingState(TransactionOperation.SEND_SHARE_ACKNOWLEDGEMENTS_TO_TRANSACTION);
-        maybeFailWithError();
-
-        if (currentState != State.IN_TRANSACTION) {
-            throw new IllegalStateException("Cannot send share acknowledgements if a transaction is not in progress " +
-                "(currentState= " + currentState + ")");
-        }
-
-        if (!isTransactionV2Enabled()) {
-            TransactionalRequestResult result = new TransactionalRequestResult("sendShareAcknowledgementsToTransaction");
-            result.fail(new UnsupportedVersionException("Transactional share acknowledgements require transaction.version 2 or newer."));
-            return result;
-        }
-
-        log.debug("Begin staging share acks {} for share group {} to transaction", acknowledgements, groupMetadata);
-        if (acknowledgements.acknowledgements().isEmpty()) {
-            TransactionalRequestResult result = new TransactionalRequestResult("sendShareAcknowledgementsToTransaction");
-            result.done();
-            return result;
-        }
-
-        TransactionalRequestResult result = new TransactionalRequestResult("sendShareAcknowledgementsToTransaction");
-        AtomicInteger remainingRequests = new AtomicInteger(acknowledgements.acknowledgements().size());
-        acknowledgements.acknowledgements().forEach((topicIdPartition, partitionAcknowledgements) ->
-            enqueueRequest(txnShareAcknowledgeHandler(
-                result,
-                Collections.singletonMap(topicIdPartition, partitionAcknowledgements),
-                groupMetadata,
-                topicIdPartition.topicPartition(),
-                remainingRequests)));
-        transactionStarted = true;
-        return result;
     }
 
     public synchronized void maybeAddPartition(TopicPartition topicPartition) {
@@ -627,6 +837,7 @@ public class TransactionManager {
     synchronized void transitionToFatalError(RuntimeException exception) {
         log.info("Transiting to fatal error state due to {}", exception.toString());
         transitionTo(State.FATAL_ERROR, exception);
+        completeShareTransaction(ShareTransactionParticipant.Outcome.UNKNOWN, exception);
 
         if (pendingTransition != null) {
             pendingTransition.result.fail(exception);
@@ -911,6 +1122,15 @@ public class TransactionManager {
         return txnPartitionMap.getOrCreate(topicPartition).hasInflightBatches();
     }
 
+    /**
+     * Returns true if sending another new batch to the partition could push its oldest in-flight batch out of the
+     * broker's deduplication window. Every batch sent after the oldest in-flight batch may be appended before that
+     * batch is retried, so at most {@code RecordBatch.NUM_BATCHES_RETAINED_PER_PRODUCER - 1} of them may exist at any time.
+     */
+    synchronized boolean wouldExceedBrokerDeduplicationWindow(TopicPartition topicPartition) {
+        return txnPartitionMap.numBatchesAheadOfOldestInflight(topicPartition) >= RecordBatch.NUM_BATCHES_RETAINED_PER_PRODUCER - 1;
+    }
+
     synchronized boolean hasStaleProducerIdAndEpoch(TopicPartition topicPartition) {
         return !producerIdAndEpoch.equals(txnPartitionMap.getOrCreate(topicPartition).producerIdAndEpoch());
     }
@@ -986,7 +1206,7 @@ public class TransactionManager {
             return null;
 
         // Do not send the EndTxn until all batches have been flushed
-        if (nextRequestHandler.isEndTxn() && hasIncompleteBatches)
+        if (nextRequestHandler.isEndTxn() && (hasIncompleteBatches || hasIncompleteShareAcknowledgements()))
             return null;
 
         pendingRequests.poll();
@@ -1022,6 +1242,11 @@ public class TransactionManager {
         enqueueRequest(request);
     }
 
+    private synchronized boolean hasIncompleteShareAcknowledgements() {
+        return shareTransactionState != null && (shareTransactionState.pendingReservations > 0
+            || (currentState == State.COMMITTING_TRANSACTION && !shareTransactionState.stageCompleted));
+    }
+
     synchronized void authenticationFailed(AuthenticationException e) {
         for (TxnRequestHandler request : pendingRequests)
             request.fatalError(e);
@@ -1034,6 +1259,10 @@ public class TransactionManager {
 
     synchronized void close() {
         KafkaException shutdownException = new KafkaException("The producer closed forcefully");
+        if (shareTransactionRegistration != null) {
+            shareTransactionRegistration.closed = true;
+        }
+        completeShareTransaction(ShareTransactionParticipant.Outcome.UNKNOWN, shutdownException);
         pendingRequests.forEach(handler ->
                 handler.fatalError(shutdownException));
         if (pendingTransition != null) {
@@ -1054,6 +1283,48 @@ public class TransactionManager {
 
     void lookupCoordinator(TxnRequestHandler request) {
         lookupCoordinator(request.coordinatorType(), request.coordinatorKey());
+    }
+
+    /**
+     * Looks up the coordinator of {@code request} again after it could not be connected to, did not become ready
+     * within the request timeout, or disconnected while {@code request} was in flight.
+     *
+     * <p>The first failure since a coordinator last returned a response does not delay the lookup, so a coordinator
+     * that moved is found again at once. After every further failure, the lookup request is enqueued at once, but
+     * must not be sent before {@link #coordinatorLookupBackoffRemainingMs(long)} has passed, as
+     * {@link #nextRequest(boolean)} does not check it. The delay starts at {@code retry.backoff.ms} and grows
+     * exponentially with jitter up to {@code retry.backoff.max.ms}, until a coordinator returns a response.
+     */
+    synchronized void lookupCoordinatorAfterConnectionFailure(TxnRequestHandler request, long currentTimeMs) {
+        coordinatorConnectionFailures++;
+        if (coordinatorConnectionFailures == 1) {
+            log.debug("Connection to the {} coordinator {} failed, will look it up again",
+                request.coordinatorType(), coordinator(request.coordinatorType()));
+            lookupCoordinator(request);
+            return;
+        }
+        // The second failure is the first one that is backed off, so it uses the initial backoff
+        long backoffMs = coordinatorLookupBackoff.backoff(coordinatorConnectionFailures - 2);
+        coordinatorLookupNotBeforeMs = currentTimeMs + backoffMs;
+        log.debug("Connection to the {} coordinator {} failed, will look it up again in {} ms",
+            request.coordinatorType(), coordinator(request.coordinatorType()), backoffMs);
+        lookupCoordinator(request);
+    }
+
+    /**
+     * Returns how long the next request must still wait before it is sent if it is a coordinator lookup, until the
+     * backoff that followed the last failed coordinator connection has passed, or 0 otherwise.
+     */
+    long coordinatorLookupBackoffRemainingMs(long currentTimeMs) {
+        // Only a transactional producer looks up coordinators, so an idempotent producer does not take the lock
+        if (!isTransactional())
+            return 0;
+        synchronized (this) {
+            // Coordinator lookups have the highest priority, so a pending one is always at the head of the queue
+            if (coordinatorLookupNotBeforeMs == 0 || !(pendingRequests.peek() instanceof FindCoordinatorHandler))
+                return 0;
+            return Math.max(0, coordinatorLookupNotBeforeMs - currentTimeMs);
+        }
     }
 
     void setInFlightCorrelationId(int correlationId) {
@@ -1444,6 +1715,8 @@ public class TransactionManager {
     }
 
     private void resetTransactionState() {
+        completeShareTransaction(currentState == State.COMMITTING_TRANSACTION
+            ? ShareTransactionParticipant.Outcome.COMMITTED : ShareTransactionParticipant.Outcome.ABORTED, lastError);
         if (clientSideEpochBumpRequired) {
             transitionTo(State.INITIALIZING);
         } else {
@@ -1455,7 +1728,6 @@ public class TransactionManager {
         newPartitionsInTransaction.clear();
         pendingPartitionsInTransaction.clear();
         partitionsInTransaction.clear();
-        pendingTxnShareAcks.clear();
         preparedTxnState = ProducerIdAndEpoch.NONE;
     }
 
@@ -1528,7 +1800,7 @@ public class TransactionManager {
                 if (response.wasDisconnected()) {
                     log.debug("Disconnected from {}. Will retry.", response.destination());
                     if (this.needsCoordinator())
-                        lookupCoordinator(this.coordinatorType(), this.coordinatorKey());
+                        lookupCoordinatorAfterConnectionFailure(this, response.receivedTimeMs());
                     reenqueue();
                 } else if (response.versionMismatch() != null) {
                     fatalError(response.versionMismatch());
@@ -1536,6 +1808,10 @@ public class TransactionManager {
                     log.trace("Received transactional response {} for request {}", response.responseBody(),
                             requestBuilder());
                     synchronized (TransactionManager.this) {
+                        if (needsCoordinator()) {
+                            coordinatorConnectionFailures = 0;
+                            coordinatorLookupNotBeforeMs = 0;
+                        }
                         handleResponse(response.responseBody());
                     }
                 } else {
@@ -1554,10 +1830,6 @@ public class TransactionManager {
 
         String coordinatorKey() {
             return transactionalId;
-        }
-
-        TopicPartition targetTopicPartition() {
-            return null;
         }
 
         void setRetry() {
@@ -1614,21 +1886,25 @@ public class TransactionManager {
             Errors error = initProducerIdResponse.error();
 
             if (error == Errors.NONE) {
+                ProducerIdAndEpoch producerIdAndEpoch = new ProducerIdAndEpoch(initProducerIdResponse.data().producerId(),
+                        initProducerIdResponse.data().producerEpoch());
+                setProducerIdAndEpoch(producerIdAndEpoch);
+                // If this is a transaction with keepPreparedTxn=true, transition directly
+                // to PREPARED_TRANSACTION state IFF there is an ongoing transaction.
                 if (builder.data.keepPreparedTxn() &&
                     initProducerIdResponse.data().ongoingTxnProducerId() != RecordBatch.NO_PRODUCER_ID
                 ) {
-                    ProducerIdAndEpoch producerIdAndEpoch = new ProducerIdAndEpoch(
+                    transitionTo(State.PREPARED_TRANSACTION);
+                    // Update the preparedTxnState with the ongoing pid and epoch from the response.
+                    // This will be used to complete the transaction later.
+                    TransactionManager.this.preparedTxnState = new ProducerIdAndEpoch(
                         initProducerIdResponse.data().ongoingTxnProducerId(),
                         initProducerIdResponse.data().ongoingTxnProducerEpoch()
                     );
-                    setProducerIdAndEpoch(producerIdAndEpoch);
-                    transitionTo(State.PREPARED_TRANSACTION);
-                    TransactionManager.this.preparedTxnState = producerIdAndEpoch;
+                    // Set transactionStarted to true because there is an ongoing transaction
+                    // on the server that needs to be completed with EndTxn.
                     transactionStarted = true;
                 } else {
-                    ProducerIdAndEpoch producerIdAndEpoch = new ProducerIdAndEpoch(initProducerIdResponse.data().producerId(),
-                            initProducerIdResponse.data().producerEpoch());
-                    setProducerIdAndEpoch(producerIdAndEpoch);
                     transitionTo(State.READY);
                 }
                 lastError = null;
@@ -2099,155 +2375,6 @@ public class TransactionManager {
         }
     }
 
-    private TxnShareAcknowledgeHandler txnShareAcknowledgeHandler(
-            TransactionalRequestResult result,
-            Map<TopicIdPartition, List<ShareAcknowledgementBatch>> acknowledgements,
-            ShareGroupMetadata groupMetadata,
-            TopicPartition targetTopicPartition,
-            AtomicInteger remainingRequests) {
-        pendingTxnShareAcks.putAll(acknowledgements);
-
-        List<TxnShareAcknowledgeTopic> topics = new ArrayList<>();
-        Map<String, TxnShareAcknowledgeTopic> topicMap = new HashMap<>();
-
-        for (Map.Entry<TopicIdPartition, List<ShareAcknowledgementBatch>> entry : acknowledgements.entrySet()) {
-            TopicIdPartition tip = entry.getKey();
-            String topicId = tip.topicId().toString();
-
-            TxnShareAcknowledgeTopic topic = topicMap.computeIfAbsent(topicId, k -> {
-                TxnShareAcknowledgeTopic t = new TxnShareAcknowledgeTopic().setTopicId(tip.topicId());
-                topics.add(t);
-                return t;
-            });
-
-            List<TxnShareAcknowledgeBatch> batches = new ArrayList<>();
-            for (ShareAcknowledgementBatch b : entry.getValue()) {
-                batches.add(new TxnShareAcknowledgeBatch()
-                    .setFirstOffset(b.firstOffset())
-                    .setLastOffset(b.lastOffset())
-                    .setAcknowledgeTypes(b.acknowledgeTypes()));
-            }
-
-            TxnShareAcknowledgePartition partition = new TxnShareAcknowledgePartition()
-                .setPartitionIndex(tip.partition())
-                .setAcknowledgementBatches(batches);
-            topic.partitions().add(partition);
-        }
-
-        TxnShareAcknowledgeRequestData data = new TxnShareAcknowledgeRequestData()
-            .setTransactionalId(transactionalId)
-            .setGroupId(groupMetadata.groupId())
-            .setProducerId(producerIdAndEpoch.producerId)
-            .setProducerEpoch(producerIdAndEpoch.epoch)
-            .setMemberId(groupMetadata.memberId())
-            .setMemberEpoch(groupMetadata.memberEpoch())
-            .setTopics(topics);
-
-        TxnShareAcknowledgeRequest.Builder builder = new TxnShareAcknowledgeRequest.Builder(data);
-        return new TxnShareAcknowledgeHandler(result, builder, acknowledgements.keySet(), targetTopicPartition, remainingRequests);
-    }
-
-    private class TxnShareAcknowledgeHandler extends TxnRequestHandler {
-        private final TxnShareAcknowledgeRequest.Builder builder;
-        private final Set<TopicIdPartition> topicIdPartitions;
-        private final TopicPartition targetTopicPartition;
-        private final AtomicInteger remainingRequests;
-
-        private TxnShareAcknowledgeHandler(TransactionalRequestResult result,
-                                           TxnShareAcknowledgeRequest.Builder builder,
-                                           Set<TopicIdPartition> topicIdPartitions,
-                                           TopicPartition targetTopicPartition,
-                                           AtomicInteger remainingRequests) {
-            super(result);
-            this.builder = builder;
-            this.topicIdPartitions = topicIdPartitions;
-            this.targetTopicPartition = targetTopicPartition;
-            this.remainingRequests = remainingRequests;
-        }
-
-        @Override
-        TxnShareAcknowledgeRequest.Builder requestBuilder() {
-            return builder;
-        }
-
-        @Override
-        Priority priority() {
-            return Priority.ADD_PARTITIONS_OR_OFFSETS;
-        }
-
-        @Override
-        FindCoordinatorRequest.CoordinatorType coordinatorType() {
-            return null;
-        }
-
-        @Override
-        TopicPartition targetTopicPartition() {
-            return targetTopicPartition;
-        }
-
-        @Override
-        public void handleResponse(AbstractResponse response) {
-            TxnShareAcknowledgeResponse txnShareAckResponse = (TxnShareAcknowledgeResponse) response;
-            Errors topLevelError = Errors.forCode(txnShareAckResponse.data().errorCode());
-            Errors error = topLevelError == Errors.NONE ?
-                firstPartitionError(txnShareAckResponse).orElse(Errors.NONE) :
-                topLevelError;
-
-            log.debug("Received TxnShareAcknowledge response for share group {}: errorCode={}",
-                builder.data.groupId(), error);
-
-            if (error == Errors.NONE) {
-                topicIdPartitions.forEach(pendingTxnShareAcks::remove);
-                if (remainingRequests.decrementAndGet() == 0) {
-                    result.done();
-                }
-            } else if (error.exception() instanceof RetriableException) {
-                if (error.exception() instanceof InvalidMetadataException || error == Errors.UNKNOWN_TOPIC_ID) {
-                    metadata.requestUpdate(false);
-                }
-                reenqueue();
-            } else if (error == Errors.GROUP_AUTHORIZATION_FAILED) {
-                abortableError(GroupAuthorizationException.forGroupId(builder.data.groupId()));
-            } else if (error == Errors.TRANSACTION_ABORTABLE) {
-                abortableError(error.exception());
-            } else if (error == Errors.INVALID_RECORD_STATE) {
-                abortableError(error.exception());
-            } else if (error == Errors.INVALID_REQUEST) {
-                // The acknowledgement payload was rejected by the broker (for example an ack type
-                // that is not valid inside a transaction). The transaction must be aborted, but the
-                // producer itself is still usable.
-                abortableError(error.exception());
-            } else if (error == Errors.UNSUPPORTED_VERSION) {
-                fatalError(new UnsupportedVersionException("Transactional share acknowledgement requires "
-                    + "share.version=3 and transaction.version=2 to be finalized on the cluster."));
-            } else if (error == Errors.UNKNOWN_MEMBER_ID
-                    || error == Errors.GROUP_ID_NOT_FOUND
-                    || error == Errors.STALE_MEMBER_EPOCH) {
-                abortableError(new CommitFailedException("Transactional share acknowledgement failed " +
-                    "due to share group membership mismatch: " + error.exception().getMessage()));
-            } else if (error == Errors.INVALID_PRODUCER_EPOCH
-                    || error == Errors.PRODUCER_FENCED) {
-                fatalError(Errors.PRODUCER_FENCED.exception());
-            } else if (error == Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED) {
-                fatalError(error.exception());
-            } else {
-                fatalError(new KafkaException("Unexpected error in TxnShareAcknowledgeResponse: " + error.message()));
-            }
-        }
-
-        private Optional<Errors> firstPartitionError(TxnShareAcknowledgeResponse response) {
-            for (TxnShareAcknowledgeResponseData.TxnShareAcknowledgeTopicResponse topicResponse : response.data().responses()) {
-                for (TxnShareAcknowledgeResponseData.TxnShareAcknowledgePartitionResponse partitionResponse : topicResponse.partitions()) {
-                    Errors error = Errors.forCode(partitionResponse.errorCode());
-                    if (error != Errors.NONE) {
-                        return Optional.of(error);
-                    }
-                }
-            }
-            return Optional.empty();
-        }
-    }
-
     private static final class PendingStateTransition {
         private final TransactionalRequestResult result;
         private final State state;
@@ -2265,11 +2392,11 @@ public class TransactionManager {
     }
 
     /**
-     * Returns a ProducerIdAndEpoch object containing Kafka's transaction owner ID and epoch
+     * Returns a ProducerIdAndEpoch object containing the producer ID and epoch
      * of the ongoing transaction.
      * This is used when preparing a transaction for a two-phase commit.
      *
-     * @return a ProducerIdAndEpoch with the current transaction owner ID and epoch.
+     * @return a ProducerIdAndEpoch with the current producer ID and epoch.
      */
     public ProducerIdAndEpoch preparedTransactionState() {
         return this.preparedTxnState;

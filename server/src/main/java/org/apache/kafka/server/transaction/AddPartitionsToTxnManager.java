@@ -24,20 +24,16 @@ import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.internals.Topic;
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTopic;
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTopicCollection;
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTransaction;
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTransactionCollection;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData;
-import org.apache.kafka.common.message.ValidateShareGroupMemberRequestData;
 import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AddPartitionsToTxnRequest;
 import org.apache.kafka.common.requests.AddPartitionsToTxnResponse;
 import org.apache.kafka.common.requests.MetadataResponse;
-import org.apache.kafka.common.requests.ValidateShareGroupMemberRequest;
-import org.apache.kafka.common.requests.ValidateShareGroupMemberResponse;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.metadata.MetadataCache;
+import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.config.AbstractKafkaConfig;
 import org.apache.kafka.server.metrics.KafkaMetricsGroup;
 import org.apache.kafka.server.util.InterBrokerSendThread;
@@ -50,13 +46,11 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Queue;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -127,7 +121,7 @@ public class AddPartitionsToTxnManager extends InterBrokerSendThread {
      * comes in, one request will be in the map and one will return to the producer with a response depending on the epoch.
      */
     public record TransactionDataAndCallbacks(
-            AddPartitionsToTxnTransactionCollection transactionData,
+            Map<String, AddPartitionsToTxnTransaction> transactionData,
             Map<String, AppendCallback> callbacks,
             Map<String, Long> startTimeMs,
             TransactionSupportedOperation transactionSupportedOperation) { }
@@ -199,7 +193,7 @@ public class AddPartitionsToTxnManager extends InterBrokerSendThread {
         }
 
         private Map<TopicPartition, Errors> buildErrorMap(String transactionalId, short errorCode) {
-            AddPartitionsToTxnTransaction transactionData = transactionDataAndCallbacks.transactionData.find(transactionalId);
+            AddPartitionsToTxnTransaction transactionData = transactionDataAndCallbacks.transactionData.get(transactionalId);
             return topicPartitionsToError(transactionData, Errors.forCode(errorCode));
         }
 
@@ -216,38 +210,6 @@ public class AddPartitionsToTxnManager extends InterBrokerSendThread {
     private final ListenerName interBrokerListenerName;
     private final Set<Node> inflightNodes = new HashSet<>();
     private final Map<Node, TransactionDataAndCallbacks> nodesToTransactions = new HashMap<>();
-    private final Queue<RequestAndCompletionHandler> memberValidationRequests = new ConcurrentLinkedQueue<>();
-
-    public CompletableFuture<Errors> validateShareGroupMember(
-        String groupId,
-        String memberId,
-        int memberEpoch,
-        int groupPartition
-    ) {
-        Optional<Node> node = metadataCache.getPartitionLeaderEndpoint(
-            Topic.GROUP_METADATA_TOPIC_NAME, groupPartition, interBrokerListenerName);
-        if (node.isEmpty() || node.get().id() == MetadataResponse.NO_LEADER_ID) {
-            return CompletableFuture.completedFuture(Errors.COORDINATOR_NOT_AVAILABLE);
-        }
-        CompletableFuture<Errors> future = new CompletableFuture<>();
-        memberValidationRequests.add(new RequestAndCompletionHandler(time.milliseconds(), node.get(),
-            new ValidateShareGroupMemberRequest.Builder(new ValidateShareGroupMemberRequestData()
-                .setGroupId(groupId).setMemberId(memberId).setMemberEpoch(memberEpoch)),
-            response -> {
-                if (response.authenticationException() != null) {
-                    future.complete(Errors.COORDINATOR_NOT_AVAILABLE);
-                } else if (response.versionMismatch() != null) {
-                    future.complete(Errors.UNSUPPORTED_VERSION);
-                } else if (response.wasDisconnected() || response.wasTimedOut()) {
-                    future.complete(Errors.NETWORK_EXCEPTION);
-                } else {
-                    Errors error = Errors.forCode(((ValidateShareGroupMemberResponse) response.responseBody()).data().errorCode());
-                    future.complete(error == Errors.CLUSTER_AUTHORIZATION_FAILED ? Errors.COORDINATOR_NOT_AVAILABLE : error);
-                }
-            }));
-        wakeup();
-        return future;
-    }
 
     // For compatibility - this metrics group was previously defined within
     // a Scala class named `kafka.server.AddPartitionsToTxnManager`
@@ -280,22 +242,17 @@ public class AddPartitionsToTxnManager extends InterBrokerSendThread {
             callback.complete(topicPartitions.stream().collect(
                     Collectors.toMap(Function.identity(), tp -> Errors.COORDINATOR_NOT_AVAILABLE)));
         } else {
-            AddPartitionsToTxnTopicCollection topicCollection = new AddPartitionsToTxnTopicCollection();
-            topicPartitions.forEach(tp -> {
-                var toTxnTopic = topicCollection.find(tp.topic());
-                if (toTxnTopic == null) {
-                    toTxnTopic = new AddPartitionsToTxnTopic().setName(tp.topic());
-                    topicCollection.add(toTxnTopic);
-                }
-                toTxnTopic.partitions().add(tp.partition());
-            });
+            Map<String, AddPartitionsToTxnTopic> topics = new LinkedHashMap<>();
+            topicPartitions.forEach(tp ->
+                topics.computeIfAbsent(tp.topic(), name -> new AddPartitionsToTxnTopic().setName(name))
+                    .partitions().add(tp.partition()));
 
             AddPartitionsToTxnTransaction transactionData = new AddPartitionsToTxnTransaction()
                     .setTransactionalId(transactionalId)
                     .setProducerId(producerId)
                     .setProducerEpoch(producerEpoch)
                     .setVerifyOnly(!transactionSupportedOperation.supportsEpochBump)
-                    .setTopics(topicCollection);
+                    .setTopics(new ArrayList<>(topics.values()));
 
             addTxnData(coordinator.get(), transactionData, callback, transactionSupportedOperation);
         }
@@ -311,12 +268,12 @@ public class AddPartitionsToTxnManager extends InterBrokerSendThread {
             // Check if we have already had either node or individual transaction. Add the Node if it isn't there.
             TransactionDataAndCallbacks existingNodeAndTransactionData = nodesToTransactions.computeIfAbsent(node,
                     ignored -> new TransactionDataAndCallbacks(
-                            new AddPartitionsToTxnTransactionCollection(1),
+                            new LinkedHashMap<>(),
                             new HashMap<>(),
                             new HashMap<>(),
                             transactionSupportedOperation));
 
-            AddPartitionsToTxnTransaction existingTransactionData = existingNodeAndTransactionData.transactionData.find(transactionData.transactionalId());
+            AddPartitionsToTxnTransaction existingTransactionData = existingNodeAndTransactionData.transactionData.get(transactionData.transactionalId());
 
             // There are 3 cases if we already have existing data
             // 1. Incoming data has a higher epoch -- return INVALID_PRODUCER_EPOCH for existing data since it is fenced
@@ -327,7 +284,7 @@ public class AddPartitionsToTxnManager extends InterBrokerSendThread {
                     Errors error = (existingTransactionData.producerEpoch() < transactionData.producerEpoch())
                             ? Errors.INVALID_PRODUCER_EPOCH : Errors.NETWORK_EXCEPTION;
                     AppendCallback oldCallback = existingNodeAndTransactionData.callbacks.get(transactionData.transactionalId());
-                    existingNodeAndTransactionData.transactionData.remove(transactionData);
+                    existingNodeAndTransactionData.transactionData.remove(transactionData.transactionalId());
                     sendCallback(oldCallback, topicPartitionsToError(existingTransactionData, error), existingNodeAndTransactionData.startTimeMs.get(transactionData.transactionalId()));
                 } else {
                     // If the incoming transactionData's epoch is lower, we can return with INVALID_PRODUCER_EPOCH immediately.
@@ -336,7 +293,7 @@ public class AddPartitionsToTxnManager extends InterBrokerSendThread {
                 }
             }
 
-            existingNodeAndTransactionData.transactionData.add(transactionData);
+            existingNodeAndTransactionData.transactionData.put(transactionData.transactionalId(), transactionData);
             existingNodeAndTransactionData.callbacks.put(transactionData.transactionalId(), callback);
             existingNodeAndTransactionData.startTimeMs.put(transactionData.transactionalId(), curTime);
             wakeup();
@@ -366,29 +323,37 @@ public class AddPartitionsToTxnManager extends InterBrokerSendThread {
     @Override
     public Collection<RequestAndCompletionHandler> generateRequests() {
         // build and add requests to the queue
-        List<RequestAndCompletionHandler> list = new ArrayList<>();
-        RequestAndCompletionHandler validationRequest;
-        while ((validationRequest = memberValidationRequests.poll()) != null) {
-            list.add(validationRequest);
-        }
+        List<Map.Entry<Node, TransactionDataAndCallbacks>> toSend = new ArrayList<>();
         var currentTimeMs = time.milliseconds();
         synchronized (nodesToTransactions) {
             var iter = nodesToTransactions.entrySet().iterator();
             while (iter.hasNext()) {
                 var entry = iter.next();
                 var node = entry.getKey();
-                var transactionDataAndCallbacks = entry.getValue();
                 if (!inflightNodes.contains(node)) {
-                    list.add(new RequestAndCompletionHandler(
-                            currentTimeMs,
-                            node,
-                            AddPartitionsToTxnRequest.Builder.forBroker(transactionDataAndCallbacks.transactionData()),
-                            new AddPartitionsToTxnHandler(node, transactionDataAndCallbacks)
-                    ));
+                    toSend.add(Map.entry(node, entry.getValue()));
                     inflightNodes.add(node);
                     iter.remove();
                 }
             }
+        }
+        if (toSend.isEmpty()) {
+            return List.of();
+        }
+        // The metadata version is unknown until the first metadata image is loaded.
+        var requestHeaderVersion = metadataCache.maybeMetadataVersion()
+                .orElse(MetadataVersion.MINIMUM_VERSION)
+                .addPartitionsToTxnRequestHeaderVersion();
+        List<RequestAndCompletionHandler> list = new ArrayList<>();
+        for (var entry : toSend) {
+            var node = entry.getKey();
+            var transactionDataAndCallbacks = entry.getValue();
+            list.add(new RequestAndCompletionHandler(
+                    currentTimeMs,
+                    node,
+                    AddPartitionsToTxnRequest.Builder.forBroker(new ArrayList<>(transactionDataAndCallbacks.transactionData().values()), requestHeaderVersion),
+                    new AddPartitionsToTxnHandler(node, transactionDataAndCallbacks)
+            ));
         }
         return list;
     }

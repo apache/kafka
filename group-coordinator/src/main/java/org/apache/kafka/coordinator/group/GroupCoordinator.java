@@ -53,7 +53,6 @@ import org.apache.kafka.common.message.SyncGroupRequestData;
 import org.apache.kafka.common.message.SyncGroupResponseData;
 import org.apache.kafka.common.message.TxnOffsetCommitRequestData;
 import org.apache.kafka.common.message.TxnOffsetCommitResponseData;
-import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.TransactionResult;
 import org.apache.kafka.common.utils.internals.BufferSupplier;
 import org.apache.kafka.coordinator.group.streams.StreamsGroupHeartbeatResult;
@@ -78,7 +77,7 @@ public interface GroupCoordinator {
      * Heartbeat to a Consumer Group.
      *
      * @param context           The request context.
-     * @param request           The ConsumerGroupHeartbeatResponse data.
+     * @param request           The ConsumerGroupHeartbeatRequest data.
      *
      * @return  A future yielding the response.
      *          The error code(s) of the response are set to indicate the error(s) occurred during the execution.
@@ -92,7 +91,7 @@ public interface GroupCoordinator {
      * Heartbeat to a Streams Group.
      *
      * @param context           The request context.
-     * @param request           The StreamsGroupHeartbeatResponseData data.
+     * @param request           The StreamsGroupHeartbeatRequest data.
      *
      * @return  A future yielding the response together with internal topics to create.
      *          The error code(s) of the response are set to indicate the error(s) occurred during the execution.
@@ -127,7 +126,7 @@ public interface GroupCoordinator {
      * Heartbeat to a Share Group.
      *
      * @param context           The request context.
-     * @param request           The ShareGroupHeartbeatResponse data.
+     * @param request           The ShareGroupHeartbeatRequest data.
      *
      * @return  A future yielding the response.
      *          The error code(s) of the response are set to indicate the error(s) occurred during the execution.
@@ -138,28 +137,11 @@ public interface GroupCoordinator {
     );
 
     /**
-     * Validates that a share group member id and member epoch are current.
-     *
-     * @param context       The request context.
-     * @param groupId       The share group id.
-     * @param memberId      The share group member id.
-     * @param memberEpoch   The share group member epoch.
-     *
-     * @return A future yielding the validation error, or NONE when the member is valid.
-     */
-    CompletableFuture<Errors> validateShareGroupMember(
-        AuthorizableRequestContext context,
-        String groupId,
-        String memberId,
-        int memberEpoch
-    );
-
-    /**
      * Join a Classic Group.
      *
      * @param context           The request context.
      * @param request           The JoinGroupRequest data.
-     * @param bufferSupplier    The buffer supplier tight to the request thread.
+     * @param bufferSupplier    The buffer supplier tied to the request thread.
      *
      * @return  A future yielding the response.
      *          The error code(s) of the response are set to indicate the error(s) occurred during the execution.
@@ -175,7 +157,7 @@ public interface GroupCoordinator {
      *
      * @param context           The coordinator request context.
      * @param request           The SyncGroupRequest data.
-     * @param bufferSupplier    The buffer supplier tight to the request thread.
+     * @param bufferSupplier    The buffer supplier tied to the request thread.
      *
      * @return  A future yielding the response.
      *          The error code(s) of the response are set to indicate the error(s) occurred during the execution.
@@ -218,7 +200,7 @@ public interface GroupCoordinator {
      * List Groups.
      *
      * @param context           The coordinator request context.
-     * @param request           The ListGroupRequest data.
+     * @param request           The ListGroupsRequest data.
      *
      * @return  A future yielding the response.
      *          The error code(s) of the response are set to indicate the error(s) occurred during the execution.
@@ -294,6 +276,7 @@ public interface GroupCoordinator {
      * @param context     The request context.
      * @param groupId     The group id.
      * @param requestData The AlterShareGroupOffsetsRequest data.
+     *
      * @return A future yielding the results or an exception.
      */
     CompletableFuture<AlterShareGroupOffsetsResponseData> alterShareGroupOffsets(
@@ -307,7 +290,7 @@ public interface GroupCoordinator {
      *
      * @param context           The request context.
      * @param groupIds          The group ids.
-     * @param bufferSupplier    The buffer supplier tight to the request thread.
+     * @param bufferSupplier    The buffer supplier tied to the request thread.
      *
      * @return  A future yielding the results.
      *          The error codes of the results are set to indicate the errors occurred during the execution.
@@ -323,6 +306,9 @@ public interface GroupCoordinator {
      *
      * @param context           The request context.
      * @param request           The OffsetFetchRequestGroup request.
+     * @param requireStable     Whether the fetch waits for the offsets already written to the log
+     *                          to be committed, and returns the UNSTABLE_OFFSET_COMMIT error for
+     *                          the partitions with pending transactional offsets.
      *
      * @return  A future yielding the results.
      *          The error codes of the results are set to indicate the errors occurred during the execution.
@@ -336,7 +322,7 @@ public interface GroupCoordinator {
     /**
      * Describe the Share Group Offsets for a given group.
      *
-     * @param context           The request context
+     * @param context           The request context.
      * @param request           The DescribeShareGroupOffsetsRequestGroup request.
      *
      * @return  A future yielding the results.
@@ -350,7 +336,7 @@ public interface GroupCoordinator {
     /**
      * Describe all Share Group Offsets for a given group.
      *
-     * @param context           The request context
+     * @param context           The request context.
      * @param request           The DescribeShareGroupOffsetsRequestGroup request.
      *
      * @return  A future yielding the results.
@@ -364,8 +350,8 @@ public interface GroupCoordinator {
     /**
      * Delete the Share Group Offsets for a given group.
      *
-     * @param context           The request context
-     * @param request           The DeleteShareGroupOffsetsRequestGroup request.
+     * @param context           The request context.
+     * @param request           The DeleteShareGroupOffsetsRequest data.
      *
      * @return  A future yielding the results.
      *          The error codes of the response are set to indicate the errors occurred during the execution.
@@ -380,7 +366,7 @@ public interface GroupCoordinator {
      *
      * @param context           The request context.
      * @param request           The OffsetCommitRequest data.
-     * @param bufferSupplier    The buffer supplier tight to the request thread.
+     * @param bufferSupplier    The buffer supplier tied to the request thread.
      *
      * @return  A future yielding the response.
      *          The error code(s) of the response are set to indicate the error(s) occurred during the execution.
@@ -395,8 +381,8 @@ public interface GroupCoordinator {
      * Commit transactional offsets for a given Group.
      *
      * @param context           The request context.
-     * @param request           The TnxOffsetCommitRequest data.
-     * @param bufferSupplier    The buffer supplier tight to the request thread.
+     * @param request           The TxnOffsetCommitRequest data.
+     * @param bufferSupplier    The buffer supplier tied to the request thread.
      *
      * @return  A future yielding the response.
      *          The error code(s) of the response are set to indicate the error(s) occurred during the execution.
@@ -412,7 +398,7 @@ public interface GroupCoordinator {
      *
      * @param context           The request context.
      * @param request           The OffsetDeleteRequest data.
-     * @param bufferSupplier    The buffer supplier tight to the request thread.
+     * @param bufferSupplier    The buffer supplier tied to the request thread.
      *
      * @return  A future yielding the response.
      *          The error code(s) of the response are set to indicate the error(s) occurred during the execution.
@@ -505,6 +491,7 @@ public interface GroupCoordinator {
      * Return the configuration of the provided group.
      *
      * @param groupId       The group id.
+     *
      * @return The group config.
      */
     Optional<GroupConfig> groupConfig(String groupId);
@@ -513,7 +500,7 @@ public interface GroupCoordinator {
      * Update the configuration of the provided group.
      *
      * @param groupId           The group id.
-     * @param newGroupConfig    The new group config
+     * @param newGroupConfig    The new group config.
      */
     void updateGroupConfig(String groupId, Properties newGroupConfig);
 

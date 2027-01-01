@@ -18,8 +18,6 @@ package org.apache.kafka.clients.producer;
 
 import org.apache.kafka.clients.consumer.ConsumerGroupMetadata;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
-import org.apache.kafka.clients.consumer.ShareAcknowledgements;
-import org.apache.kafka.clients.consumer.ShareGroupMetadata;
 import org.apache.kafka.clients.producer.internals.FutureRecordMetadata;
 import org.apache.kafka.clients.producer.internals.ProduceRequestResult;
 import org.apache.kafka.common.Cluster;
@@ -111,8 +109,10 @@ public class MockProducer<K, V> implements Producer<K, V> {
      *        {@link #send(ProducerRecord) send()} to complete the call and unblock the {@link
      *        java.util.concurrent.Future Future&lt;RecordMetadata&gt;} that is returned.
      * @param partitioner The partition strategy
-     * @param keySerializer The serializer for key that implements {@link Serializer}.
-     * @param valueSerializer The serializer for value that implements {@link Serializer}.
+     * @param keySerializer The serializer for key that implements {@link Serializer}. Can be null, in which case
+     *        keys are not serialized.
+     * @param valueSerializer The serializer for value that implements {@link Serializer}. Can be null, in which case
+     *        values are not serialized.
      */
     public MockProducer(final Cluster cluster,
                         final boolean autoComplete,
@@ -214,22 +214,14 @@ public class MockProducer<K, V> implements Producer<K, V> {
     }
 
     @Override
-    public void sendShareAcknowledgementsToTransaction(
-            ShareAcknowledgements acknowledgements,
-            ShareGroupMetadata groupMetadata) throws ProducerFencedException {
-        verifyNotClosed();
-        verifyNotFenced();
-        verifyTransactionsInitialized();
-        verifyTransactionInFlight();
-    }
-
-    @Override
     public PreparedTxnState prepareTransaction() throws ProducerFencedException {
         verifyNotClosed();
         verifyNotFenced();
         verifyTransactionsInitialized();
         verifyTransactionInFlight();
         
+        // Return a new PreparedTxnState with mock values for producerId and epoch
+        // Using 1000L and (short)1 as arbitrary values for a valid PreparedTxnState
         return new PreparedTxnState(1000L, (short) 1);
     }
 
@@ -288,6 +280,8 @@ public class MockProducer<K, V> implements Producer<K, V> {
             throw new IllegalStateException("There is no prepared transaction to complete.");
         }
 
+        // For testing purposes, we'll consider a prepared state with producerId=1000L and epoch=1 as valid
+        // This should match what's returned in prepareTransaction()
         PreparedTxnState currentState = new PreparedTxnState(1000L, (short) 1);
         
         if (currentState.equals(preparedTxnState)) {
@@ -353,9 +347,11 @@ public class MockProducer<K, V> implements Producer<K, V> {
         if (!this.cluster.partitionsForTopic(record.topic()).isEmpty())
             partition = partition(record, this.cluster);
         else {
-            //just to throw ClassCastException if serializers are not the proper ones to serialize key/value
-            keySerializer.serialize(record.topic(), new RecordHeaders(), record.key());
-            valueSerializer.serialize(record.topic(), new RecordHeaders(), record.value());
+            // Validate serializers if they are set
+            if (keySerializer != null)
+                keySerializer.serialize(record.topic(), new RecordHeaders(), record.key());
+            if (valueSerializer != null)
+                valueSerializer.serialize(record.topic(), new RecordHeaders(), record.value());
         }
 
         TopicPartition topicPartition = new TopicPartition(record.topic(), partition);
@@ -396,6 +392,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
         }
     }
 
+    @Override
     public synchronized void flush() {
         verifyNotClosed();
 
@@ -407,6 +404,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
             completeNext();
     }
 
+    @Override
     public List<PartitionInfo> partitionsFor(String topic) {
         if (this.partitionsForException != null) {
             throw this.partitionsForException;
@@ -441,7 +439,27 @@ public class MockProducer<K, V> implements Producer<K, V> {
     }
 
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(Duration timeout) {
+        if (telemetryDisabled) {
+            throw new IllegalStateException();
+        }
+        if (clientInstanceId == null) {
+            throw new UnsupportedOperationException("clientInstanceId not set");
+        }
+        if (injectTimeoutExceptionCounter != 0) {
+            // -1 is used as "infinite"
+            if (injectTimeoutExceptionCounter > 0) {
+                --injectTimeoutExceptionCounter;
+            }
+            throw new TimeoutException("TimeoutExceptions are successfully injected for test.");
+        }
+
+        return clientInstanceId;
+    }
+
+    @Override
+    public Uuid clientInstanceId() {
         if (telemetryDisabled) {
             throw new IllegalStateException();
         }
@@ -652,8 +670,8 @@ public class MockProducer<K, V> implements Producer<K, V> {
                                                    + "].");
             return partition;
         }
-        byte[] keyBytes = keySerializer.serialize(topic, record.headers(), record.key());
-        byte[] valueBytes = valueSerializer.serialize(topic, record.headers(), record.value());
+        byte[] keyBytes = keySerializer != null ? keySerializer.serialize(topic, record.headers(), record.key()) : null;
+        byte[] valueBytes = valueSerializer != null ? valueSerializer.serialize(topic, record.headers(), record.value()) : null;
         if (partitioner == null) {
             return this.cluster.partitionsForTopic(record.topic()).get(0).partition();
         }

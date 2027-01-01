@@ -294,6 +294,9 @@ public class Sender implements Runnable {
             log.debug("Aborting incomplete batches due to forced shutdown");
             this.accumulator.abortIncompleteBatches();
         }
+        if (transactionManager != null) {
+            transactionManager.runShareTransactionCallbacks();
+        }
         try {
             this.client.close();
         } catch (Exception e) {
@@ -310,6 +313,7 @@ public class Sender implements Runnable {
     void runOnce() {
         if (transactionManager != null) {
             try {
+                transactionManager.runShareTransactionCallbacks();
                 transactionManager.maybeResolveSequences();
 
                 RuntimeException lastError = transactionManager.lastError();
@@ -455,7 +459,8 @@ public class Sender implements Runnable {
     }
 
     /**
-     * Returns true if a transactional request is sent or polled, or if a FindCoordinator request is enqueued
+     * Returns true if a transactional request is sent or polled, if a FindCoordinator request is enqueued,
+     * or if the transaction was completed locally without sending EndTxn
      */
     private boolean maybeSendAndPollTransactionalRequest() {
         if (transactionManager.hasInFlightRequest()) {
@@ -470,37 +475,36 @@ public class Sender implements Runnable {
             accumulator.abortUndrainedBatches(new TransactionAbortedException());
         }
 
+        // A held-back coordinator lookup has the highest priority, so every other transactional request waits for it.
+        // Produce data waits as well, as it does while a transactional request is in flight.
+        long nowMs = time.milliseconds();
+        long lookupBackoffRemainingMs = transactionManager.coordinatorLookupBackoffRemainingMs(nowMs);
+        if (lookupBackoffRemainingMs > 0) {
+            client.poll(lookupBackoffRemainingMs, nowMs);
+            return true;
+        }
+
+        boolean wasCompleting = transactionManager.isCompleting();
         TransactionManager.TxnRequestHandler nextRequestHandler = transactionManager.nextRequest(accumulator.hasIncomplete());
         if (nextRequestHandler == null)
-            return false;
+            return wasCompleting && !transactionManager.hasOngoingTransaction();
 
         AbstractRequest.Builder<?> requestBuilder = nextRequestHandler.requestBuilder();
         Node targetNode = null;
         try {
             FindCoordinatorRequest.CoordinatorType coordinatorType = nextRequestHandler.coordinatorType();
-            TopicPartition targetTopicPartition = nextRequestHandler.targetTopicPartition();
-            if (targetTopicPartition != null) {
-                metadata.add(targetTopicPartition.topic(), time.milliseconds());
-                targetNode = metadata.currentLeader(targetTopicPartition).leader.orElse(null);
-            } else {
-                targetNode = coordinatorType != null ?
-                        transactionManager.coordinator(coordinatorType) :
-                        client.leastLoadedNode(time.milliseconds()).node();
-            }
+            targetNode = coordinatorType != null ?
+                    transactionManager.coordinator(coordinatorType) :
+                    client.leastLoadedNode(time.milliseconds()).node();
             if (targetNode != null) {
                 if (!awaitNodeReady(targetNode, coordinatorType)) {
                     log.trace("Target node {} not ready within request timeout, will retry when node is ready.", targetNode);
-                    maybeFindCoordinatorAndRetry(nextRequestHandler);
+                    maybeFindCoordinatorAndRetry(nextRequestHandler, true);
                     return true;
                 }
             } else if (coordinatorType != null) {
                 log.trace("Coordinator not known for {}, will retry {} after finding coordinator.", coordinatorType, requestBuilder.apiKey());
-                maybeFindCoordinatorAndRetry(nextRequestHandler);
-                return true;
-            } else if (targetTopicPartition != null) {
-                log.trace("Leader not known for {}, will retry {} after refreshing metadata.", targetTopicPartition, requestBuilder.apiKey());
-                maybeFindCoordinatorAndRetry(nextRequestHandler);
-                client.poll(retryBackoffMs, time.milliseconds());
+                maybeFindCoordinatorAndRetry(nextRequestHandler, false);
                 return true;
             } else {
                 log.trace("No nodes available to send requests, will poll and retry when until a node is ready.");
@@ -511,6 +515,14 @@ public class Sender implements Runnable {
 
             if (nextRequestHandler.isRetry())
                 time.sleep(nextRequestHandler.retryBackoffMs());
+
+            // The producer may have been force closed while waiting for the node or backing off. Do not send the request:
+            // e.g. a late InitProducerId would abort the transaction of a newer producer with the same transactional.id.
+            if (forceClose) {
+                log.debug("Not sending transactional request {} because the producer is force closed", requestBuilder.apiKey());
+                transactionManager.retry(nextRequestHandler);
+                return true;
+            }
 
             long currentTimeMs = time.milliseconds();
             ClientRequest clientRequest = client.newClientRequest(targetNode.idString(), requestBuilder, currentTimeMs,
@@ -523,21 +535,23 @@ public class Sender implements Runnable {
         } catch (IOException e) {
             log.debug("Disconnect from {} while trying to send request {}. Going " +
                     "to back off and retry.", targetNode, requestBuilder, e);
-            // We break here so that we pick up the FindCoordinator request immediately.
-            maybeFindCoordinatorAndRetry(nextRequestHandler);
+            maybeFindCoordinatorAndRetry(nextRequestHandler, true);
             return true;
         }
     }
 
-    private void maybeFindCoordinatorAndRetry(TransactionManager.TxnRequestHandler nextRequestHandler) {
+    /**
+     * @param connectionFailed whether the target node of {@code nextRequestHandler} could not be connected to or did
+     *                         not become ready. If the target is a coordinator, this counts as a failed coordinator
+     *                         connection, see {@link TransactionManager#lookupCoordinatorAfterConnectionFailure}.
+     */
+    private void maybeFindCoordinatorAndRetry(TransactionManager.TxnRequestHandler nextRequestHandler, boolean connectionFailed) {
         if (nextRequestHandler.needsCoordinator()) {
-            transactionManager.lookupCoordinator(nextRequestHandler);
+            if (connectionFailed)
+                transactionManager.lookupCoordinatorAfterConnectionFailure(nextRequestHandler, time.milliseconds());
+            else
+                transactionManager.lookupCoordinator(nextRequestHandler);
         } else {
-            TopicPartition targetTopicPartition = nextRequestHandler.targetTopicPartition();
-            if (targetTopicPartition != null) {
-                metadata.add(targetTopicPartition.topic(), time.milliseconds());
-                metadata.requestUpdateForTopic(targetTopicPartition.topic());
-            }
             // For non-coordinator requests, sleep here to prevent a tight loop when no node is available
             time.sleep(retryBackoffMs);
             metadata.requestUpdate(false);
@@ -578,7 +592,7 @@ public class Sender implements Runnable {
     }
 
     private boolean awaitNodeReady(Node node, FindCoordinatorRequest.CoordinatorType coordinatorType) throws IOException {
-        if (NetworkClientUtils.awaitReady(client, node, time, requestTimeoutMs)) {
+        if (NetworkClientUtils.awaitReady(client, node, time, requestTimeoutMs, () -> forceClose)) {
             if (coordinatorType == FindCoordinatorRequest.CoordinatorType.TRANSACTION) {
                 // Indicate to the transaction manager that the coordinator is ready, allowing it to check ApiVersions
                 // This allows us to bump transactional epochs even if the coordinator is temporarily unavailable at
@@ -831,7 +845,7 @@ public class Sender implements Runnable {
                     // will be present in the response. To avoid confusion for the remaining records, we
                     // return a generic exception.
                     return new KafkaException("Failed to append record because it was part of a batch " +
-                        "which had one more more invalid records");
+                        "which had one or more invalid records");
                 }
             };
 

@@ -36,7 +36,6 @@ import org.apache.kafka.server.share.SharePartitionKey;
 
 import java.util.Map;
 import java.util.OptionalInt;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.IntSupplier;
 
@@ -77,6 +76,15 @@ public interface ShareCoordinator {
     CompletableFuture<WriteShareGroupStateResponseData> writeState(RequestContext context, WriteShareGroupStateRequestData request);
 
 
+    CompletableFuture<Void> completeTransaction(
+        TopicPartition tp,
+        long producerId,
+        short markerEpoch,
+        int coordinatorEpoch,
+        TransactionResult result,
+        short transactionVersion
+    );
+
     /**
      * Handle read share state call
      * @param context - represents the incoming read request context
@@ -89,7 +97,7 @@ public interface ShareCoordinator {
      * Handle read share state summary call
      * @param context - represents the incoming read summary request context
      * @param request - actual RPC request object
-     * @return completable future comprising ReadShareGroupStateSummaryRequestData
+     * @return completable future comprising ReadShareGroupStateSummaryResponseData
      */
     CompletableFuture<ReadShareGroupStateSummaryResponseData> readStateSummary(RequestContext context, ReadShareGroupStateSummaryRequestData request);
 
@@ -108,15 +116,6 @@ public interface ShareCoordinator {
      * @return completable future representing initialize share group RPC response data
      */
     CompletableFuture<InitializeShareGroupStateResponseData> initializeState(RequestContext context, InitializeShareGroupStateRequestData request);
-
-    CompletableFuture<Set<SharePartitionKey>> completeTransaction(
-        TopicPartition tp,
-        long txnOwnerId,
-        short txnOwnerEpoch,
-        int coordinatorEpoch,
-        TransactionResult result,
-        short transactionVersion
-    );
 
     /**
      * Called when new coordinator is elected

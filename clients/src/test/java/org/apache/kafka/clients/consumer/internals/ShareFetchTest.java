@@ -18,11 +18,10 @@ package org.apache.kafka.clients.consumer.internals;
 
 import org.apache.kafka.clients.consumer.AcknowledgeType;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.apache.kafka.clients.consumer.ShareAcknowledgementBatch;
-import org.apache.kafka.clients.consumer.ShareAcknowledgements;
 import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
 
 import org.junit.jupiter.api.Test;
 
@@ -48,98 +47,48 @@ public class ShareFetchTest {
     private final TopicIdPartition partition1 = new TopicIdPartition(partition0.topicId(), 1, TOPIC);
 
     @Test
-    public void testTakeAcknowledgementsForTransactionDrainsNormalAcknowledgementPath() {
-        TopicIdPartition topicIdPartition = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("topic", 0));
+    public void testTransactionalAcknowledgementKeepsAcquisitionWithoutNormalAck() {
+        Uuid memberId = Uuid.randomUuid();
+        Uuid acquisitionId = Uuid.randomUuid();
+        ShareInFlightBatch<String, String> batch = new ShareInFlightBatch<>(NODE_ID, partition0, Optional.empty(), memberId);
+        ConsumerRecord<String, String> record = new ConsumerRecord<>(TOPIC, 0, 7L, "key", "value");
+        batch.addRecord(record, acquisitionId);
+        batch.addGap(6L);
         ShareFetch<String, String> fetch = ShareFetch.empty();
-        fetch.add(topicIdPartition, inFlightBatch(topicIdPartition, 10L, 11L));
+        fetch.add(partition0, batch);
 
-        fetch.acknowledge(record(10L), AcknowledgeType.ACCEPT);
-        fetch.acknowledge(record(11L), AcknowledgeType.REJECT);
+        TransactionalShareAcknowledgement acknowledgement = fetch.transactionalAcknowledgement(record, AcknowledgeType.ACCEPT);
+        fetch.removeTransactionalRecord(record, acknowledgement);
 
-        ShareAcknowledgements transactionAcknowledgements = fetch.takeAcknowledgementsForTransaction();
-
-        assertEquals(
-            Map.of(topicIdPartition, List.of(new ShareAcknowledgementBatch(
-                10L,
-                11L,
-                List.of(AcknowledgeType.ACCEPT.id, AcknowledgeType.REJECT.id)))),
-            transactionAcknowledgements.acknowledgements());
-        assertTrue(fetch.takeAcknowledgementsForTransaction().isEmpty());
+        assertEquals(memberId, acknowledgement.memberId());
+        assertEquals(acquisitionId, acknowledgement.acquisitionId());
+        assertEquals(7L, acknowledgement.offset());
+        assertTrue(fetch.checkAllInFlightAreAcknowledged());
+        assertTrue(batch.hasTransactionalAcknowledgements());
+        Map<TopicIdPartition, NodeAcknowledgements> gaps = fetch.takeAcknowledgedRecords();
+        assertEquals(1, gaps.get(partition0).acknowledgements().size());
+        assertNull(gaps.get(partition0).acknowledgements().get(6L));
         assertTrue(fetch.takeAcknowledgedRecords().isEmpty());
-        assertTrue(fetch.isEmpty());
+        acknowledgement.complete();
+        acknowledgement.complete();
+        assertFalse(batch.hasTransactionalAcknowledgements());
     }
 
     @Test
-    public void testTakeAcknowledgementsForTransactionLeavesUnacknowledgedRecordsInFlight() {
-        TopicIdPartition topicIdPartition = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("topic", 0));
+    public void testTransactionalAcknowledgementRequiresExactDeliveredObjectAndAcquisition() {
+        ShareInFlightBatch<String, String> batch = new ShareInFlightBatch<>(NODE_ID, partition0, Optional.empty(), Uuid.randomUuid());
+        ConsumerRecord<String, String> record = new ConsumerRecord<>(TOPIC, 0, 7L, "key", "value");
+        batch.addRecord(record, Uuid.randomUuid());
         ShareFetch<String, String> fetch = ShareFetch.empty();
-        fetch.add(topicIdPartition, inFlightBatch(topicIdPartition, 10L, 12L));
-
-        fetch.acknowledge(record(10L), AcknowledgeType.ACCEPT);
-
-        ShareAcknowledgements transactionAcknowledgements = fetch.takeAcknowledgementsForTransaction();
-
-        assertEquals(
-            Map.of(topicIdPartition, List.of(new ShareAcknowledgementBatch(
-                10L,
-                10L,
-                List.of(AcknowledgeType.ACCEPT.id)))),
-            transactionAcknowledgements.acknowledgements());
-        assertTrue(fetch.takeAcknowledgedRecords().isEmpty());
-        assertFalse(fetch.isEmpty());
-    }
-
-    @Test
-    public void testTakeAcknowledgementsForTransactionPassesGapMarkerThrough() {
-        TopicIdPartition topicIdPartition = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("topic", 0));
-        ShareFetch<String, String> fetch = ShareFetch.empty();
-        ShareInFlightBatch<String, String> batch = new ShareInFlightBatch<>(NODE_ID, topicIdPartition, Optional.empty());
-        batch.addRecord(record(10L));
-        batch.addGap(11L);
-        batch.addRecord(record(12L));
-        fetch.add(topicIdPartition, batch);
-
-        fetch.acknowledge(record(10L), AcknowledgeType.ACCEPT);
-        fetch.acknowledge(record(12L), AcknowledgeType.ACCEPT);
-
-        ShareAcknowledgements acknowledgements = fetch.takeAcknowledgementsForTransaction();
-
-        assertEquals(
-            Map.of(topicIdPartition, List.of(new ShareAcknowledgementBatch(
-                10L,
-                12L,
-                List.of(AcknowledgeType.ACCEPT.id, (byte) 0, AcknowledgeType.ACCEPT.id)))),
-            acknowledgements.acknowledgements());
-    }
-
-    @Test
-    public void testTakeAcknowledgementsForTransactionRejectsRelease() {
-        TopicIdPartition topicIdPartition = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("topic", 0));
-        ShareFetch<String, String> fetch = ShareFetch.empty();
-        fetch.add(topicIdPartition, inFlightBatch(topicIdPartition, 10L, 11L));
-
-        fetch.acknowledge(record(10L), AcknowledgeType.ACCEPT);
-        fetch.acknowledge(record(11L), AcknowledgeType.RELEASE);
-
-        IllegalStateException e = assertThrows(IllegalStateException.class, fetch::takeAcknowledgementsForTransaction);
-        assertTrue(e.getMessage().contains(AcknowledgeType.RELEASE.toString()), e.getMessage());
-        assertTrue(e.getMessage().contains("11"), e.getMessage());
-        assertFalse(fetch.isEmpty());
-    }
-
-    @Test
-    public void testTakeAcknowledgementsForTransactionRejectsRenewWithoutStrandingRecords() {
-        TopicIdPartition topicIdPartition = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("topic", 0));
-        ShareFetch<String, String> fetch = ShareFetch.empty();
-        fetch.add(topicIdPartition, inFlightBatch(topicIdPartition, 10L, 11L));
-
-        fetch.acknowledge(record(10L), AcknowledgeType.ACCEPT);
-        fetch.acknowledge(record(11L), AcknowledgeType.RENEW);
-
-        IllegalStateException e = assertThrows(IllegalStateException.class, fetch::takeAcknowledgementsForTransaction);
-        assertTrue(e.getMessage().contains(AcknowledgeType.RENEW.toString()), e.getMessage());
-        assertFalse(fetch.hasRenewals());
-        assertFalse(fetch.isEmpty());
+        fetch.add(partition0, batch);
+        assertThrows(IllegalStateException.class, () -> fetch.transactionalAcknowledgement(
+            new ConsumerRecord<>(TOPIC, 0, 7L, "key", "value"), AcknowledgeType.ACCEPT));
+        ShareInFlightBatch<String, String> legacy = new ShareInFlightBatch<>(NODE_ID, partition1, Optional.empty());
+        ConsumerRecord<String, String> legacyRecord = new ConsumerRecord<>(TOPIC, 1, 7L, "key", "value");
+        legacy.addRecord(legacyRecord);
+        fetch.add(partition1, legacy);
+        assertThrows(UnsupportedVersionException.class, () -> fetch.transactionalAcknowledgement(legacyRecord, AcknowledgeType.ACCEPT));
+        assertEquals(2, fetch.numRecords());
     }
 
     @Test
@@ -286,22 +235,6 @@ public class ShareFetchTest {
             batch.addRecord(new ConsumerRecord<>(partition.topic(), partition.partition(), offset, "key-" + offset, "value-" + offset));
         }
         return batch;
-    }
-
-    private static ShareInFlightBatch<String, String> inFlightBatch(
-        TopicIdPartition topicIdPartition,
-        long firstOffset,
-        long lastOffset
-    ) {
-        ShareInFlightBatch<String, String> batch = new ShareInFlightBatch<>(NODE_ID, topicIdPartition, Optional.empty());
-        for (long offset = firstOffset; offset <= lastOffset; offset++) {
-            batch.addRecord(record(offset));
-        }
-        return batch;
-    }
-
-    private static ConsumerRecord<String, String> record(long offset) {
-        return new ConsumerRecord<>("topic", 0, offset, "key-" + offset, "value-" + offset);
     }
 
     private ShareInFlightBatch<String, String> batchWithGaps(TopicIdPartition partition, long... offsets) {

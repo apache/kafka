@@ -60,6 +60,8 @@ import org.apache.kafka.common.message.LeaveGroupRequestData;
 import org.apache.kafka.common.message.LeaveGroupResponseData;
 import org.apache.kafka.common.message.ListGroupsRequestData;
 import org.apache.kafka.common.message.ListGroupsResponseData;
+import org.apache.kafka.common.message.OffsetCommitRequestData;
+import org.apache.kafka.common.message.OffsetCommitResponseData;
 import org.apache.kafka.common.message.OffsetDeleteRequestData;
 import org.apache.kafka.common.message.OffsetDeleteResponseData;
 import org.apache.kafka.common.message.OffsetFetchRequestData;
@@ -92,6 +94,7 @@ import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorRecord;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorRuntime;
 import org.apache.kafka.coordinator.common.runtime.MetadataImageBuilder;
+import org.apache.kafka.coordinator.common.runtime.PartitionWriter.TransactionVerificationMode;
 import org.apache.kafka.coordinator.group.api.streams.StreamsGroupTopologyDescriptionPlugin;
 import org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics;
 import org.apache.kafka.coordinator.group.streams.StreamsGroupDescribeResult;
@@ -1288,6 +1291,39 @@ public class GroupCoordinatorServiceTest {
     }
 
     @Test
+    public void testSyncGroupCoordinatorLoadInProgressException() throws Exception {
+        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
+        GroupCoordinatorService service = new GroupCoordinatorServiceBuilder()
+            .setConfig(createConfig())
+            .setRuntime(runtime)
+            .build(true);
+
+        SyncGroupRequestData request = new SyncGroupRequestData()
+            .setGroupId("foo");
+
+        when(runtime.scheduleWriteOperation(
+            ArgumentMatchers.eq("classic-group-sync"),
+            ArgumentMatchers.eq(new TopicPartition(Topic.GROUP_METADATA_TOPIC_NAME, 0)),
+            ArgumentMatchers.any()
+        )).thenReturn(CompletableFuture.failedFuture(
+            new CoordinatorLoadInProgressException(null)
+        ));
+
+        CompletableFuture<SyncGroupResponseData> future = service.syncGroup(
+            requestContext(ApiKeys.SYNC_GROUP),
+            request,
+            BufferSupplier.NO_CACHING
+        );
+
+        assertTrue(future.isDone());
+        assertEquals(
+            new SyncGroupResponseData()
+                .setErrorCode(Errors.REBALANCE_IN_PROGRESS.code()),
+            future.get()
+        );
+    }
+
+    @Test
     public void testSyncGroupInvalidGroupId() throws Exception {
         CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
         GroupCoordinatorService service = new GroupCoordinatorServiceBuilder()
@@ -1473,9 +1509,12 @@ public class GroupCoordinatorServiceTest {
                 .setGroupType("consumer")
         );
 
+        ArgumentCaptor<CoordinatorRuntime.CoordinatorReadOperation<GroupCoordinatorShard, List<ListGroupsResponseData.ListedGroup>>> readOperationCaptor =
+            ArgumentCaptor.captor();
+
         when(runtime.scheduleReadAllOperation(
             ArgumentMatchers.eq("list-groups"),
-            ArgumentMatchers.any()
+            readOperationCaptor.capture()
         )).thenReturn(Arrays.asList(
             CompletableFuture.completedFuture(List.of(expectedResults.get(0))),
             CompletableFuture.completedFuture(List.of(expectedResults.get(1))),
@@ -1484,10 +1523,15 @@ public class GroupCoordinatorServiceTest {
 
         CompletableFuture<ListGroupsResponseData> responseFuture = service.listGroups(
             requestContext(ApiKeys.LIST_GROUPS),
-            new ListGroupsRequestData()
+            new ListGroupsRequestData().setRequireCommittedOffsets(true)
         );
 
         assertEquals(expectedResults, responseFuture.get(5, TimeUnit.SECONDS).groups());
+
+        // The read operation passes the filter and its committed offset to the shard.
+        GroupCoordinatorShard shard = mock(GroupCoordinatorShard.class);
+        readOperationCaptor.getValue().generateResponse(shard, 42L);
+        verify(shard).listGroups(List.of(), List.of(), true, 42L);
     }
 
     @Test
@@ -3016,7 +3060,7 @@ public class GroupCoordinatorServiceTest {
             ArgumentMatchers.eq(10L),
             ArgumentMatchers.eq((short) 5),
             ArgumentMatchers.any(),
-            ArgumentMatchers.eq((int) txnOffsetCommitVersion)
+            ArgumentMatchers.eq(TransactionVerificationMode.forTxnOffsetCommitVersion(txnOffsetCommitVersion))
         )).thenReturn(CompletableFuture.completedFuture(response));
 
         CompletableFuture<TxnOffsetCommitResponseData> future = service.commitTransactionalOffsets(
@@ -3031,7 +3075,58 @@ public class GroupCoordinatorServiceTest {
     @ParameterizedTest
     @CsvSource({
         "NOT_ENOUGH_REPLICAS, COORDINATOR_NOT_AVAILABLE",
-        "NETWORK_EXCEPTION, COORDINATOR_LOAD_IN_PROGRESS"
+        "NETWORK_EXCEPTION, COORDINATOR_LOAD_IN_PROGRESS",
+        "MESSAGE_TOO_LARGE, INVALID_COMMIT_OFFSET_SIZE",
+        "RECORD_LIST_TOO_LARGE, INVALID_COMMIT_OFFSET_SIZE"
+    })
+    public void testCommitOffsetsWithWrappedError(
+        Errors error,
+        Errors expectedError
+    ) throws ExecutionException, InterruptedException {
+        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
+        GroupCoordinatorService service = new GroupCoordinatorServiceBuilder()
+            .setConfig(createConfig())
+            .setRuntime(runtime)
+            .build(true);
+
+        OffsetCommitRequestData request = new OffsetCommitRequestData()
+            .setGroupId("foo")
+            .setMemberId("member-id")
+            .setGenerationIdOrMemberEpoch(10)
+            .setTopics(List.of(new OffsetCommitRequestData.OffsetCommitRequestTopic()
+                .setName(TOPIC_NAME)
+                .setPartitions(List.of(new OffsetCommitRequestData.OffsetCommitRequestPartition()
+                    .setPartitionIndex(0)
+                    .setCommittedOffset(100)))));
+
+        OffsetCommitResponseData response = new OffsetCommitResponseData()
+            .setTopics(List.of(new OffsetCommitResponseData.OffsetCommitResponseTopic()
+                .setName(TOPIC_NAME)
+                .setPartitions(List.of(new OffsetCommitResponseData.OffsetCommitResponsePartition()
+                    .setPartitionIndex(0)
+                    .setErrorCode(expectedError.code())))));
+
+        when(runtime.scheduleWriteOperation(
+            ArgumentMatchers.eq("commit-offset"),
+            ArgumentMatchers.eq(new TopicPartition(Topic.GROUP_METADATA_TOPIC_NAME, 0)),
+            ArgumentMatchers.any()
+        )).thenReturn(CompletableFuture.failedFuture(new CompletionException(error.exception())));
+
+        CompletableFuture<OffsetCommitResponseData> future = service.commitOffsets(
+            requestContext(ApiKeys.OFFSET_COMMIT),
+            request,
+            BufferSupplier.NO_CACHING
+        );
+
+        assertEquals(response, future.get());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "NOT_ENOUGH_REPLICAS, COORDINATOR_NOT_AVAILABLE",
+        "NETWORK_EXCEPTION, COORDINATOR_LOAD_IN_PROGRESS",
+        "MESSAGE_TOO_LARGE, INVALID_COMMIT_OFFSET_SIZE",
+        "RECORD_LIST_TOO_LARGE, INVALID_COMMIT_OFFSET_SIZE"
     })
     public void testCommitTransactionalOffsetsWithWrappedError(
         Errors error,
@@ -3070,7 +3165,7 @@ public class GroupCoordinatorServiceTest {
             ArgumentMatchers.eq(10L),
             ArgumentMatchers.eq((short) 5),
             ArgumentMatchers.any(),
-            ArgumentMatchers.eq((int) ApiKeys.TXN_OFFSET_COMMIT.latestVersion())
+            ArgumentMatchers.eq(TransactionVerificationMode.ADD_PARTITION)
         )).thenReturn(CompletableFuture.failedFuture(new CompletionException(error.exception())));
 
         CompletableFuture<TxnOffsetCommitResponseData> future = service.commitTransactionalOffsets(
@@ -5951,7 +6046,7 @@ public class GroupCoordinatorServiceTest {
         private final GroupConfigManager configManager = createConfigManager();
         private GroupCoordinatorConfig config;
         private CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime;
-        private GroupCoordinatorMetrics metrics = new GroupCoordinatorMetrics();
+        private GroupCoordinatorMetrics metrics = mock(GroupCoordinatorMetrics.class);
         private Persister persister = new NoOpStatePersister();
         private MetadataImage metadataImage = null;
         private PartitionMetadataClient partitionMetadataClient = null;

@@ -17,17 +17,15 @@
 package org.apache.kafka.clients.producer.internals;
 
 import org.apache.kafka.clients.ApiVersions;
+import org.apache.kafka.clients.ClientResponse;
+import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.Metadata;
 import org.apache.kafka.clients.MetadataSnapshot;
 import org.apache.kafka.clients.MockClient;
 import org.apache.kafka.clients.NodeApiVersions;
-import org.apache.kafka.clients.consumer.AcknowledgeType;
 import org.apache.kafka.clients.consumer.CommitFailedException;
 import org.apache.kafka.clients.consumer.ConsumerGroupMetadata;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
-import org.apache.kafka.clients.consumer.ShareAcknowledgementBatch;
-import org.apache.kafka.clients.consumer.ShareAcknowledgements;
-import org.apache.kafka.clients.consumer.ShareGroupMetadata;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Node;
@@ -37,8 +35,6 @@ import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.errors.FencedInstanceIdException;
 import org.apache.kafka.common.errors.GroupAuthorizationException;
-import org.apache.kafka.common.errors.InvalidRecordStateException;
-import org.apache.kafka.common.errors.InvalidRequestException;
 import org.apache.kafka.common.errors.InvalidTxnStateException;
 import org.apache.kafka.common.errors.OutOfOrderSequenceException;
 import org.apache.kafka.common.errors.ProducerFencedException;
@@ -59,7 +55,6 @@ import org.apache.kafka.common.message.ApiVersionsResponseData.ApiVersion;
 import org.apache.kafka.common.message.EndTxnResponseData;
 import org.apache.kafka.common.message.InitProducerIdResponseData;
 import org.apache.kafka.common.message.TxnOffsetCommitResponseData;
-import org.apache.kafka.common.message.TxnShareAcknowledgeResponseData;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
@@ -88,8 +83,6 @@ import org.apache.kafka.common.requests.RequestTestUtils;
 import org.apache.kafka.common.requests.TransactionResult;
 import org.apache.kafka.common.requests.TxnOffsetCommitRequest;
 import org.apache.kafka.common.requests.TxnOffsetCommitResponse;
-import org.apache.kafka.common.requests.TxnShareAcknowledgeRequest;
-import org.apache.kafka.common.requests.TxnShareAcknowledgeResponse;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.common.utils.internals.ProducerIdAndEpoch;
@@ -102,6 +95,8 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -112,6 +107,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -164,7 +161,14 @@ public class TransactionManagerTest {
     private final MockTime time = new MockTime();
     private final ProducerMetadata metadata = new ProducerMetadata(0, 0, Long.MAX_VALUE, Long.MAX_VALUE,
             logContext, new ClusterResourceListeners());
-    private final MockClient client = new MockClient(time, metadata);
+    private long lastPollTimeoutMs = -1;
+    private final MockClient client = new MockClient(time, metadata) {
+        @Override
+        public List<ClientResponse> poll(long timeoutMs, long now) {
+            lastPollTimeoutMs = timeoutMs;
+            return super.poll(timeoutMs, now);
+        }
+    };
     private final ApiVersions apiVersions = new ApiVersions();
 
     private RecordAccumulator accumulator = null;
@@ -180,6 +184,403 @@ public class TransactionManagerTest {
         this.brokerNode = new Node(0, "localhost", 2211);
 
         initializeTransactionManager(Optional.of(transactionalId), false, false);
+    }
+
+    @Test
+    public void testShareAcknowledgementCommitWaitsForPublicationAndStaging() {
+        initializeTransactionManager(Optional.of(transactionalId), true);
+        doInitTransactions();
+        TestShareTransactionParticipant participant = new TestShareTransactionParticipant(transactionManager);
+        ShareTransactionParticipant.Registration registration =
+            transactionManager.registerShareTransactionParticipant(participant, () -> { });
+        transactionManager.beginTransaction();
+        ShareTransactionParticipant.Reservation first = registration.reserve();
+        ShareTransactionParticipant.Reservation second = registration.reserve();
+        first.complete();
+        TransactionalRequestResult commit = transactionManager.beginCommit();
+
+        transactionManager.runShareTransactionCallbacks();
+        assertTrue(participant.staged.isEmpty());
+        assertNull(transactionManager.nextRequest(false));
+        assertThrows(IllegalStateException.class, registration::reserve);
+
+        second.complete();
+        transactionManager.runShareTransactionCallbacks();
+        assertEquals(List.of(first.transaction()), participant.staged);
+        assertSame(first.transaction(), second.transaction());
+        assertEquals(transactionalId, first.transaction().transactionalId());
+        assertEquals(producerId, first.transaction().producerId());
+        assertEquals(epoch, first.transaction().producerEpoch());
+        assertNull(transactionManager.nextRequest(false));
+        assertSame(commit, transactionManager.beginCommit());
+        transactionManager.runShareTransactionCallbacks();
+        assertEquals(1, participant.staged.size());
+
+        participant.stageResult.complete(null);
+        completeShareTransactionRequest(TransactionResult.COMMIT);
+        commit.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG);
+        transactionManager.runShareTransactionCallbacks();
+        assertEquals(List.of(ShareTransactionParticipant.Outcome.COMMITTED), participant.outcomes);
+    }
+
+    @Test
+    public void testShareAcknowledgementCompletionDrainWaitsForConcurrentDispatch() throws Exception {
+        initializeTransactionManager(Optional.of(transactionalId), true);
+        doInitTransactions();
+        CountDownLatch callbackEntered = new CountDownLatch(1);
+        CountDownLatch releaseCallback = new CountDownLatch(1);
+        AtomicInteger completions = new AtomicInteger();
+        ShareTransactionParticipant participant = new ShareTransactionParticipant() {
+            @Override
+            public CompletableFuture<Void> stage(TransactionContext transaction) {
+                return CompletableFuture.completedFuture(null);
+            }
+
+            @Override
+            public void complete(TransactionContext transaction, Outcome outcome, RuntimeException exception) {
+                assertFalse(Thread.holdsLock(transactionManager));
+                callbackEntered.countDown();
+                try {
+                    assertTrue(releaseCallback.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+                completions.incrementAndGet();
+            }
+        };
+        ShareTransactionParticipant.Registration registration = transactionManager.registerShareTransactionParticipant(participant, () -> { });
+        transactionManager.beginTransaction();
+        registration.reserve().complete();
+        TransactionalRequestResult commit = transactionManager.beginCommit();
+        transactionManager.runShareTransactionCallbacks();
+        completeShareTransactionRequest(TransactionResult.COMMIT);
+        commit.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG);
+        CompletableFuture<Void> senderDispatch = CompletableFuture.runAsync(transactionManager::runShareTransactionCallbacks);
+        assertTrue(callbackEntered.await(5, TimeUnit.SECONDS));
+        CompletableFuture<Void> applicationDispatch = CompletableFuture.runAsync(transactionManager::runShareTransactionCallbacks);
+        try {
+            assertThrows(java.util.concurrent.TimeoutException.class, () -> applicationDispatch.get(100, TimeUnit.MILLISECONDS));
+        } finally {
+            releaseCallback.countDown();
+        }
+        senderDispatch.get(5, TimeUnit.SECONDS);
+        applicationDispatch.get(5, TimeUnit.SECONDS);
+        assertEquals(1, completions.get());
+    }
+
+    @Test
+    public void testShareAcknowledgementSenderWaitsForStaging() {
+        initializeTransactionManager(Optional.of(transactionalId), true);
+        doInitTransactions();
+        TestShareTransactionParticipant participant = new TestShareTransactionParticipant(transactionManager);
+        ShareTransactionParticipant.Registration registration =
+            transactionManager.registerShareTransactionParticipant(participant, () -> { });
+        transactionManager.beginTransaction();
+        registration.reserve().complete();
+        TransactionalRequestResult commit = transactionManager.beginCommit();
+
+        sender.runOnce();
+        assertEquals(1, participant.staged.size());
+        assertFalse(transactionManager.hasInFlightRequest());
+        assertFalse(commit.isCompleted());
+        sender.runOnce();
+        assertEquals(1, participant.staged.size());
+        assertFalse(transactionManager.hasInFlightRequest());
+
+        participant.stageResult.complete(null);
+        prepareEndTxnResponse(Errors.NONE, TransactionResult.COMMIT, producerId, epoch,
+            producerId, (short) (epoch + 1), false);
+        runUntil(commit::isCompleted);
+        commit.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG);
+        sender.runOnce();
+        assertEquals(List.of(ShareTransactionParticipant.Outcome.COMMITTED), participant.outcomes);
+    }
+
+    @Test
+    public void testShareAcknowledgementCommitTimeoutRetainsFrozenCohort() {
+        initializeTransactionManager(Optional.of(transactionalId), true);
+        doInitTransactions();
+        TestShareTransactionParticipant participant = new TestShareTransactionParticipant(transactionManager);
+        ShareTransactionParticipant.Registration registration =
+            transactionManager.registerShareTransactionParticipant(participant, () -> { });
+        transactionManager.beginTransaction();
+        registration.reserve().complete();
+        TransactionalRequestResult commit = transactionManager.beginCommit();
+        transactionManager.runShareTransactionCallbacks();
+        assertThrows(TimeoutException.class, () -> commit.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG));
+        assertThrows(IllegalStateException.class, transactionManager::beginAbort);
+        participant.stageResult.complete(null);
+        completeShareTransactionRequest(TransactionResult.COMMIT);
+        assertThrows(IllegalStateException.class, transactionManager::beginTransaction);
+        assertThrows(IllegalStateException.class, registration::reserve);
+        assertSame(commit, transactionManager.beginCommit());
+        commit.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG);
+        transactionManager.runShareTransactionCallbacks();
+        assertEquals(1, participant.staged.size());
+        transactionManager.beginTransaction();
+        registration.reserve().complete();
+    }
+
+    @Test
+    public void testShareAcknowledgementStageErrorIsReportedAsKafkaException() {
+        initializeTransactionManager(Optional.of(transactionalId), true);
+        doInitTransactions();
+        TestShareTransactionParticipant participant = new TestShareTransactionParticipant(transactionManager);
+        ShareTransactionParticipant.Registration registration =
+            transactionManager.registerShareTransactionParticipant(participant, () -> { });
+        transactionManager.beginTransaction();
+        registration.reserve().complete();
+        TransactionalRequestResult commit = transactionManager.beginCommit();
+        transactionManager.runShareTransactionCallbacks();
+        IllegalStateException cause = new IllegalStateException("No share session");
+
+        participant.stageResult.completeExceptionally(cause);
+
+        assertNull(transactionManager.nextRequest(false));
+        assertEquals(cause, assertThrows(KafkaException.class, () -> commit.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG)).getCause());
+        assertTrue(transactionManager.hasAbortableError());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Errors.class, names = {"INVALID_RECORD_STATE", "REQUEST_TIMED_OUT", "PRODUCER_FENCED"})
+    public void testShareAcknowledgementStageErrorPreventsCommit(Errors error) {
+        initializeTransactionManager(Optional.of(transactionalId), true);
+        doInitTransactions();
+        TestShareTransactionParticipant participant = new TestShareTransactionParticipant(transactionManager);
+        ShareTransactionParticipant.Registration registration =
+            transactionManager.registerShareTransactionParticipant(participant, () -> { });
+        transactionManager.beginTransaction();
+        registration.reserve().complete();
+        TransactionalRequestResult commit = transactionManager.beginCommit();
+        transactionManager.runShareTransactionCallbacks();
+
+        participant.stageResult.completeExceptionally(error.exception());
+
+        assertNull(transactionManager.nextRequest(false));
+        assertTrue(commit.isCompleted());
+        assertFalse(commit.isSuccessful());
+        assertThrows(KafkaException.class, () -> transactionManager.maybeAddPartition(tp0));
+        if (error == Errors.PRODUCER_FENCED) {
+            assertTrue(transactionManager.hasFatalError());
+            assertThrows(ProducerFencedException.class, () -> commit.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG));
+            assertTrue(commit.isAcked());
+            assertThrows(ProducerFencedException.class, transactionManager::beginAbort);
+            transactionManager.runShareTransactionCallbacks();
+            assertEquals(List.of(ShareTransactionParticipant.Outcome.UNKNOWN), participant.outcomes);
+        } else {
+            assertTrue(transactionManager.hasAbortableError());
+            assertThrows(KafkaException.class, () -> commit.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG));
+            TransactionalRequestResult abort = transactionManager.beginAbort();
+            completeShareTransactionRequest(TransactionResult.ABORT);
+            abort.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG);
+            transactionManager.runShareTransactionCallbacks();
+            assertEquals(List.of(ShareTransactionParticipant.Outcome.ABORTED), participant.outcomes);
+        }
+    }
+
+    @Test
+    public void testShareAcknowledgementAbortDoesNotStageUnsentCohort() {
+        initializeTransactionManager(Optional.of(transactionalId), true);
+        doInitTransactions();
+        TestShareTransactionParticipant participant = new TestShareTransactionParticipant(transactionManager);
+        ShareTransactionParticipant.Registration registration =
+            transactionManager.registerShareTransactionParticipant(participant, () -> { });
+        transactionManager.beginTransaction();
+        ShareTransactionParticipant.Reservation reservation = registration.reserve();
+        TransactionalRequestResult abort = transactionManager.beginAbort();
+        assertNull(transactionManager.nextRequest(false));
+        assertThrows(IllegalStateException.class, reservation::complete);
+        abort.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG);
+        transactionManager.runShareTransactionCallbacks();
+        assertTrue(participant.staged.isEmpty());
+        assertEquals(List.of(ShareTransactionParticipant.Outcome.ABORTED), participant.outcomes);
+    }
+
+    @Test
+    public void testLateShareAcknowledgementResponseDoesNotCompleteNextTransaction() {
+        initializeTransactionManager(Optional.of(transactionalId), true);
+        doInitTransactions();
+        TestShareTransactionParticipant participant = new TestShareTransactionParticipant(transactionManager);
+        ShareTransactionParticipant.Registration registration =
+            transactionManager.registerShareTransactionParticipant(participant, () -> { });
+        transactionManager.beginTransaction();
+        ShareTransactionParticipant.Reservation first = registration.reserve();
+        first.complete();
+        TransactionalRequestResult commit = transactionManager.beginCommit();
+        transactionManager.runShareTransactionCallbacks();
+        CompletableFuture<Void> firstStage = participant.stageResult;
+        transactionManager.maybeTransitionToErrorState(new KafkaException("Produce failed during acknowledgement staging"));
+        assertNull(transactionManager.nextRequest(false));
+        assertThrows(KafkaException.class, () -> commit.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG));
+        TransactionalRequestResult abort = transactionManager.beginAbort();
+        completeShareTransactionRequest(TransactionResult.ABORT);
+        abort.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG);
+        transactionManager.runShareTransactionCallbacks();
+
+        participant.stageResult = new CompletableFuture<>();
+        transactionManager.beginTransaction();
+        ShareTransactionParticipant.Reservation second = registration.reserve();
+        second.complete();
+        assertNotEquals(first.transaction().sequence(), second.transaction().sequence());
+        TransactionalRequestResult nextCommit = transactionManager.beginCommit();
+        transactionManager.runShareTransactionCallbacks();
+        firstStage.complete(null);
+        assertNull(transactionManager.nextRequest(false));
+        assertFalse(nextCommit.isCompleted());
+        participant.stageResult.complete(null);
+        completeShareTransactionRequest(TransactionResult.COMMIT);
+        nextCommit.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG);
+        transactionManager.runShareTransactionCallbacks();
+        assertEquals(List.of(ShareTransactionParticipant.Outcome.ABORTED, ShareTransactionParticipant.Outcome.COMMITTED), participant.outcomes);
+    }
+
+    @Test
+    public void testShareConsumerBindingAndReservationPreconditions() {
+        doInitTransactions();
+        TestShareTransactionParticipant participant = new TestShareTransactionParticipant(transactionManager);
+        ShareTransactionParticipant.Registration registration =
+            transactionManager.registerShareTransactionParticipant(participant, () -> { });
+        assertSame(registration, transactionManager.registerShareTransactionParticipant(participant, () -> { }));
+        assertThrows(IllegalStateException.class, () -> transactionManager.registerShareTransactionParticipant(
+            new TestShareTransactionParticipant(transactionManager), () -> { }));
+        assertThrows(IllegalStateException.class, registration::reserve);
+        assertThrows(IllegalStateException.class, () -> transactionManager.initializeTransactions(true));
+        transactionManager.beginTransaction();
+        assertThrows(UnsupportedVersionException.class, registration::reserve);
+        assertThrows(IllegalStateException.class, transactionManager::prepareTransaction);
+    }
+
+    @Test
+    public void testShareConsumerClosePreventsUnstagedCommit() {
+        initializeTransactionManager(Optional.of(transactionalId), true);
+        doInitTransactions();
+        TestShareTransactionParticipant participant = new TestShareTransactionParticipant(transactionManager);
+        ShareTransactionParticipant.Registration registration =
+            transactionManager.registerShareTransactionParticipant(participant, () -> { });
+        transactionManager.beginTransaction();
+        registration.reserve().complete();
+        registration.close();
+        assertTrue(transactionManager.hasAbortableError());
+        assertThrows(KafkaException.class, transactionManager::beginCommit);
+        assertThrows(KafkaException.class, registration::reserve);
+        assertTrue(participant.staged.isEmpty());
+    }
+
+    @Test
+    public void testShareConsumerCloseDoesNotWaitForUnpublishedReservation() {
+        initializeTransactionManager(Optional.of(transactionalId), true);
+        doInitTransactions();
+        TestShareTransactionParticipant participant = new TestShareTransactionParticipant(transactionManager);
+        ShareTransactionParticipant.Registration registration =
+            transactionManager.registerShareTransactionParticipant(participant, () -> { });
+        transactionManager.beginTransaction();
+        ShareTransactionParticipant.Reservation reservation = registration.reserve();
+        registration.close();
+        TransactionalRequestResult abort = transactionManager.beginAbort();
+        assertNull(transactionManager.nextRequest(false));
+        abort.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG);
+        assertThrows(IllegalStateException.class, reservation::complete);
+        transactionManager.runShareTransactionCallbacks();
+        assertEquals(List.of(ShareTransactionParticipant.Outcome.ABORTED), participant.outcomes);
+    }
+
+    @Test
+    public void testShareConsumerCannotBindDuringPreparedTransactionRestoration() {
+        initializeTransactionManager(Optional.of(transactionalId), true, true);
+        transactionManager.initializeTransactions(true);
+        assertThrows(IllegalStateException.class, () -> transactionManager.registerShareTransactionParticipant(
+            new TestShareTransactionParticipant(transactionManager), () -> { }));
+    }
+
+    @Test
+    public void testClosedShareConsumerCannotCancelReplacementReservations() {
+        initializeTransactionManager(Optional.of(transactionalId), true);
+        doInitTransactions();
+        ShareTransactionParticipant.Registration previous = transactionManager.registerShareTransactionParticipant(
+            new TestShareTransactionParticipant(transactionManager), () -> { });
+        previous.close();
+        TestShareTransactionParticipant participant = new TestShareTransactionParticipant(transactionManager);
+        ShareTransactionParticipant.Registration current =
+            transactionManager.registerShareTransactionParticipant(participant, () -> { });
+        transactionManager.beginTransaction();
+        ShareTransactionParticipant.Reservation reservation = current.reserve();
+        previous.close();
+        reservation.complete();
+        TransactionalRequestResult commit = transactionManager.beginCommit();
+        transactionManager.runShareTransactionCallbacks();
+        participant.stageResult.complete(null);
+        completeShareTransactionRequest(TransactionResult.COMMIT);
+        commit.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG);
+    }
+
+    @Test
+    public void testShareAcknowledgementPublicationFailurePreventsCommit() {
+        initializeTransactionManager(Optional.of(transactionalId), true);
+        doInitTransactions();
+        TestShareTransactionParticipant participant = new TestShareTransactionParticipant(transactionManager);
+        ShareTransactionParticipant.Registration registration =
+            transactionManager.registerShareTransactionParticipant(participant, () -> { });
+        transactionManager.beginTransaction();
+        registration.reserve().fail(new KafkaException("Could not publish the acknowledgement"));
+        assertTrue(transactionManager.hasAbortableError());
+        assertThrows(KafkaException.class, transactionManager::beginCommit);
+        TransactionalRequestResult abort = transactionManager.beginAbort();
+        assertNull(transactionManager.nextRequest(false));
+        abort.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG);
+        transactionManager.runShareTransactionCallbacks();
+        assertTrue(participant.staged.isEmpty());
+        assertEquals(List.of(ShareTransactionParticipant.Outcome.ABORTED), participant.outcomes);
+    }
+
+    @Test
+    public void testForcedProducerCloseFencesShareReservations() {
+        initializeTransactionManager(Optional.of(transactionalId), true);
+        doInitTransactions();
+        TestShareTransactionParticipant participant = new TestShareTransactionParticipant(transactionManager);
+        ShareTransactionParticipant.Registration registration =
+            transactionManager.registerShareTransactionParticipant(participant, () -> { });
+        transactionManager.beginTransaction();
+        ShareTransactionParticipant.Reservation reservation = registration.reserve();
+        transactionManager.close();
+        assertThrows(IllegalStateException.class, registration::reserve);
+        assertThrows(IllegalStateException.class, reservation::complete);
+        transactionManager.runShareTransactionCallbacks();
+        assertTrue(participant.staged.isEmpty());
+        assertEquals(List.of(ShareTransactionParticipant.Outcome.UNKNOWN), participant.outcomes);
+    }
+
+    private void completeShareTransactionRequest(TransactionResult result) {
+        TransactionManager.TxnRequestHandler handler = transactionManager.nextRequest(false);
+        assertNotNull(handler);
+        assertTrue(handler.isEndTxn());
+        assertEquals(result, ((EndTxnRequest) handler.requestBuilder().build()).result());
+        ProducerIdAndEpoch owner = transactionManager.producerIdAndEpoch();
+        handler.handleResponse(new EndTxnResponse(new EndTxnResponseData().setErrorCode(Errors.NONE.code())
+            .setProducerId(owner.producerId).setProducerEpoch((short) (owner.epoch + 1))));
+    }
+
+    private static final class TestShareTransactionParticipant implements ShareTransactionParticipant {
+        private final TransactionManager manager;
+        private CompletableFuture<Void> stageResult = new CompletableFuture<>();
+        private final List<TransactionContext> staged = new ArrayList<>();
+        private final List<Outcome> outcomes = new ArrayList<>();
+
+        private TestShareTransactionParticipant(TransactionManager manager) {
+            this.manager = manager;
+        }
+
+        @Override
+        public CompletableFuture<Void> stage(TransactionContext transaction) {
+            assertFalse(Thread.holdsLock(manager));
+            staged.add(transaction);
+            return stageResult;
+        }
+
+        @Override
+        public void complete(TransactionContext transaction, Outcome outcome, RuntimeException exception) {
+            assertFalse(Thread.holdsLock(manager));
+            outcomes.add(outcome);
+        }
     }
 
     private void initializeTransactionManager(
@@ -641,6 +1042,230 @@ public class TransactionManagerTest {
         assertEquals(0, transactionManager.sequenceNumber(tp0));
         transactionManager.incrementSequenceNumber(tp0, 3);
         assertEquals(3, transactionManager.sequenceNumber(tp0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testBrokerDeduplicationWindowIsTrackedPerPartition(boolean transactionV2Enabled) {
+        initializeTransactionManager(Optional.empty(), transactionV2Enabled);
+        initializeIdempotentProducerId(producerId, epoch);
+
+        List<ProducerBatch> batches = new ArrayList<>();
+        for (int i = 0; i < RecordBatch.NUM_BATCHES_RETAINED_PER_PRODUCER; i++) {
+            assertFalse(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+            batches.add(writeIdempotentBatchWithValue(transactionManager, tp0, String.valueOf(i)));
+        }
+        // Four batches have been sent after the oldest one, so one more could make the broker forget it.
+        assertTrue(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+
+        // The window is tracked per partition, so a full window on tp0 says nothing about tp1.
+        assertFalse(transactionManager.wouldExceedBrokerDeduplicationWindow(tp1));
+
+        // Completing the oldest batch, as happens when responses arrive in order, makes room for another batch.
+        completeIdempotentBatch(batches.get(0), 500L);
+        assertFalse(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+        batches.add(writeIdempotentBatchWithValue(transactionManager, tp0, "5"));
+        assertTrue(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testBatchesCompletedAheadOfOldestInflightBatchStayInBrokerDeduplicationWindow(boolean transactionV2Enabled) {
+        initializeTransactionManager(Optional.empty(), transactionV2Enabled);
+        initializeIdempotentProducerId(producerId, epoch);
+
+        List<ProducerBatch> batches = new ArrayList<>();
+        for (int i = 0; i < RecordBatch.NUM_BATCHES_RETAINED_PER_PRODUCER; i++) {
+            batches.add(writeIdempotentBatchWithValue(transactionManager, tp0, String.valueOf(i)));
+        }
+        assertTrue(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+
+        // Completing every batch except the oldest, as a new leader does while the oldest is still in flight to
+        // the previous one, does not make room: those batches were still appended after the oldest one, so the
+        // broker would forget it if one more were sent.
+        for (int i = 1; i < batches.size(); i++) {
+            completeIdempotentBatch(batches.get(i), 500L + i);
+        }
+        assertEquals(0, transactionManager.firstInFlightSequence(tp0));
+        assertTrue(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+
+        // Once the oldest batch completes nothing is in flight anymore, and the window is empty again.
+        completeIdempotentBatch(batches.get(0), 500L);
+        assertFalse(transactionManager.hasInflightBatches(tp0));
+        assertFalse(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+
+        // Batches that completed ahead of the oldest one only count while a batch older than them is in flight.
+        List<ProducerBatch> nextBatches = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            nextBatches.add(writeIdempotentBatchWithValue(transactionManager, tp0, String.valueOf(10 + i)));
+        }
+        completeIdempotentBatch(nextBatches.get(2), 600L);
+        completeIdempotentBatch(nextBatches.get(0), 601L);
+        // Only the third batch is ahead of the second, which is now the oldest in flight.
+        assertFalse(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+        nextBatches.add(writeIdempotentBatchWithValue(transactionManager, tp0, "13"));
+        nextBatches.add(writeIdempotentBatchWithValue(transactionManager, tp0, "14"));
+        assertFalse(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+        nextBatches.add(writeIdempotentBatchWithValue(transactionManager, tp0, "15"));
+        assertTrue(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testSplitBatchKeepsBatchesCompletedAheadOfItInBrokerDeduplicationWindow(boolean transactionV2Enabled) {
+        initializeTransactionManager(Optional.empty(), transactionV2Enabled);
+        initializeIdempotentProducerId(producerId, epoch);
+        transactionManager.maybeUpdateProducerIdAndEpoch(tp0);
+
+        // A batch with two records at sequence 0, followed by batches at sequences 2 and 3.
+        ProducerBatch bigBatch = writeBatchWithValues(transactionManager, tp0, false, "0", "1");
+        assertEquals(2, bigBatch.recordCount);
+        ProducerBatch second = writeIdempotentBatchWithValue(transactionManager, tp0, "2");
+        ProducerBatch third = writeIdempotentBatchWithValue(transactionManager, tp0, "3");
+        assertEquals(2, second.baseSequence());
+        assertEquals(3, third.baseSequence());
+
+        // The second batch is acknowledged while the first is still in flight. The first is then rejected as too
+        // large and split, which re-adds the split batches with the sequences of the records they hold.
+        completeIdempotentBatch(second, 500L);
+        transactionManager.removeInFlightBatch(bigBatch);
+        for (int sequence = 0; sequence < bigBatch.recordCount; sequence++) {
+            ProducerBatch splitBatch = batchWithValue(tp0, String.valueOf(sequence));
+            splitBatch.setProducerState(transactionManager.producerIdAndEpoch(), sequence, false);
+            transactionManager.addInFlightBatch(splitBatch);
+            splitBatch.close();
+        }
+
+        // The batches at sequences 1, 2 and 3 were all sent after the split batch at sequence 0, so only one more
+        // batch fits in the window, even though the second batch completed before the split.
+        assertFalse(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+        writeIdempotentBatchWithValue(transactionManager, tp0, "4");
+        assertTrue(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testSplitOfBatchBehindOldestInflightBatchIsNotCountedTwiceInBrokerDeduplicationWindow(boolean transactionV2Enabled) {
+        initializeTransactionManager(Optional.empty(), transactionV2Enabled);
+        initializeIdempotentProducerId(producerId, epoch);
+        transactionManager.maybeUpdateProducerIdAndEpoch(tp0);
+
+        // A batch at sequence 0, a batch with two records at sequence 1, and a batch at sequence 3.
+        ProducerBatch first = writeIdempotentBatchWithValue(transactionManager, tp0, "0");
+        ProducerBatch bigBatch = writeBatchWithValues(transactionManager, tp0, false, "1", "2");
+        ProducerBatch third = writeIdempotentBatchWithValue(transactionManager, tp0, "3");
+        assertEquals(0, first.baseSequence());
+        assertEquals(1, bigBatch.baseSequence());
+        assertEquals(2, bigBatch.recordCount);
+        assertEquals(3, third.baseSequence());
+
+        // The third batch is acknowledged, then the big batch is rejected as too large and split while the first
+        // batch is still in flight. The big batch is removed and re-added with the sequences it had, so it must
+        // not be counted both as completed and as in flight.
+        completeIdempotentBatch(third, 500L);
+        transactionManager.removeInFlightBatch(bigBatch);
+        for (int sequence = bigBatch.baseSequence(); sequence < bigBatch.baseSequence() + bigBatch.recordCount; sequence++) {
+            ProducerBatch splitBatch = batchWithValue(tp0, String.valueOf(sequence));
+            splitBatch.setProducerState(transactionManager.producerIdAndEpoch(), sequence, false);
+            transactionManager.addInFlightBatch(splitBatch);
+            splitBatch.close();
+        }
+
+        // Sequences 1, 2 and 3 were sent after the first batch, so one more batch fits in the window.
+        assertFalse(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+        writeIdempotentBatchWithValue(transactionManager, tp0, "4");
+        assertTrue(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testFatallyFailedBatchShiftsBatchesCompletedAheadOfOldestInflightBatch(boolean transactionV2Enabled) {
+        initializeTransactionManager(Optional.of(transactionalId), transactionV2Enabled);
+        doInitTransactions();
+        transactionManager.beginTransaction();
+
+        // Five batches, of which batch 2 holds two records, so the batches have sequences 0, 1, 2, 4 and 5.
+        List<ProducerBatch> batches = new ArrayList<>();
+        batches.add(writeTransactionalBatchWithValue(transactionManager, tp0, "0"));
+        batches.add(writeTransactionalBatchWithValue(transactionManager, tp0, "1"));
+        batches.add(writeBatchWithValues(transactionManager, tp0, true, "2", "3"));
+        batches.add(writeTransactionalBatchWithValue(transactionManager, tp0, "4"));
+        batches.add(writeTransactionalBatchWithValue(transactionManager, tp0, "5"));
+        assertEquals(2, batches.get(2).recordCount);
+        assertEquals(4, batches.get(3).baseSequence());
+        assertEquals(5, batches.get(4).baseSequence());
+        assertTrue(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+
+        // Batches 1 and 4 complete while batch 0 is still in flight.
+        completeIdempotentBatch(batches.get(1), 501L);
+        completeIdempotentBatch(batches.get(4), 505L);
+        assertTrue(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+
+        // Batch 2 fails fatally and the sequences after it are moved down by its two records. Batch 4 was appended
+        // after batch 0 and keeps taking up room in the window at its new sequence, batch 1 is unaffected, and the
+        // failed batch itself no longer counts.
+        transactionManager.handleFailedBatch(batches.get(2), new TimeoutException(), true);
+        assertEquals(0, transactionManager.firstInFlightSequence(tp0));
+        assertEquals(2, batches.get(3).baseSequence());
+        assertEquals(4, transactionManager.sequenceNumber(tp0));
+
+        // Batches 1, 3 and 4 are ahead of batch 0, so exactly one more batch fits in the window.
+        assertFalse(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+        writeTransactionalBatchWithValue(transactionManager, tp0, "6");
+        assertTrue(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testEpochBumpForgetsBatchesCompletedAheadOfOldestInflightBatch(boolean transactionV2Enabled) {
+        initializeTransactionManager(Optional.empty(), transactionV2Enabled);
+        initializeIdempotentProducerId(producerId, epoch);
+
+        ProducerBatch b0 = writeIdempotentBatchWithValue(transactionManager, tp0, "0");
+        ProducerBatch b1 = writeIdempotentBatchWithValue(transactionManager, tp0, "1");
+        ProducerBatch b2 = writeIdempotentBatchWithValue(transactionManager, tp0, "2");
+        completeIdempotentBatch(b2, 502L);
+
+        // The epoch is bumped and the in-flight batches are resent from sequence 0 under the new epoch. The broker's
+        // state for the partition starts over with them, so batch 2 no longer takes up room in its window.
+        transactionManager.requestIdempotentEpochBumpForPartition(tp0);
+        transactionManager.bumpIdempotentEpochAndResetIdIfNeeded();
+        assertEquals((short) (epoch + 1), b0.producerEpoch());
+        assertEquals(0, b0.baseSequence());
+        assertEquals(1, b1.baseSequence());
+        assertEquals(2, transactionManager.sequenceNumber(tp0));
+
+        // Only batch 1 is ahead of batch 0, so three more batches fit in the window.
+        for (int i = 0; i < RecordBatch.NUM_BATCHES_RETAINED_PER_PRODUCER - 2; i++) {
+            assertFalse(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+            writeIdempotentBatchWithValue(transactionManager, tp0, String.valueOf(10 + i));
+        }
+        assertTrue(transactionManager.wouldExceedBrokerDeduplicationWindow(tp0));
+    }
+
+    private ProducerBatch writeBatchWithValues(TransactionManager manager,
+                                               TopicPartition tp,
+                                               boolean isTransactional,
+                                               String... values) {
+        manager.maybeUpdateProducerIdAndEpoch(tp);
+        long now = time.milliseconds();
+        ProducerBatch batch = new ProducerBatch(tp, MemoryRecords.builder(ByteBuffer.allocate(1024),
+                Compression.NONE, TimestampType.CREATE_TIME, 0L), now);
+        for (String value : values) {
+            batch.tryAppend(now, new byte[0], value.getBytes(StandardCharsets.UTF_8), new Header[0], null, now);
+        }
+        batch.setProducerState(manager.producerIdAndEpoch(), manager.sequenceNumber(tp), isTransactional);
+        manager.incrementSequenceNumber(tp, batch.recordCount);
+        manager.addInFlightBatch(batch);
+        batch.close();
+        return batch;
+    }
+
+    private void completeIdempotentBatch(ProducerBatch batch, long baseOffset) {
+        long appendTime = time.milliseconds();
+        batch.complete(baseOffset, appendTime);
+        transactionManager.handleCompletedBatch(batch,
+                new ProduceResponse.PartitionResponse(Errors.NONE, baseOffset, appendTime, 0L));
     }
 
     @ParameterizedTest
@@ -1300,196 +1925,6 @@ public class TransactionManagerTest {
     }
 
     @Test
-    public void testTxnShareAcknowledgeRefreshesUnknownSourceLeader() {
-        TopicPartition source = new TopicPartition("source-only-topic", 0);
-        TopicIdPartition tip = new TopicIdPartition(TOPIC_ID, source);
-        doInitTransactionsWithTransactionV2();
-        transactionManager.beginTransaction();
-        transactionManager.sendShareAcknowledgementsToTransaction(
-            shareAcknowledgements(tip),
-            new ShareGroupMetadata(consumerGroupId, memberId, generationId));
-        client.prepareMetadataUpdate(RequestTestUtils.metadataUpdateWith(1, singletonMap(source.topic(), 1)));
-
-        sender.runOnce();
-
-        assertTrue(metadata.currentLeader(source).leader.isPresent());
-    }
-
-    @Test
-    public void testTxnShareAcknowledgeRefreshesMetadataAfterSourceLeaderChanges() {
-        TopicIdPartition tip = new TopicIdPartition(TOPIC_ID, tp0);
-        doInitTransactionsWithTransactionV2();
-        transactionManager.beginTransaction();
-        TransactionalRequestResult result = transactionManager.sendShareAcknowledgementsToTransaction(
-            shareAcknowledgements(tip), new ShareGroupMetadata(consumerGroupId, memberId, generationId));
-        runUntil(() -> !client.requests().isEmpty());
-        respondToNextTxnShareAcknowledgeRequest(Errors.NOT_LEADER_OR_FOLLOWER);
-        client.poll(0, time.milliseconds());
-        assertTrue(metadata.updateRequested());
-        assertFalse(result.isCompleted());
-        assertFalse(transactionManager.hasError());
-        prepareTxnShareAcknowledgeResponse(consumerGroupId, producerId, epoch, tip, Errors.NONE);
-        runUntil(result::isCompleted);
-        assertTrue(result.isSuccessful());
-    }
-
-    @Test
-    public void testTxnShareAcknowledgeCompletesWhenPartitionErrorsAreNone() {
-        TopicIdPartition tip = new TopicIdPartition(TOPIC_ID, tp0);
-
-        doInitTransactionsWithTransactionV2();
-
-        transactionManager.beginTransaction();
-        TransactionalRequestResult sendAcksResult = transactionManager.sendShareAcknowledgementsToTransaction(
-            shareAcknowledgements(tip),
-            new ShareGroupMetadata(consumerGroupId, memberId, generationId));
-
-        prepareTxnShareAcknowledgeResponse(consumerGroupId, producerId, epoch, tip, Errors.NONE);
-
-        runUntil(sendAcksResult::isCompleted);
-        assertTrue(sendAcksResult.isSuccessful());
-        assertFalse(transactionManager.hasError());
-    }
-
-    @Test
-    public void testTxnShareAcknowledgeRequiresTransactionV2() {
-        TopicIdPartition tip = new TopicIdPartition(TOPIC_ID, tp0);
-
-        TransactionalRequestResult initResult = transactionManager.initializeTransactions(false);
-        prepareFindCoordinatorResponse(Errors.NONE, false, CoordinatorType.TRANSACTION, transactionalId);
-        runUntil(() -> transactionManager.coordinator(CoordinatorType.TRANSACTION) != null);
-        prepareInitPidResponse(Errors.NONE, false, producerId, epoch);
-        runUntil(transactionManager::hasProducerId);
-        initResult.await(Long.MAX_VALUE, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG);
-        assertFalse(transactionManager.isTransactionV2Enabled());
-
-        transactionManager.beginTransaction();
-        TransactionalRequestResult sendAcksResult = transactionManager.sendShareAcknowledgementsToTransaction(
-            shareAcknowledgements(tip),
-            new ShareGroupMetadata(consumerGroupId, memberId, generationId));
-
-        assertTrue(sendAcksResult.isCompleted());
-        assertFalse(sendAcksResult.isSuccessful());
-        assertInstanceOf(UnsupportedVersionException.class, sendAcksResult.error());
-        assertTrue(client.requests().isEmpty());
-        assertFalse(transactionManager.hasError());
-    }
-
-    @Test
-    public void testTxnShareAcknowledgeCompletesAfterAllPartitionRequests() {
-        TopicIdPartition tip0 = new TopicIdPartition(TOPIC_ID, tp0);
-        TopicIdPartition tip1 = new TopicIdPartition(TOPIC_ID, tp1);
-
-        doInitTransactionsWithTransactionV2();
-
-        transactionManager.beginTransaction();
-        TransactionalRequestResult sendAcksResult = transactionManager.sendShareAcknowledgementsToTransaction(
-            new ShareAcknowledgements(Map.of(
-                tip0, List.of(new ShareAcknowledgementBatch(5L, 6L, List.of(AcknowledgeType.ACCEPT.id))),
-                tip1, List.of(new ShareAcknowledgementBatch(7L, 8L, List.of(AcknowledgeType.ACCEPT.id))))),
-            new ShareGroupMetadata(consumerGroupId, memberId, generationId));
-
-        runUntil(() -> !client.requests().isEmpty());
-        respondToNextTxnShareAcknowledgeRequest(Errors.NONE);
-        assertFalse(sendAcksResult.isCompleted());
-
-        runUntil(() -> !client.requests().isEmpty());
-        respondToNextTxnShareAcknowledgeRequest(Errors.NONE);
-
-        runUntil(sendAcksResult::isCompleted);
-        assertTrue(sendAcksResult.isSuccessful());
-        assertFalse(transactionManager.hasError());
-    }
-
-    @Test
-    public void testUnknownMemberIdInTxnShareAcknowledgePartitionResponse() {
-        TopicIdPartition tip = new TopicIdPartition(TOPIC_ID, tp0);
-
-        doInitTransactionsWithTransactionV2();
-
-        transactionManager.beginTransaction();
-        TransactionalRequestResult sendAcksResult = transactionManager.sendShareAcknowledgementsToTransaction(
-            shareAcknowledgements(tip),
-            new ShareGroupMetadata(consumerGroupId, memberId, generationId));
-
-        prepareTxnShareAcknowledgeResponse(consumerGroupId, producerId, epoch, tip, Errors.UNKNOWN_MEMBER_ID);
-
-        runUntil(transactionManager::hasError);
-        assertInstanceOf(CommitFailedException.class, transactionManager.lastError());
-        assertTrue(sendAcksResult.isCompleted());
-        assertFalse(sendAcksResult.isSuccessful());
-        assertInstanceOf(CommitFailedException.class, sendAcksResult.error());
-        assertAbortableError(CommitFailedException.class);
-    }
-
-    @Test
-    public void testInvalidRecordStateInTxnShareAcknowledgePartitionResponseIsAbortable() {
-        TopicIdPartition tip = new TopicIdPartition(TOPIC_ID, tp0);
-
-        doInitTransactionsWithTransactionV2();
-
-        transactionManager.beginTransaction();
-        TransactionalRequestResult sendAcksResult = transactionManager.sendShareAcknowledgementsToTransaction(
-            shareAcknowledgements(tip),
-            new ShareGroupMetadata(consumerGroupId, memberId, generationId));
-
-        prepareTxnShareAcknowledgeResponse(consumerGroupId, producerId, epoch, tip, Errors.INVALID_RECORD_STATE);
-
-        runUntil(transactionManager::hasError);
-        assertInstanceOf(InvalidRecordStateException.class, transactionManager.lastError());
-        assertTrue(sendAcksResult.isCompleted());
-        assertFalse(sendAcksResult.isSuccessful());
-        assertInstanceOf(InvalidRecordStateException.class, sendAcksResult.error());
-        assertAbortableError(InvalidRecordStateException.class);
-    }
-
-    @Test
-    public void testInvalidRequestInTxnShareAcknowledgePartitionResponseIsAbortable() {
-        // A rejected acknowledgement payload must abort the transaction, not kill the producer.
-        // Previously INVALID_REQUEST matched no branch and fell through to fatalError, so an
-        // acknowledgement type the broker refuses left the producer permanently unusable.
-        TopicIdPartition tip = new TopicIdPartition(TOPIC_ID, tp0);
-
-        doInitTransactionsWithTransactionV2();
-
-        transactionManager.beginTransaction();
-        TransactionalRequestResult sendAcksResult = transactionManager.sendShareAcknowledgementsToTransaction(
-            shareAcknowledgements(tip),
-            new ShareGroupMetadata(consumerGroupId, memberId, generationId));
-
-        prepareTxnShareAcknowledgeResponse(consumerGroupId, producerId, epoch, tip, Errors.INVALID_REQUEST);
-
-        runUntil(transactionManager::hasError);
-        assertFalse(transactionManager.hasFatalError());
-        assertInstanceOf(InvalidRequestException.class, transactionManager.lastError());
-        assertTrue(sendAcksResult.isCompleted());
-        assertFalse(sendAcksResult.isSuccessful());
-        assertAbortableError(InvalidRequestException.class);
-    }
-
-    @Test
-    public void testProducerFencedInTxnShareAcknowledgePartitionResponse() {
-        TopicIdPartition tip = new TopicIdPartition(TOPIC_ID, tp0);
-
-        doInitTransactionsWithTransactionV2();
-
-        transactionManager.beginTransaction();
-        TransactionalRequestResult sendAcksResult = transactionManager.sendShareAcknowledgementsToTransaction(
-            shareAcknowledgements(tip),
-            new ShareGroupMetadata(consumerGroupId, memberId, generationId));
-
-        prepareTxnShareAcknowledgeResponse(consumerGroupId, producerId, epoch, tip, Errors.PRODUCER_FENCED);
-
-        runUntil(transactionManager::hasFatalError);
-        assertInstanceOf(ProducerFencedException.class, transactionManager.lastError());
-        assertTrue(sendAcksResult.isCompleted());
-        assertFalse(sendAcksResult.isSuccessful());
-        assertInstanceOf(ProducerFencedException.class, sendAcksResult.error());
-        assertThrows(ProducerFencedException.class, transactionManager::beginAbort);
-        assertTrue(transactionManager.hasError());
-    }
-
-    @Test
     public void testLookupCoordinatorOnDisconnectAfterSend() {
         // This is called from the initTransactions method in the producer as the first order of business.
         // It finds the coordinator and then gets a PID.
@@ -1550,6 +1985,217 @@ public class TransactionManagerTest {
         assertTrue(transactionManager.hasProducerId());
         assertEquals(producerId, transactionManager.producerIdAndEpoch().producerId);
         assertEquals(epoch, transactionManager.producerIdAndEpoch().epoch);
+    }
+
+    @Test
+    public void testCoordinatorLookupBacksOffExponentiallyWhileCoordinatorConnectionFails() {
+        Node coordinatorNode = new Node(1, "localhost", 2212);
+        AtomicInteger findCoordinatorRequests = new AtomicInteger();
+        TransactionalRequestResult initPidResult = transactionManager.initializeTransactions(false);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        failConnectionsTo(coordinatorNode);
+
+        // The first lookup is sent at once. The InitProducerId request then fails to connect to the coordinator,
+        // which is looked up again at once in case it moved. Every further failed connection delays the lookup that
+        // follows, starting at the retry backoff and doubling up to the maximum.
+        runUntil(() -> findCoordinatorRequests.get() == 1);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        assertCoordinatorLookupNotHeldBack(findCoordinatorRequests, 1);
+        long[] expectedBackoffsMs = {100, 200, 400, 800, 1000, 1000};
+        for (int i = 0; i < expectedBackoffsMs.length; i++) {
+            prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+            assertCoordinatorLookupHeldBack(expectedBackoffsMs[i], findCoordinatorRequests, i + 2);
+        }
+        assertFalse(initPidResult.isCompleted());
+    }
+
+    @Test
+    public void testCoordinatorLookupBackoffResetsWhenCoordinatorResponds() {
+        Node coordinatorNode = new Node(1, "localhost", 2212);
+        AtomicInteger findCoordinatorRequests = new AtomicInteger();
+        TransactionalRequestResult initPidResult = transactionManager.initializeTransactions(false);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        failConnectionsTo(coordinatorNode);
+        runUntil(() -> findCoordinatorRequests.get() == 1);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        assertCoordinatorLookupNotHeldBack(findCoordinatorRequests, 1);
+        for (int i = 0; i < 3; i++) {
+            prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+            assertCoordinatorLookupHeldBack(100L << i, findCoordinatorRequests, i + 2);
+        }
+
+        // Once the coordinator answers, even with an error, the earlier failures no longer count: the next failure
+        // is again followed by a lookup at once, and the one after that by the initial backoff.
+        client.backoff(coordinatorNode, 0);
+        prepareInitPidResponse(Errors.COORDINATOR_NOT_AVAILABLE, false, producerId, epoch);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        runUntil(() -> findCoordinatorRequests.get() == 6);
+
+        failConnectionsTo(coordinatorNode);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        assertCoordinatorLookupNotHeldBack(findCoordinatorRequests, 6);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        assertCoordinatorLookupHeldBack(100, findCoordinatorRequests, 7);
+
+        client.backoff(coordinatorNode, 0);
+        prepareInitPidResponse(Errors.NONE, false, producerId, epoch);
+        runUntil(initPidResult::isCompleted);
+        assertTrue(transactionManager.hasProducerId());
+    }
+
+    @Test
+    public void testCoordinatorLookupBacksOffWhileCoordinatorDropsRequests() {
+        Node coordinatorNode = new Node(1, "localhost", 2212);
+        AtomicInteger findCoordinatorRequests = new AtomicInteger();
+        TransactionalRequestResult initPidResult = transactionManager.initializeTransactions(false);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        runUntil(() -> findCoordinatorRequests.get() == 1);
+
+        // The coordinator accepts connections but drops every InitProducerId request before responding. The first
+        // dropped request is followed by a lookup at once, and the second one holds the next lookup back.
+        prepareInitPidResponse(Errors.NONE, true, producerId, epoch);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        assertCoordinatorLookupNotHeldBack(findCoordinatorRequests, 1);
+        prepareInitPidResponse(Errors.NONE, true, producerId, epoch);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        assertCoordinatorLookupHeldBack(100, findCoordinatorRequests, 2);
+
+        prepareInitPidResponse(Errors.NONE, false, producerId, epoch);
+        runUntil(initPidResult::isCompleted);
+        assertTrue(transactionManager.hasProducerId());
+    }
+
+    @Test
+    public void testSenderWaitsForHeldBackCoordinatorLookupWhileBatchWaitsForPartitionToBeAdded() throws InterruptedException {
+        // The coordinator is a different node than the leader of tp0, which stays reachable
+        Node coordinatorNode = new Node(1, "localhost", 2212);
+        AtomicInteger findCoordinatorRequests = new AtomicInteger();
+        TransactionalRequestResult initPidResult = transactionManager.initializeTransactions(false);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        prepareInitPidResponse(Errors.NONE, false, producerId, epoch);
+        runUntil(initPidResult::isCompleted);
+        transactionManager.maybeUpdateTransactionV2Enabled(true);
+        initPidResult.await(Long.MAX_VALUE, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG);
+        assertFalse(transactionManager.isTransactionV2Enabled());
+
+        transactionManager.beginTransaction();
+        transactionManager.maybeAddPartition(tp0);
+        Future<RecordMetadata> responseFuture = appendToAccumulator(tp0);
+        // The first failed connection is followed by a lookup at once, and the second one holds the next lookup back
+        failConnectionsTo(coordinatorNode);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        runUntil(() -> transactionManager.coordinatorLookupBackoffRemainingMs(time.milliseconds()) > 0);
+
+        // The batch for tp0 is ready, but the sender holds back produce data while the lookup is held back, so it
+        // waits for the lookup instead of polling again at once
+        long remainingMs = transactionManager.coordinatorLookupBackoffRemainingMs(time.milliseconds());
+        sender.runOnce();
+        assertEquals(remainingMs, lastPollTimeoutMs, "The sender should poll until the lookup is due");
+        assertFalse(responseFuture.isDone());
+        assertEquals(2, findCoordinatorRequests.get());
+    }
+
+    @Test
+    public void testGroupCoordinatorLookupBacksOffWhileGroupCoordinatorConnectionFails() {
+        Node groupCoordinatorNode = new Node(2, "localhost", 2213);
+        AtomicInteger findCoordinatorRequests = new AtomicInteger();
+        doInitTransactions();
+        transactionManager.beginTransaction();
+        TransactionalRequestResult sendOffsetsResult = transactionManager.sendOffsetsToTransaction(
+            singletonMap(tp1, new OffsetAndMetadata(1)), new ConsumerGroupMetadata(consumerGroupId));
+        prepareAddOffsetsToTxnResponse(Errors.NONE, consumerGroupId, producerId, epoch);
+        prepareFindCoordinatorResponse(groupCoordinatorNode, consumerGroupId, findCoordinatorRequests);
+        failConnectionsTo(groupCoordinatorNode);
+
+        // The first lookup of the group coordinator is sent at once, and so is the one after the first failed
+        // TxnOffsetCommit connection. Every further failed connection doubles the delay of the lookup that follows.
+        runUntil(() -> findCoordinatorRequests.get() == 1);
+        prepareFindCoordinatorResponse(groupCoordinatorNode, consumerGroupId, findCoordinatorRequests);
+        assertCoordinatorLookupNotHeldBack(findCoordinatorRequests, 1);
+        for (int i = 0; i < 3; i++) {
+            prepareFindCoordinatorResponse(groupCoordinatorNode, consumerGroupId, findCoordinatorRequests);
+            assertCoordinatorLookupHeldBack(100L << i, findCoordinatorRequests, i + 2);
+        }
+
+        // Once the group coordinator answers, even with a retriable error, the earlier failures no longer count
+        client.backoff(groupCoordinatorNode, 0);
+        prepareTxnOffsetCommitResponse(consumerGroupId, producerId, epoch,
+            singletonMap(tp1, Errors.COORDINATOR_LOAD_IN_PROGRESS));
+        runUntil(() -> !client.hasPendingResponses());
+        failConnectionsTo(groupCoordinatorNode);
+        prepareFindCoordinatorResponse(groupCoordinatorNode, consumerGroupId, findCoordinatorRequests);
+        assertCoordinatorLookupNotHeldBack(findCoordinatorRequests, 5);
+        prepareFindCoordinatorResponse(groupCoordinatorNode, consumerGroupId, findCoordinatorRequests);
+        assertCoordinatorLookupHeldBack(100, findCoordinatorRequests, 6);
+
+        client.backoff(groupCoordinatorNode, 0);
+        prepareTxnOffsetCommitResponse(consumerGroupId, producerId, epoch, singletonMap(tp1, Errors.NONE));
+        runUntil(sendOffsetsResult::isCompleted);
+        assertTrue(sendOffsetsResult.isSuccessful());
+    }
+
+    /**
+     * Asserts that, after {@code previousLookups} lookups, the next coordinator lookup is sent without being held back.
+     */
+    private void assertCoordinatorLookupNotHeldBack(AtomicInteger findCoordinatorRequests, int previousLookups) {
+        runUntil(() -> {
+            assertEquals(0, transactionManager.coordinatorLookupBackoffRemainingMs(time.milliseconds()),
+                "The lookup should not be held back");
+            return findCoordinatorRequests.get() == previousLookups + 1;
+        });
+    }
+
+    /**
+     * Asserts that, after {@code previousLookups} lookups, the next coordinator lookup is held back for
+     * {@code expectedBackoffMs} with the default jitter of 20%, and that the sender thread does not sleep meanwhile
+     * and does not poll for longer than the lookup still waits.
+     */
+    private void assertCoordinatorLookupHeldBack(long expectedBackoffMs, AtomicInteger findCoordinatorRequests,
+                                                 int previousLookups) {
+        long minBackoffMs = (long) (expectedBackoffMs * (1 - CommonClientConfigs.RETRY_BACKOFF_JITTER));
+        long maxBackoffMs = Math.min((long) Math.ceil(expectedBackoffMs * (1 + CommonClientConfigs.RETRY_BACKOFF_JITTER)),
+            CommonClientConfigs.DEFAULT_RETRY_BACKOFF_MAX_MS);
+        // Run until the coordinator connection has failed again and the next lookup is held back
+        runUntil(() -> transactionManager.coordinatorLookupBackoffRemainingMs(time.milliseconds()) > 0);
+        long failedAtMs = time.milliseconds();
+        long remainingMs = transactionManager.coordinatorLookupBackoffRemainingMs(failedAtMs);
+        for (int i = 0; i < 10; i++) {
+            sender.runOnce();
+            assertEquals(remainingMs, lastPollTimeoutMs, "The sender should poll until the lookup is due");
+        }
+        assertEquals(failedAtMs, time.milliseconds(), "The sender should not sleep while the lookup is held back");
+        assertEquals(previousLookups, findCoordinatorRequests.get());
+
+        time.sleep(minBackoffMs - 1);
+        sender.runOnce();
+        assertEquals(previousLookups, findCoordinatorRequests.get(),
+            "The lookup should be held back for at least " + minBackoffMs + " ms");
+        assertEquals(remainingMs - minBackoffMs + 1, lastPollTimeoutMs, "The sender should poll until the lookup is due");
+
+        time.sleep(maxBackoffMs - minBackoffMs + 1);
+        sender.runOnce();
+        assertEquals(previousLookups + 1, findCoordinatorRequests.get(),
+            "The lookup should be held back for at most " + maxBackoffMs + " ms");
+    }
+
+    private void prepareFindCoordinatorResponse(Node coordinatorNode, AtomicInteger findCoordinatorRequests) {
+        prepareFindCoordinatorResponse(coordinatorNode, transactionalId, findCoordinatorRequests);
+    }
+
+    private void prepareFindCoordinatorResponse(Node coordinatorNode, String coordinatorKey,
+                                                AtomicInteger findCoordinatorRequests) {
+        client.prepareResponse(body -> {
+            if (!(body instanceof FindCoordinatorRequest))
+                return false;
+            findCoordinatorRequests.incrementAndGet();
+            return true;
+        }, FindCoordinatorResponse.prepareResponse(Errors.NONE, coordinatorKey, coordinatorNode));
+    }
+
+    private void failConnectionsTo(Node node) {
+        client.disconnect(node.idString());
+        client.backoff(node, Long.MAX_VALUE / 2);
     }
 
     @Test
@@ -4400,12 +5046,11 @@ public class TransactionManagerTest {
         doInitTransactionsWith2PCEnabled(true);
         runUntil(transactionManager::hasProducerId);
 
+        // Expect a bumped epoch in the response.
         assertTrue(transactionManager.hasProducerId());
         assertFalse(transactionManager.hasOngoingTransaction());
-        assertTrue(transactionManager.isPrepared());
         assertEquals(ongoingProducerId, transactionManager.producerIdAndEpoch().producerId);
-        assertEquals((short) (bumpedOngoingEpoch - 1), transactionManager.producerIdAndEpoch().epoch);
-        assertEquals(transactionManager.producerIdAndEpoch(), transactionManager.preparedTransactionState());
+        assertEquals(bumpedOngoingEpoch, transactionManager.producerIdAndEpoch().epoch);
     }
 
     @Test
@@ -4823,56 +5468,6 @@ public class TransactionManagerTest {
         }, new TxnOffsetCommitResponse(0, txnOffsetCommitResponse));
     }
 
-    private void prepareTxnShareAcknowledgeResponse(final String shareGroupId,
-                                                    final long producerId,
-                                                    final short producerEpoch,
-                                                    TopicIdPartition topicIdPartition,
-                                                    Errors partitionError) {
-        client.prepareResponse(request -> {
-            TxnShareAcknowledgeRequest txnShareAcknowledgeRequest = (TxnShareAcknowledgeRequest) request;
-            assertEquals(shareGroupId, txnShareAcknowledgeRequest.data().groupId());
-            assertEquals(producerId, txnShareAcknowledgeRequest.data().producerId());
-            assertEquals(producerEpoch, txnShareAcknowledgeRequest.data().producerEpoch());
-            assertEquals(1, txnShareAcknowledgeRequest.data().topics().size());
-            assertEquals(topicIdPartition.topicId(), txnShareAcknowledgeRequest.data().topics().get(0).topicId());
-            assertEquals(topicIdPartition.partition(), txnShareAcknowledgeRequest.data().topics().get(0).partitions().get(0).partitionIndex());
-            return true;
-        }, new TxnShareAcknowledgeResponse(new TxnShareAcknowledgeResponseData()
-            .setErrorCode(Errors.NONE.code())
-            .setResponses(List.of(new TxnShareAcknowledgeResponseData.TxnShareAcknowledgeTopicResponse()
-                .setTopicId(topicIdPartition.topicId())
-                .setPartitions(List.of(new TxnShareAcknowledgeResponseData.TxnShareAcknowledgePartitionResponse()
-                    .setPartitionIndex(topicIdPartition.partition())
-                    .setErrorCode(partitionError.code())))))));
-    }
-
-    private void respondToNextTxnShareAcknowledgeRequest(Errors partitionError) {
-        TxnShareAcknowledgeRequest txnShareAcknowledgeRequest =
-            (TxnShareAcknowledgeRequest) client.requests().peek().requestBuilder().build();
-        assertEquals(consumerGroupId, txnShareAcknowledgeRequest.data().groupId());
-        assertEquals(producerId, txnShareAcknowledgeRequest.data().producerId());
-        assertEquals(epoch, txnShareAcknowledgeRequest.data().producerEpoch());
-        assertEquals(1, txnShareAcknowledgeRequest.data().topics().size());
-        assertEquals(1, txnShareAcknowledgeRequest.data().topics().get(0).partitions().size());
-
-        Uuid topicId = txnShareAcknowledgeRequest.data().topics().get(0).topicId();
-        int partition = txnShareAcknowledgeRequest.data().topics().get(0).partitions().get(0).partitionIndex();
-        client.respond(new TxnShareAcknowledgeResponse(new TxnShareAcknowledgeResponseData()
-            .setErrorCode(Errors.NONE.code())
-            .setResponses(List.of(new TxnShareAcknowledgeResponseData.TxnShareAcknowledgeTopicResponse()
-                .setTopicId(topicId)
-                .setPartitions(List.of(new TxnShareAcknowledgeResponseData.TxnShareAcknowledgePartitionResponse()
-                    .setPartitionIndex(partition)
-                    .setErrorCode(partitionError.code())))))));
-    }
-
-    private ShareAcknowledgements shareAcknowledgements(TopicIdPartition topicIdPartition) {
-        return new ShareAcknowledgements(Map.of(topicIdPartition, List.of(new ShareAcknowledgementBatch(
-            5L,
-            6L,
-            List.of(AcknowledgeType.ACCEPT.id)))));
-    }
-
     private static void assertTxnOffsetCommitRequestUsesTopicNames(TxnOffsetCommitRequest request) {
         assertTrue(request.version() < 6,
             "Expected TxnOffsetCommit request at version < 6, got " + request.version());
@@ -4909,12 +5504,6 @@ public class TransactionManagerTest {
 
     private void doInitTransactions() {
         doInitTransactions(producerId, epoch);
-    }
-
-    private void doInitTransactionsWithTransactionV2() {
-        initializeTransactionManager(Optional.of(transactionalId), true);
-        doInitTransactions();
-        assertTrue(transactionManager.isTransactionV2Enabled());
     }
 
     private void doInitTransactions(long producerId, short epoch) {

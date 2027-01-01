@@ -72,6 +72,7 @@ public abstract class ConsumerWrapper implements Consumer<byte[], byte[]> {
     }
 
     @Override
+    @SuppressWarnings("removal")
     public void subscribe(final Collection<String> topics, final ConsumerRebalanceListener callback) {
         delegate.subscribe(topics, callback);
     }
@@ -86,6 +87,7 @@ public abstract class ConsumerWrapper implements Consumer<byte[], byte[]> {
     }
 
     @Override
+    @SuppressWarnings("removal")
     public void subscribe(final Pattern pattern, final ConsumerRebalanceListener callback) {
         delegate.subscribe(pattern, callback);
     }
@@ -96,6 +98,7 @@ public abstract class ConsumerWrapper implements Consumer<byte[], byte[]> {
     }
 
     @Override
+    @SuppressWarnings("removal")
     public void subscribe(final SubscriptionPattern pattern, final ConsumerRebalanceListener callback) {
         delegate.subscribe(pattern, callback);
     }
@@ -205,9 +208,16 @@ public abstract class ConsumerWrapper implements Consumer<byte[], byte[]> {
         return delegate.committed(partitions, timeout);
     }
 
+    @Deprecated(since = "4.5", forRemoval = true)
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(final Duration timeout) {
         return delegate.clientInstanceId(timeout);
+    }
+
+    @Override
+    public Uuid clientInstanceId() {
+        return delegate.clientInstanceId();
     }
 
     @Override

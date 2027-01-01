@@ -27,6 +27,7 @@ import kafka.utils.{Logging, TestUtils}
 import org.apache.kafka.clients.admin.AlterConfigOp.OpType
 import org.apache.kafka.clients.admin.{AlterConfigOp, ConfigEntry}
 import org.apache.kafka.clients.consumer.AcknowledgeType
+import org.apache.kafka.clients.consumer.internals.ShareAcquireMode
 import org.apache.kafka.common._
 import org.apache.kafka.common.acl.AclOperation
 import org.apache.kafka.common.compress.Compression
@@ -36,7 +37,7 @@ import org.apache.kafka.common.errors.{ClusterAuthorizationException, Unsupporte
 import org.apache.kafka.common.internals.{Plugin, Topic}
 import org.apache.kafka.common.internals.Topic.SHARE_GROUP_STATE_TOPIC_NAME
 import org.apache.kafka.common.memory.MemoryPool
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.{AddPartitionsToTxnTopic, AddPartitionsToTxnTopicCollection, AddPartitionsToTxnTransaction, AddPartitionsToTxnTransactionCollection}
+import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.{AddPartitionsToTxnTopic, AddPartitionsToTxnTransaction}
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnResult
 import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterConfigsResource => LAlterConfigsResource, AlterConfigsResourceCollection => LAlterConfigsResourceCollection, AlterableConfig => LAlterableConfig, AlterableConfigCollection => LAlterableConfigCollection}
 import org.apache.kafka.common.message.AlterConfigsResponseData.{AlterConfigsResourceResponse => LAlterConfigsResourceResponse}
@@ -80,7 +81,7 @@ import org.apache.kafka.common.utils.Utils
 import org.apache.kafka.common.utils.internals.ImplicitLinkedHashCollection
 import org.apache.kafka.common.utils.internals.ProducerIdAndEpoch
 import org.apache.kafka.common.utils.internals.SecurityUtils
-import org.apache.kafka.coordinator.group.GroupConfig.{CONSUMER_ASSIGNMENT_INTERVAL_MS_CONFIG, CONSUMER_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, CONSUMER_HEARTBEAT_INTERVAL_MS_CONFIG, CONSUMER_SESSION_TIMEOUT_MS_CONFIG, SHARE_ASSIGNMENT_INTERVAL_MS_CONFIG, SHARE_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, SHARE_AUTO_OFFSET_RESET_CONFIG, SHARE_DELIVERY_COUNT_LIMIT_CONFIG, SHARE_HEARTBEAT_INTERVAL_MS_CONFIG, SHARE_ISOLATION_LEVEL_CONFIG, SHARE_PARTITION_MAX_RECORD_LOCKS_CONFIG, SHARE_RECORD_LOCK_DURATION_MS_CONFIG, SHARE_RENEW_ACKNOWLEDGE_ENABLE_CONFIG, SHARE_SESSION_TIMEOUT_MS_CONFIG, STREAMS_ASSIGNMENT_INTERVAL_MS_CONFIG, STREAMS_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, STREAMS_HEARTBEAT_INTERVAL_MS_CONFIG, STREAMS_INITIAL_REBALANCE_DELAY_MS_CONFIG, STREAMS_NUM_STANDBY_REPLICAS_CONFIG, STREAMS_SESSION_TIMEOUT_MS_CONFIG, STREAMS_TASK_OFFSET_INTERVAL_MS_CONFIG, STREAMS_NUM_WARMUP_REPLICAS_CONFIG, STREAMS_RACK_AWARE_ASSIGNMENT_TAGS_CONFIG, STREAMS_ACCEPTABLE_RECOVERY_LAG_CONFIG, STREAMS_ASSIGNOR_NAME_CONFIG, ERRORS_DEADLETTERQUEUE_TOPIC_NAME_CONFIG, ERRORS_DEADLETTERQUEUE_COPY_RECORD_ENABLE_CONFIG}
+import org.apache.kafka.coordinator.group.GroupConfig.{CONSUMER_ASSIGNMENT_INTERVAL_MS_CONFIG, CONSUMER_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, CONSUMER_HEARTBEAT_INTERVAL_MS_CONFIG, CONSUMER_SESSION_TIMEOUT_MS_CONFIG, SHARE_ASSIGNMENT_INTERVAL_MS_CONFIG, SHARE_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, SHARE_AUTO_OFFSET_RESET_CONFIG, SHARE_DELIVERY_COUNT_LIMIT_CONFIG, SHARE_HEARTBEAT_INTERVAL_MS_CONFIG, SHARE_ISOLATION_LEVEL_CONFIG, SHARE_PARTITION_MAX_RECORD_LOCKS_CONFIG, SHARE_RECORD_LOCK_DURATION_MS_CONFIG, SHARE_RELEASE_BACKOFF_MAX_MS_CONFIG, SHARE_RELEASE_BACKOFF_MODE_CONFIG, SHARE_RELEASE_BACKOFF_MS_CONFIG, SHARE_RENEW_ACKNOWLEDGE_ENABLE_CONFIG, SHARE_SESSION_TIMEOUT_MS_CONFIG, STREAMS_ASSIGNMENT_INTERVAL_MS_CONFIG, STREAMS_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, STREAMS_HEARTBEAT_INTERVAL_MS_CONFIG, STREAMS_INITIAL_REBALANCE_DELAY_MS_CONFIG, STREAMS_NUM_STANDBY_REPLICAS_CONFIG, STREAMS_SESSION_TIMEOUT_MS_CONFIG, STREAMS_TASK_OFFSET_INTERVAL_MS_CONFIG, STREAMS_NUM_WARMUP_REPLICAS_CONFIG, STREAMS_RACK_AWARE_ASSIGNMENT_TAGS_CONFIG, STREAMS_ACCEPTABLE_RECOVERY_LAG_CONFIG, STREAMS_ASSIGNOR_NAME_CONFIG, ERRORS_DEADLETTERQUEUE_TOPIC_NAME_CONFIG, ERRORS_DEADLETTERQUEUE_COPY_RECORD_ENABLE_CONFIG}
 import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig
 import org.apache.kafka.coordinator.group.{GroupConfig, GroupConfigManager, GroupCoordinator, GroupCoordinatorConfig}
 import org.apache.kafka.coordinator.group.streams.StreamsGroupHeartbeatResult
@@ -94,24 +95,24 @@ import org.apache.kafka.raft.{KRaftConfigs, QuorumConfig}
 import org.apache.kafka.security.authorizer.AclEntry
 import org.apache.kafka.server.FetchContext.FullFetchContext
 import org.apache.kafka.server.{AutoTopicCreationManager, ClientMetricsManager, FetchManager, FetchSessionCacheShard, ForwardingManager, SimpleApiVersionManager}
-import org.apache.kafka.server.authorizer.{Action, AuthorizableRequestContext, AuthorizationResult, Authorizer}
+import org.apache.kafka.server.authorizer.{Action, AuthorizationResult, Authorizer}
 import org.apache.kafka.server.common.{FeatureVersion, FinalizedFeatures, GroupVersion, KRaftVersion, MetadataVersion, RequestLocal, ShareVersion, StreamsVersion, TransactionVersion}
-import org.apache.kafka.server.config.{ReplicationConfigs, ServerConfigs, ServerLogConfigs}
+import org.apache.kafka.server.config.{QuotaConfig, ReplicationConfigs, ServerConfigs, ServerLogConfigs}
 import org.apache.kafka.server.logger.LoggingController
 import org.apache.kafka.server.metrics.{ClientMetricsTestUtils, KafkaYammerMetrics}
 import org.apache.kafka.server.share.{CachedSharePartition, ErroneousAndValidPartitionData, SharePartitionKey}
-import org.apache.kafka.server.quota.{ClientQuotaManager, ClientRequestQuotaManager, ControllerMutationQuota, ControllerMutationQuotaManager, ReplicaQuota, ReplicationQuotaManager, ThrottleCallback}
+import org.apache.kafka.server.quota.{ClientQuotaManager, ClientRequestQuotaManager, ControllerMutationQuotaManager, ReplicaQuota, ReplicationQuotaManager, ThrottleCallback}
 import org.apache.kafka.server.share.acknowledge.ShareAcknowledgementBatch
 import org.apache.kafka.server.share.context.{FinalContext, ShareSessionContext}
 import org.apache.kafka.server.share.session.{ShareSession, ShareSessionKey}
 import org.apache.kafka.server.storage.log.{FetchParams, FetchPartitionData}
-import org.apache.kafka.server.transaction.AddPartitionsToTxnManager
 import org.apache.kafka.server.util.ServerTestUtils
 import org.apache.kafka.server.util.MockTime
 import org.apache.kafka.storage.internals.log.{AppendOrigin, LogConfig, RecordValidationStats, UnifiedLog}
 import org.apache.kafka.storage.log.metrics.BrokerTopicStats
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.{AfterEach, Test}
+import org.junit.jupiter.api.function.Executable
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.{CsvSource, EnumSource, ValueSource}
 import org.mockito.ArgumentMatchers._
@@ -122,6 +123,7 @@ import java.lang.{Byte => JByte}
 import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.time.Duration
 import java.util
 import java.util.concurrent.{CompletableFuture, TimeUnit}
 import java.util.function.Consumer
@@ -136,7 +138,6 @@ class KafkaApisTest extends Logging {
   private val groupCoordinator: GroupCoordinator = mock(classOf[GroupCoordinator])
   private val shareCoordinator: ShareCoordinator = mock(classOf[ShareCoordinator])
   private val txnCoordinator: TransactionCoordinator = mock(classOf[TransactionCoordinator])
-  private val addPartitionsToTxnManager: AddPartitionsToTxnManager = mock(classOf[AddPartitionsToTxnManager])
   private val forwardingManager: ForwardingManager = mock(classOf[ForwardingManager])
   private val autoTopicCreationManager: AutoTopicCreationManager = mock(classOf[AutoTopicCreationManager])
 
@@ -152,7 +153,7 @@ class KafkaApisTest extends Logging {
   private val clientControllerQuotaManager: ControllerMutationQuotaManager = mock(classOf[ControllerMutationQuotaManager])
   private val replicaQuotaManager: ReplicationQuotaManager = mock(classOf[ReplicationQuotaManager])
   private val quotas = new QuotaManagers(clientQuotaManager, clientQuotaManager, clientRequestQuotaManager,
-    clientControllerQuotaManager, replicaQuotaManager, replicaQuotaManager, replicaQuotaManager, util.Optional.empty())
+    clientControllerQuotaManager, replicaQuotaManager, replicaQuotaManager, replicaQuotaManager, replicaQuotaManager, util.Optional.empty())
   private val fetchManager: FetchManager = mock(classOf[FetchManager])
   private val sharePartitionManager: SharePartitionManager = mock(classOf[SharePartitionManager])
   private val clientMetricsManager: ClientMetricsManager = mock(classOf[ClientMetricsManager])
@@ -196,9 +197,6 @@ class KafkaApisTest extends Logging {
 
     setupFeatures(featureVersions)
 
-    when(groupCoordinator.validateShareGroupMember(any[AuthorizableRequestContext], any(), any(), anyInt()))
-      .thenReturn(CompletableFuture.completedFuture(Errors.NONE))
-
     new KafkaApis(
       requestChannel = requestChannel,
       forwardingManager = forwardingManager,
@@ -206,7 +204,6 @@ class KafkaApisTest extends Logging {
       groupCoordinator = groupCoordinator,
       txnCoordinator = txnCoordinator,
       shareCoordinator = shareCoordinator,
-      addPartitionsToTxnManager = addPartitionsToTxnManager,
       autoTopicCreationManager = autoTopicCreationManager.getOrElse(this.autoTopicCreationManager),
       brokerId = brokerId,
       config = config,
@@ -241,8 +238,7 @@ class KafkaApisTest extends Logging {
 
   def initializeMetadataCacheWithShareGroupsEnabled(
     enableShareGroups: Boolean = true,
-    shareVersion: ShareVersion = ShareVersion.SV_1,
-    transactionVersion: Option[TransactionVersion] = None
+    shareVersion: ShareVersion = ShareVersion.SV_1
   ): MetadataCache = {
     val cache = new KRaftMetadataCache(brokerId, () => KRaftVersion.KRAFT_VERSION_1)
     val delta = new MetadataDelta.Builder()
@@ -263,724 +259,8 @@ class KafkaApisTest extends Logging {
         .setFeatureLevel(ShareVersion.SV_0.featureLevel())
       )
     }
-    transactionVersion.foreach { version =>
-      delta.replay(new FeatureLevelRecord()
-        .setName(TransactionVersion.FEATURE_NAME)
-        .setFeatureLevel(version.featureLevel())
-      )
-    }
     cache.setImage(delta.apply(MetadataProvenance.EMPTY))
     cache
-  }
-
-  private def txnShareAcknowledgeRequest(
-    transactionalId: String,
-    groupId: String,
-    producerId: Long,
-    producerEpoch: Short,
-    memberId: String,
-    topicId: Uuid,
-    partition: Int,
-    firstOffset: Long,
-    lastOffset: Long,
-    ackType: Byte
-  ): TxnShareAcknowledgeRequest = {
-    val data = new TxnShareAcknowledgeRequestData()
-      .setTransactionalId(transactionalId)
-      .setGroupId(groupId)
-      .setProducerId(producerId)
-      .setProducerEpoch(producerEpoch)
-      .setMemberId(memberId)
-      .setMemberEpoch(1)
-      .setTopics(util.List.of(
-        new TxnShareAcknowledgeRequestData.TxnShareAcknowledgeTopic()
-          .setTopicId(topicId)
-          .setPartitions(util.List.of(
-            new TxnShareAcknowledgeRequestData.TxnShareAcknowledgePartition()
-              .setPartitionIndex(partition)
-              .setAcknowledgementBatches(util.List.of(
-                new TxnShareAcknowledgeRequestData.TxnShareAcknowledgeBatch()
-                  .setFirstOffset(firstOffset)
-                  .setLastOffset(lastOffset)
-                  .setAcknowledgeTypes(util.List.of(ackType))
-              ))
-          ))
-      ))
-
-    new TxnShareAcknowledgeRequest.Builder(data).build(0.toShort)
-  }
-
-  @Test
-  def testTxnShareAcknowledgeReturnsUnsupportedVersionBeforeShareVersionThree(): Unit = {
-    val transactionalId = "transactional-id"
-    val groupId = "group"
-    val memberId = "member-id"
-    val producerId = 10L
-    val producerEpoch = 2.toShort
-    val topic = "foo"
-    val topicId = Uuid.randomUuid
-    val sourcePartition = 1
-
-    metadataCache = initializeMetadataCacheWithShareGroupsEnabled()
-    addTopicToMetadataCache(topic, 2, topicId = topicId)
-
-    val request = buildRequest(txnShareAcknowledgeRequest(
-      transactionalId,
-      groupId,
-      producerId,
-      producerEpoch,
-      memberId,
-      topicId,
-      sourcePartition,
-      5L,
-      6L,
-      AcknowledgeType.ACCEPT.id))
-
-    kafkaApis = createKafkaApis()
-    kafkaApis.handle(request, RequestLocal.withThreadConfinedCaching)
-
-    val response = verifyNoThrottling[TxnShareAcknowledgeResponse](request)
-    assertEquals(Errors.UNSUPPORTED_VERSION.code, response.data.errorCode)
-    verify(txnCoordinator, never()).handleAddPartitionsToTransaction(any(), anyLong(), anyShort(), any(), any(), any(), any())
-    verify(addPartitionsToTxnManager, never()).addOrVerifyTransaction(any(), anyLong(), anyShort(), any(), any(), any())
-    verify(sharePartitionManager, never()).acknowledgeTransactional(any(), any(), anyLong(), anyShort(), any())
-  }
-
-  @Test
-  def testTxnShareAcknowledgeReturnsUnsupportedVersionBeforeTransactionVersionTwo(): Unit = {
-    val transactionalId = "transactional-id"
-    val groupId = "group"
-    val memberId = "member-id"
-    val producerId = 10L
-    val producerEpoch = 2.toShort
-    val topic = "foo"
-    val topicId = Uuid.randomUuid
-    val sourcePartition = 1
-
-    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(
-      shareVersion = ShareVersion.SV_3,
-      transactionVersion = Some(TransactionVersion.TV_1)
-    )
-    addTopicToMetadataCache(topic, 2, topicId = topicId)
-
-    val request = buildRequest(txnShareAcknowledgeRequest(
-      transactionalId,
-      groupId,
-      producerId,
-      producerEpoch,
-      memberId,
-      topicId,
-      sourcePartition,
-      5L,
-      6L,
-      AcknowledgeType.ACCEPT.id))
-
-    kafkaApis = createKafkaApis()
-    kafkaApis.handle(request, RequestLocal.withThreadConfinedCaching)
-
-    val response = verifyNoThrottling[TxnShareAcknowledgeResponse](request)
-    assertEquals(Errors.UNSUPPORTED_VERSION.code, response.data.errorCode)
-    verify(txnCoordinator, never()).handleAddPartitionsToTransaction(any(), anyLong(), anyShort(), any(), any(), any(), any())
-    verify(addPartitionsToTxnManager, never()).addOrVerifyTransaction(any(), anyLong(), anyShort(), any(), any(), any())
-    verify(sharePartitionManager, never()).acknowledgeTransactional(any(), any(), anyLong(), anyShort(), any())
-  }
-
-  @Test
-  def testTxnShareAcknowledgeRegistersShareStatePartitionBeforeStaging(): Unit = {
-    val transactionalId = "transactional-id"
-    val groupId = "group"
-    val memberId = "member-id"
-    val producerId = 10L
-    val producerEpoch = 2.toShort
-    val topic = "foo"
-    val topicId = Uuid.randomUuid
-    val sourcePartition = 1
-    val shareStatePartitionId = 7
-    val requestLocal = RequestLocal.withThreadConfinedCaching
-
-    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(
-      shareVersion = ShareVersion.SV_3,
-      transactionVersion = Some(TransactionVersion.TV_2)
-    )
-    addTopicToMetadataCache(topic, 2, topicId = topicId)
-
-    val tip = new TopicIdPartition(topicId, new TopicPartition(topic, sourcePartition))
-    val shareStatePartition = new TopicPartition(SHARE_GROUP_STATE_TOPIC_NAME, shareStatePartitionId)
-    when(shareCoordinator.partitionFor(ArgumentMatchers.eq(SharePartitionKey.getInstance(groupId, tip))))
-      .thenReturn(shareStatePartitionId)
-
-    val addPartitionsCallback: ArgumentCaptor[AddPartitionsToTxnManager.AppendCallback] =
-      ArgumentCaptor.forClass(classOf[AddPartitionsToTxnManager.AppendCallback])
-    doNothing().when(addPartitionsToTxnManager).addOrVerifyTransaction(
-      ArgumentMatchers.eq(transactionalId),
-      ArgumentMatchers.eq(producerId),
-      ArgumentMatchers.eq(producerEpoch),
-      ArgumentMatchers.eq(util.Set.of(shareStatePartition)),
-      addPartitionsCallback.capture(),
-      ArgumentMatchers.eq(AddPartitionsToTxnManager.TransactionSupportedOperation.ADD_PARTITION)
-    )
-
-    val acknowledgeBatchesCaptor: ArgumentCaptor[util.Map[TopicIdPartition, util.List[ShareAcknowledgementBatch]]] =
-      ArgumentCaptor.forClass(classOf[util.Map[TopicIdPartition, util.List[ShareAcknowledgementBatch]]])
-    when(sharePartitionManager.acknowledgeTransactional(
-      ArgumentMatchers.eq(memberId),
-      ArgumentMatchers.eq(groupId),
-      ArgumentMatchers.eq(producerId),
-      ArgumentMatchers.eq(producerEpoch),
-      acknowledgeBatchesCaptor.capture()
-    )).thenReturn(CompletableFuture.completedFuture(
-      util.Map.of(tip, ShareAcknowledgeResponse.partitionResponse(tip, Errors.NONE))
-    ))
-
-    val request = buildRequest(txnShareAcknowledgeRequest(
-      transactionalId,
-      groupId,
-      producerId,
-      producerEpoch,
-      memberId,
-      topicId,
-      sourcePartition,
-      5L,
-      6L,
-      AcknowledgeType.ACCEPT.id))
-
-    kafkaApis = createKafkaApis()
-    kafkaApis.handle(request, requestLocal)
-    verify(sharePartitionManager, never()).acknowledgeTransactional(any(), any(), anyLong(), anyShort(), any())
-
-    addPartitionsCallback.getValue.complete(util.Map.of(shareStatePartition, Errors.NONE))
-
-    val response = verifyNoThrottling[TxnShareAcknowledgeResponse](request)
-    assertEquals(Errors.NONE.code, response.data.errorCode)
-    assertEquals(Errors.NONE.code, txnShareAcknowledgePartitionError(response, topicId, sourcePartition))
-    assertEquals(util.Set.of(tip), acknowledgeBatchesCaptor.getValue.keySet)
-    assertEquals(util.List.of(AcknowledgeType.ACCEPT.id),
-      acknowledgeBatchesCaptor.getValue.get(tip).get(0).acknowledgeTypes)
-  }
-
-  @Test
-  def testTxnShareAcknowledgeRegistersAllMappedShareStatePartitionsBeforeStaging(): Unit = {
-    val transactionalId = "transactional-id"
-    val groupId = "group"
-    val memberId = "member-id"
-    val producerId = 10L
-    val producerEpoch = 2.toShort
-    val topic = "foo"
-    val topicId = Uuid.randomUuid
-    val sourcePartitions = 0 until 10
-    val shareStatePartitionIds = Seq(7, 8, 9)
-    val requestLocal = RequestLocal.withThreadConfinedCaching
-
-    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(
-      shareVersion = ShareVersion.SV_3,
-      transactionVersion = Some(TransactionVersion.TV_2)
-    )
-    addTopicToMetadataCache(topic, sourcePartitions.size, topicId = topicId)
-
-    val tips = sourcePartitions.map(partition => new TopicIdPartition(topicId, new TopicPartition(topic, partition)))
-    tips.foreach { tip =>
-      val shareStatePartitionId = shareStatePartitionIds(tip.partition % shareStatePartitionIds.size)
-      when(shareCoordinator.partitionFor(ArgumentMatchers.eq(SharePartitionKey.getInstance(groupId, tip))))
-        .thenReturn(shareStatePartitionId)
-    }
-    val expectedShareStatePartitions = shareStatePartitionIds
-      .map(partition => new TopicPartition(SHARE_GROUP_STATE_TOPIC_NAME, partition))
-      .toSet
-      .asJava
-
-    val addPartitionsCallback: ArgumentCaptor[AddPartitionsToTxnManager.AppendCallback] =
-      ArgumentCaptor.forClass(classOf[AddPartitionsToTxnManager.AppendCallback])
-    doNothing().when(addPartitionsToTxnManager).addOrVerifyTransaction(
-      ArgumentMatchers.eq(transactionalId),
-      ArgumentMatchers.eq(producerId),
-      ArgumentMatchers.eq(producerEpoch),
-      ArgumentMatchers.eq(expectedShareStatePartitions),
-      addPartitionsCallback.capture(),
-      ArgumentMatchers.eq(AddPartitionsToTxnManager.TransactionSupportedOperation.ADD_PARTITION)
-    )
-
-    val acknowledgeBatchesCaptor: ArgumentCaptor[util.Map[TopicIdPartition, util.List[ShareAcknowledgementBatch]]] =
-      ArgumentCaptor.forClass(classOf[util.Map[TopicIdPartition, util.List[ShareAcknowledgementBatch]]])
-    when(sharePartitionManager.acknowledgeTransactional(
-      ArgumentMatchers.eq(memberId),
-      ArgumentMatchers.eq(groupId),
-      ArgumentMatchers.eq(producerId),
-      ArgumentMatchers.eq(producerEpoch),
-      acknowledgeBatchesCaptor.capture()
-    )).thenReturn(CompletableFuture.completedFuture(
-      tips.map(tip => tip -> ShareAcknowledgeResponse.partitionResponse(tip, Errors.NONE)).toMap.asJava
-    ))
-
-    val requestPartitions = sourcePartitions.map { partition =>
-      new TxnShareAcknowledgeRequestData.TxnShareAcknowledgePartition()
-        .setPartitionIndex(partition)
-        .setAcknowledgementBatches(util.List.of(
-          new TxnShareAcknowledgeRequestData.TxnShareAcknowledgeBatch()
-            .setFirstOffset(partition.toLong)
-            .setLastOffset(partition.toLong)
-            .setAcknowledgeTypes(util.List.of(AcknowledgeType.ACCEPT.id))))
-    }
-    val requestData = new TxnShareAcknowledgeRequestData()
-      .setTransactionalId(transactionalId)
-      .setGroupId(groupId)
-      .setProducerId(producerId)
-      .setProducerEpoch(producerEpoch)
-      .setMemberId(memberId)
-      .setMemberEpoch(1)
-      .setTopics(util.List.of(
-        new TxnShareAcknowledgeRequestData.TxnShareAcknowledgeTopic()
-          .setTopicId(topicId)
-          .setPartitions(requestPartitions.asJava)
-      ))
-    val request = buildRequest(new TxnShareAcknowledgeRequest.Builder(requestData).build(0.toShort))
-
-    kafkaApis = createKafkaApis()
-    kafkaApis.handle(request, requestLocal)
-    verify(sharePartitionManager, never()).acknowledgeTransactional(any(), any(), anyLong(), anyShort(), any())
-
-    addPartitionsCallback.getValue.complete(expectedShareStatePartitions.asScala.map(_ -> Errors.NONE).toMap.asJava)
-
-    val response = verifyNoThrottling[TxnShareAcknowledgeResponse](request)
-    assertEquals(Errors.NONE.code, response.data.errorCode)
-    sourcePartitions.foreach { partition =>
-      assertEquals(Errors.NONE.code, txnShareAcknowledgePartitionError(response, topicId, partition))
-    }
-    assertEquals(tips.toSet.asJava, acknowledgeBatchesCaptor.getValue.keySet)
-  }
-
-  @Test
-  def testTxnShareAcknowledgeDeduplicatesShareStatePartitionsBeforeStaging(): Unit = {
-    val transactionalId = "transactional-id"
-    val groupId = "group"
-    val memberId = "member-id"
-    val producerId = 10L
-    val producerEpoch = 2.toShort
-    val topic = "foo"
-    val topicId = Uuid.randomUuid
-    val sourcePartition0 = 1
-    val sourcePartition1 = 2
-    val shareStatePartitionId = 7
-    val requestLocal = RequestLocal.withThreadConfinedCaching
-
-    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(
-      shareVersion = ShareVersion.SV_3,
-      transactionVersion = Some(TransactionVersion.TV_2)
-    )
-    addTopicToMetadataCache(topic, 3, topicId = topicId)
-
-    val tip0 = new TopicIdPartition(topicId, new TopicPartition(topic, sourcePartition0))
-    val tip1 = new TopicIdPartition(topicId, new TopicPartition(topic, sourcePartition1))
-    val shareStatePartition = new TopicPartition(SHARE_GROUP_STATE_TOPIC_NAME, shareStatePartitionId)
-    when(shareCoordinator.partitionFor(ArgumentMatchers.eq(SharePartitionKey.getInstance(groupId, tip0))))
-      .thenReturn(shareStatePartitionId)
-    when(shareCoordinator.partitionFor(ArgumentMatchers.eq(SharePartitionKey.getInstance(groupId, tip1))))
-      .thenReturn(shareStatePartitionId)
-
-    val addPartitionsCallback: ArgumentCaptor[AddPartitionsToTxnManager.AppendCallback] =
-      ArgumentCaptor.forClass(classOf[AddPartitionsToTxnManager.AppendCallback])
-    doNothing().when(addPartitionsToTxnManager).addOrVerifyTransaction(
-      ArgumentMatchers.eq(transactionalId),
-      ArgumentMatchers.eq(producerId),
-      ArgumentMatchers.eq(producerEpoch),
-      ArgumentMatchers.eq(util.Set.of(shareStatePartition)),
-      addPartitionsCallback.capture(),
-      ArgumentMatchers.eq(AddPartitionsToTxnManager.TransactionSupportedOperation.ADD_PARTITION)
-    )
-
-    val acknowledgeBatchesCaptor: ArgumentCaptor[util.Map[TopicIdPartition, util.List[ShareAcknowledgementBatch]]] =
-      ArgumentCaptor.forClass(classOf[util.Map[TopicIdPartition, util.List[ShareAcknowledgementBatch]]])
-    when(sharePartitionManager.acknowledgeTransactional(
-      ArgumentMatchers.eq(memberId),
-      ArgumentMatchers.eq(groupId),
-      ArgumentMatchers.eq(producerId),
-      ArgumentMatchers.eq(producerEpoch),
-      acknowledgeBatchesCaptor.capture()
-    )).thenReturn(CompletableFuture.completedFuture(
-      util.Map.of(
-        tip0, ShareAcknowledgeResponse.partitionResponse(tip0, Errors.NONE),
-        tip1, ShareAcknowledgeResponse.partitionResponse(tip1, Errors.NONE)
-      )
-    ))
-
-    val requestPartition0 = new TxnShareAcknowledgeRequestData.TxnShareAcknowledgePartition()
-      .setPartitionIndex(sourcePartition0)
-      .setAcknowledgementBatches(util.List.of(
-        new TxnShareAcknowledgeRequestData.TxnShareAcknowledgeBatch()
-          .setFirstOffset(5L)
-          .setLastOffset(6L)
-          .setAcknowledgeTypes(util.List.of(AcknowledgeType.ACCEPT.id))))
-    val requestPartition1 = new TxnShareAcknowledgeRequestData.TxnShareAcknowledgePartition()
-      .setPartitionIndex(sourcePartition1)
-      .setAcknowledgementBatches(util.List.of(
-        new TxnShareAcknowledgeRequestData.TxnShareAcknowledgeBatch()
-          .setFirstOffset(7L)
-          .setLastOffset(8L)
-          .setAcknowledgeTypes(util.List.of(AcknowledgeType.ACCEPT.id))))
-    val requestData = new TxnShareAcknowledgeRequestData()
-      .setTransactionalId(transactionalId)
-      .setGroupId(groupId)
-      .setProducerId(producerId)
-      .setProducerEpoch(producerEpoch)
-      .setMemberId(memberId)
-      .setMemberEpoch(1)
-      .setTopics(util.List.of(
-        new TxnShareAcknowledgeRequestData.TxnShareAcknowledgeTopic()
-          .setTopicId(topicId)
-          .setPartitions(util.List.of(requestPartition0, requestPartition1))
-      ))
-    val request = buildRequest(new TxnShareAcknowledgeRequest.Builder(requestData).build(0.toShort))
-
-    kafkaApis = createKafkaApis()
-    kafkaApis.handle(request, requestLocal)
-    verify(sharePartitionManager, never()).acknowledgeTransactional(any(), any(), anyLong(), anyShort(), any())
-
-    addPartitionsCallback.getValue.complete(util.Map.of(
-      shareStatePartition, Errors.NONE
-    ))
-
-    val response = verifyNoThrottling[TxnShareAcknowledgeResponse](request)
-    assertEquals(Errors.NONE.code, response.data.errorCode)
-    assertEquals(Errors.NONE.code, txnShareAcknowledgePartitionError(response, topicId, sourcePartition0))
-    assertEquals(Errors.NONE.code, txnShareAcknowledgePartitionError(response, topicId, sourcePartition1))
-    assertEquals(util.Set.of(tip0, tip1), acknowledgeBatchesCaptor.getValue.keySet)
-  }
-
-  @Test
-  def testValidateShareGroupMemberRequiresClusterAuthorization(): Unit = {
-    val request = buildRequest(new ValidateShareGroupMemberRequest.Builder(
-      new ValidateShareGroupMemberRequestData().setGroupId("group").setMemberId("member").setMemberEpoch(1)).build())
-    val authorizer = mock(classOf[Authorizer])
-    when(authorizer.authorize(any[AuthorizableRequestContext], any[util.List[Action]]))
-      .thenReturn(util.List.of(AuthorizationResult.DENIED))
-    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
-    kafkaApis.handle(request, RequestLocal.withThreadConfinedCaching)
-    val response = verifyNoThrottling[ValidateShareGroupMemberResponse](request)
-    assertEquals(Errors.CLUSTER_AUTHORIZATION_FAILED.code, response.data.errorCode)
-    verify(groupCoordinator, never()).validateShareGroupMember(any(), any(), any(), anyInt())
-  }
-
-  @ParameterizedTest
-  @ValueSource(strings = Array("NONE", "STALE_MEMBER_EPOCH", "NOT_COORDINATOR"))
-  def testValidateShareGroupMemberPropagatesLocalResult(errorName: String): Unit = {
-    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(
-      shareVersion = ShareVersion.SV_3, transactionVersion = Some(TransactionVersion.TV_2))
-    val request = buildRequest(new ValidateShareGroupMemberRequest.Builder(
-      new ValidateShareGroupMemberRequestData().setGroupId("group").setMemberId("member").setMemberEpoch(4)).build())
-    kafkaApis = createKafkaApis()
-    val error = Errors.valueOf(errorName)
-    when(groupCoordinator.validateShareGroupMember(any[AuthorizableRequestContext],
-      ArgumentMatchers.eq("group"), ArgumentMatchers.eq("member"), ArgumentMatchers.eq(4)))
-      .thenReturn(CompletableFuture.completedFuture(error))
-    kafkaApis.handle(request, RequestLocal.withThreadConfinedCaching)
-    val response = verifyNoThrottling[ValidateShareGroupMemberResponse](request)
-    assertEquals(error.code, response.data.errorCode)
-    verifyNoInteractions(addPartitionsToTxnManager, sharePartitionManager)
-  }
-
-  @Test
-  def testTxnShareAcknowledgeValidatesAtRemoteGroupCoordinatorBeforeStaging(): Unit = {
-    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(
-      shareVersion = ShareVersion.SV_3, transactionVersion = Some(TransactionVersion.TV_2))
-    val topicId = Uuid.randomUuid
-    addTopicToMetadataCache("source", 1, topicId = topicId)
-    val request = buildRequest(txnShareAcknowledgeRequest("txn", "group", 10L, 2.toShort,
-      "member", topicId, 0, 0L, 0L, AcknowledgeType.ACCEPT.id))
-    kafkaApis = createKafkaApis()
-    when(groupCoordinator.partitionFor("group")).thenReturn(7)
-    when(groupCoordinator.validateShareGroupMember(any[AuthorizableRequestContext],
-      ArgumentMatchers.eq("group"), ArgumentMatchers.eq("member"), ArgumentMatchers.eq(1)))
-      .thenReturn(CompletableFuture.completedFuture(Errors.NOT_COORDINATOR))
-    when(addPartitionsToTxnManager.validateShareGroupMember("group", "member", 1, 7))
-      .thenReturn(CompletableFuture.completedFuture(Errors.STALE_MEMBER_EPOCH))
-    kafkaApis.handle(request, RequestLocal.withThreadConfinedCaching)
-    val response = verifyNoThrottling[TxnShareAcknowledgeResponse](request)
-    assertEquals(Errors.STALE_MEMBER_EPOCH.code, response.data.errorCode)
-    verify(addPartitionsToTxnManager).validateShareGroupMember("group", "member", 1, 7)
-    verify(addPartitionsToTxnManager, never()).addOrVerifyTransaction(any(), anyLong(), anyShort(), any(), any(), any())
-    verifyNoInteractions(sharePartitionManager)
-  }
-
-  @Test
-  def testTxnShareAcknowledgeRejectsStaleMemberBeforeParticipantRegistration(): Unit = {
-    val transactionalId = "transactional-id"
-    val groupId = "group"
-    val memberId = "member-id"
-    val producerId = 10L
-    val producerEpoch = 2.toShort
-    val topic = "foo"
-    val topicId = Uuid.randomUuid
-    val sourcePartition = 1
-    val shareStatePartitionId = 7
-    val requestLocal = RequestLocal.withThreadConfinedCaching
-
-    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(
-      shareVersion = ShareVersion.SV_3,
-      transactionVersion = Some(TransactionVersion.TV_2)
-    )
-    addTopicToMetadataCache(topic, 2, topicId = topicId)
-
-    val tip = new TopicIdPartition(topicId, new TopicPartition(topic, sourcePartition))
-    val shareStatePartition = new TopicPartition(SHARE_GROUP_STATE_TOPIC_NAME, shareStatePartitionId)
-    when(shareCoordinator.partitionFor(ArgumentMatchers.eq(SharePartitionKey.getInstance(groupId, tip))))
-      .thenReturn(shareStatePartitionId)
-
-    val addPartitionsCallback: ArgumentCaptor[AddPartitionsToTxnManager.AppendCallback] =
-      ArgumentCaptor.forClass(classOf[AddPartitionsToTxnManager.AppendCallback])
-    doNothing().when(addPartitionsToTxnManager).addOrVerifyTransaction(
-      ArgumentMatchers.eq(transactionalId),
-      ArgumentMatchers.eq(producerId),
-      ArgumentMatchers.eq(producerEpoch),
-      ArgumentMatchers.eq(util.Set.of(shareStatePartition)),
-      addPartitionsCallback.capture(),
-      ArgumentMatchers.eq(AddPartitionsToTxnManager.TransactionSupportedOperation.ADD_PARTITION)
-    )
-
-    val acknowledgeBatchesCaptor: ArgumentCaptor[util.Map[TopicIdPartition, util.List[ShareAcknowledgementBatch]]] =
-      ArgumentCaptor.forClass(classOf[util.Map[TopicIdPartition, util.List[ShareAcknowledgementBatch]]])
-    when(sharePartitionManager.acknowledgeTransactional(
-      ArgumentMatchers.eq(memberId),
-      ArgumentMatchers.eq(groupId),
-      ArgumentMatchers.eq(producerId),
-      ArgumentMatchers.eq(producerEpoch),
-      acknowledgeBatchesCaptor.capture()
-    )).thenReturn(CompletableFuture.completedFuture(
-      util.Map.of(tip, ShareAcknowledgeResponse.partitionResponse(tip, Errors.NONE))
-    ))
-
-    val request = buildRequest(txnShareAcknowledgeRequest(
-      transactionalId,
-      groupId,
-      producerId,
-      producerEpoch,
-      memberId,
-      topicId,
-      sourcePartition,
-      5L,
-      6L,
-      AcknowledgeType.ACCEPT.id))
-
-    kafkaApis = createKafkaApis()
-    when(groupCoordinator.validateShareGroupMember(
-      any[AuthorizableRequestContext],
-      ArgumentMatchers.eq(groupId),
-      ArgumentMatchers.eq(memberId),
-      ArgumentMatchers.eq(1)
-    )).thenReturn(CompletableFuture.completedFuture(Errors.STALE_MEMBER_EPOCH))
-
-    kafkaApis.handle(request, requestLocal)
-
-    val response = verifyNoThrottling[TxnShareAcknowledgeResponse](request)
-    assertEquals(Errors.STALE_MEMBER_EPOCH.code, response.data.errorCode)
-    assertTrue(response.data.responses.isEmpty)
-    verify(groupCoordinator).validateShareGroupMember(any[AuthorizableRequestContext], ArgumentMatchers.eq(groupId),
-      ArgumentMatchers.eq(memberId), ArgumentMatchers.eq(1))
-    verifyNoInteractions(addPartitionsToTxnManager, sharePartitionManager)
-  }
-
-  @Test
-  def testTxnShareAcknowledgeDoesNotStageWhenParticipantRegistrationFails(): Unit = {
-    val transactionalId = "transactional-id"
-    val groupId = "group"
-    val memberId = "member-id"
-    val producerId = 10L
-    val producerEpoch = 2.toShort
-    val topic = "foo"
-    val topicId = Uuid.randomUuid
-    val sourcePartition = 1
-    val shareStatePartitionId = 7
-    val requestLocal = RequestLocal.withThreadConfinedCaching
-
-    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(
-      shareVersion = ShareVersion.SV_3,
-      transactionVersion = Some(TransactionVersion.TV_2)
-    )
-    addTopicToMetadataCache(topic, 2, topicId = topicId)
-
-    val tip = new TopicIdPartition(topicId, new TopicPartition(topic, sourcePartition))
-    val shareStatePartition = new TopicPartition(SHARE_GROUP_STATE_TOPIC_NAME, shareStatePartitionId)
-    when(shareCoordinator.partitionFor(ArgumentMatchers.eq(SharePartitionKey.getInstance(groupId, tip))))
-      .thenReturn(shareStatePartitionId)
-
-    val addPartitionsCallback: ArgumentCaptor[AddPartitionsToTxnManager.AppendCallback] =
-      ArgumentCaptor.forClass(classOf[AddPartitionsToTxnManager.AppendCallback])
-    doNothing().when(addPartitionsToTxnManager).addOrVerifyTransaction(
-      ArgumentMatchers.eq(transactionalId),
-      ArgumentMatchers.eq(producerId),
-      ArgumentMatchers.eq(producerEpoch),
-      ArgumentMatchers.eq(util.Set.of(shareStatePartition)),
-      addPartitionsCallback.capture(),
-      ArgumentMatchers.eq(AddPartitionsToTxnManager.TransactionSupportedOperation.ADD_PARTITION)
-    )
-
-    val request = buildRequest(txnShareAcknowledgeRequest(
-      transactionalId,
-      groupId,
-      producerId,
-      producerEpoch,
-      memberId,
-      topicId,
-      sourcePartition,
-      5L,
-      6L,
-      AcknowledgeType.ACCEPT.id))
-
-    kafkaApis = createKafkaApis()
-    kafkaApis.handle(request, requestLocal)
-
-    addPartitionsCallback.getValue.complete(util.Map.of(shareStatePartition, Errors.PRODUCER_FENCED))
-
-    val response = verifyNoThrottling[TxnShareAcknowledgeResponse](request)
-    assertEquals(Errors.PRODUCER_FENCED.code, response.data.errorCode)
-    verify(sharePartitionManager, never()).acknowledgeTransactional(any(), any(), anyLong(), anyShort(), any())
-  }
-
-  @Test
-  def testTxnShareAcknowledgeReturnsUnknownTopicIdWithoutRegisteringParticipant(): Unit = {
-    val transactionalId = "transactional-id"
-    val groupId = "group"
-    val memberId = "member-id"
-    val producerId = 10L
-    val producerEpoch = 2.toShort
-    val topicId = Uuid.randomUuid
-    val sourcePartition = 1
-
-    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(
-      shareVersion = ShareVersion.SV_3,
-      transactionVersion = Some(TransactionVersion.TV_2)
-    )
-
-    val request = buildRequest(txnShareAcknowledgeRequest(
-      transactionalId,
-      groupId,
-      producerId,
-      producerEpoch,
-      memberId,
-      topicId,
-      sourcePartition,
-      5L,
-      6L,
-      AcknowledgeType.ACCEPT.id))
-
-    kafkaApis = createKafkaApis()
-    kafkaApis.handle(request, RequestLocal.withThreadConfinedCaching)
-
-    val response = verifyNoThrottling[TxnShareAcknowledgeResponse](request)
-    assertEquals(Errors.NONE.code, response.data.errorCode)
-    assertEquals(Errors.UNKNOWN_TOPIC_ID.code, txnShareAcknowledgePartitionError(response, topicId, sourcePartition))
-    verify(txnCoordinator, never()).handleAddPartitionsToTransaction(any(), anyLong(), anyShort(), any(), any(), any(), any())
-    verify(addPartitionsToTxnManager, never()).addOrVerifyTransaction(any(), anyLong(), anyShort(), any(), any(), any())
-    verify(sharePartitionManager, never()).acknowledgeTransactional(any(), any(), anyLong(), anyShort(), any())
-  }
-
-  @Test
-  def testTxnShareAcknowledgeAuthorizesSourceTopicsBeforeParticipantRegistration(): Unit = {
-    val transactionalId = "transactional-id"
-    val groupId = "group"
-    val memberId = "member-id"
-    val producerId = 10L
-    val producerEpoch = 2.toShort
-    val authorizedTopic = "authorized-topic"
-    val deniedTopic = "denied-topic"
-    val authorizedTopicId = Uuid.randomUuid
-    val deniedTopicId = Uuid.randomUuid
-    val authorizedPartition = 0
-    val deniedPartition = 1
-    val shareStatePartitionId = 7
-    val requestLocal = RequestLocal.withThreadConfinedCaching
-
-    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(
-      shareVersion = ShareVersion.SV_3,
-      transactionVersion = Some(TransactionVersion.TV_2)
-    )
-    addTopicToMetadataCache(authorizedTopic, 1, topicId = authorizedTopicId)
-    addTopicToMetadataCache(deniedTopic, 2, topicId = deniedTopicId)
-
-    val authorizedTip = new TopicIdPartition(authorizedTopicId, new TopicPartition(authorizedTopic, authorizedPartition))
-    val deniedTip = new TopicIdPartition(deniedTopicId, new TopicPartition(deniedTopic, deniedPartition))
-    val shareStatePartition = new TopicPartition(SHARE_GROUP_STATE_TOPIC_NAME, shareStatePartitionId)
-    when(shareCoordinator.partitionFor(ArgumentMatchers.eq(SharePartitionKey.getInstance(groupId, authorizedTip))))
-      .thenReturn(shareStatePartitionId)
-
-    val authorizer: Authorizer = mock(classOf[Authorizer])
-    when(authorizer.authorize(any[RequestContext], any())).thenAnswer { invocation =>
-      val actions = invocation.getArgument[util.List[Action]](1)
-      actions.asScala.map { action =>
-        val pattern = action.resourcePattern
-        (action.operation, pattern.resourceType, pattern.name) match {
-          case (AclOperation.WRITE, ResourceType.TRANSACTIONAL_ID, `transactionalId`) => AuthorizationResult.ALLOWED
-          case (AclOperation.READ, ResourceType.GROUP, `groupId`) => AuthorizationResult.ALLOWED
-          case (AclOperation.READ, ResourceType.TOPIC, `authorizedTopic`) => AuthorizationResult.ALLOWED
-          case (AclOperation.READ, ResourceType.TOPIC, `deniedTopic`) => AuthorizationResult.DENIED
-          case _ => AuthorizationResult.DENIED
-        }
-      }.asJava
-    }
-
-    val addPartitionsCallback: ArgumentCaptor[AddPartitionsToTxnManager.AppendCallback] =
-      ArgumentCaptor.forClass(classOf[AddPartitionsToTxnManager.AppendCallback])
-    doNothing().when(addPartitionsToTxnManager).addOrVerifyTransaction(
-      ArgumentMatchers.eq(transactionalId),
-      ArgumentMatchers.eq(producerId),
-      ArgumentMatchers.eq(producerEpoch),
-      ArgumentMatchers.eq(util.Set.of(shareStatePartition)),
-      addPartitionsCallback.capture(),
-      ArgumentMatchers.eq(AddPartitionsToTxnManager.TransactionSupportedOperation.ADD_PARTITION)
-    )
-
-    val acknowledgeBatchesCaptor: ArgumentCaptor[util.Map[TopicIdPartition, util.List[ShareAcknowledgementBatch]]] =
-      ArgumentCaptor.forClass(classOf[util.Map[TopicIdPartition, util.List[ShareAcknowledgementBatch]]])
-    when(sharePartitionManager.acknowledgeTransactional(
-      ArgumentMatchers.eq(memberId),
-      ArgumentMatchers.eq(groupId),
-      ArgumentMatchers.eq(producerId),
-      ArgumentMatchers.eq(producerEpoch),
-      acknowledgeBatchesCaptor.capture()
-    )).thenReturn(CompletableFuture.completedFuture(
-      util.Map.of(authorizedTip, ShareAcknowledgeResponse.partitionResponse(authorizedTip, Errors.NONE))
-    ))
-
-    val requestData = new TxnShareAcknowledgeRequestData()
-      .setTransactionalId(transactionalId)
-      .setGroupId(groupId)
-      .setProducerId(producerId)
-      .setProducerEpoch(producerEpoch)
-      .setMemberId(memberId)
-      .setMemberEpoch(1)
-      .setTopics(util.List.of(
-        new TxnShareAcknowledgeRequestData.TxnShareAcknowledgeTopic()
-          .setTopicId(authorizedTopicId)
-          .setPartitions(util.List.of(
-            new TxnShareAcknowledgeRequestData.TxnShareAcknowledgePartition()
-              .setPartitionIndex(authorizedPartition)
-              .setAcknowledgementBatches(util.List.of(
-                new TxnShareAcknowledgeRequestData.TxnShareAcknowledgeBatch()
-                  .setFirstOffset(5L)
-                  .setLastOffset(6L)
-                  .setAcknowledgeTypes(util.List.of(AcknowledgeType.ACCEPT.id)))))),
-        new TxnShareAcknowledgeRequestData.TxnShareAcknowledgeTopic()
-          .setTopicId(deniedTopicId)
-          .setPartitions(util.List.of(
-            new TxnShareAcknowledgeRequestData.TxnShareAcknowledgePartition()
-              .setPartitionIndex(deniedPartition)
-              .setAcknowledgementBatches(util.List.of(
-                new TxnShareAcknowledgeRequestData.TxnShareAcknowledgeBatch()
-                  .setFirstOffset(7L)
-                  .setLastOffset(8L)
-                  .setAcknowledgeTypes(util.List.of(AcknowledgeType.ACCEPT.id))))))))
-    val request = buildRequest(new TxnShareAcknowledgeRequest.Builder(requestData).build(0.toShort))
-
-    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
-    kafkaApis.handle(request, requestLocal)
-    verify(sharePartitionManager, never()).acknowledgeTransactional(any(), any(), anyLong(), anyShort(), any())
-
-    addPartitionsCallback.getValue.complete(util.Map.of(shareStatePartition, Errors.NONE))
-
-    val response = verifyNoThrottling[TxnShareAcknowledgeResponse](request)
-    assertEquals(Errors.NONE.code, response.data.errorCode)
-    assertEquals(Errors.NONE.code, txnShareAcknowledgePartitionError(response, authorizedTopicId, authorizedPartition))
-    assertEquals(Errors.TOPIC_AUTHORIZATION_FAILED.code, txnShareAcknowledgePartitionError(response, deniedTopicId, deniedPartition))
-    assertEquals(util.Set.of(authorizedTip), acknowledgeBatchesCaptor.getValue.keySet)
-    verify(shareCoordinator, never()).partitionFor(ArgumentMatchers.eq(SharePartitionKey.getInstance(groupId, deniedTip)))
   }
 
   @Test
@@ -1070,6 +350,36 @@ class KafkaApisTest extends Logging {
   }
 
   @Test
+  def testDescribeConfigsTopicIncludesInternalListConfigSetOnTopic(): Unit = {
+    val resourceName = "topic-1"
+    val configRepository: ConfigRepository = mock(classOf[ConfigRepository])
+    val topicConfigs = new Properties()
+    topicConfigs.put(QuotaConfig.MIRROR_REPLICATION_THROTTLED_REPLICAS_CONFIG, "0:101")
+    when(configRepository.topicConfig(resourceName)).thenReturn(topicConfigs)
+
+    metadataCache = mock(classOf[KRaftMetadataCache])
+    when(metadataCache.contains(resourceName)).thenReturn(true)
+
+    val requestHeader = new RequestHeader(ApiKeys.DESCRIBE_CONFIGS, ApiKeys.DESCRIBE_CONFIGS.latestVersion, clientId, 0)
+    val describeConfigsRequest = new DescribeConfigsRequest.Builder(new DescribeConfigsRequestData()
+      .setResources(util.List.of(new DescribeConfigsRequestData.DescribeConfigsResource()
+        .setResourceName(resourceName)
+        .setResourceType(ConfigResource.Type.TOPIC.id))))
+      .build(requestHeader.apiVersion)
+    val request = buildRequest(describeConfigsRequest, requestHeader = Option(requestHeader))
+
+    kafkaApis = createKafkaApis(configRepository = configRepository)
+    kafkaApis.handleDescribeConfigsRequest(request)
+
+    val response = verifyNoThrottling[DescribeConfigsResponse](request)
+    val result = response.data.results.get(0)
+    assertEquals(Errors.NONE.code, result.errorCode, result.errorMessage)
+    val configs = result.configs.asScala.filter(_.name == QuotaConfig.MIRROR_REPLICATION_THROTTLED_REPLICAS_CONFIG)
+    assertEquals(1, configs.length)
+    assertEquals("0:101", configs.head.value)
+  }
+
+  @Test
   def testElectLeadersForwarding(): Unit = {
     val requestBuilder = new ElectLeadersRequest.Builder(ElectionType.PREFERRED, null, 30000)
     testKraftForwarding(ApiKeys.ELECT_LEADERS, requestBuilder)
@@ -1128,6 +438,9 @@ class KafkaApisTest extends Logging {
     cgConfigs.put(SHARE_RECORD_LOCK_DURATION_MS_CONFIG, ShareGroupConfig.SHARE_GROUP_RECORD_LOCK_DURATION_MS_DEFAULT.toString)
     cgConfigs.put(SHARE_DELIVERY_COUNT_LIMIT_CONFIG, ShareGroupConfig.SHARE_GROUP_DELIVERY_COUNT_LIMIT_DEFAULT.toString)
     cgConfigs.put(SHARE_PARTITION_MAX_RECORD_LOCKS_CONFIG, ShareGroupConfig.SHARE_GROUP_PARTITION_MAX_RECORD_LOCKS_DEFAULT.toString)
+    cgConfigs.put(SHARE_RELEASE_BACKOFF_MODE_CONFIG, GroupConfig.SHARE_RELEASE_BACKOFF_MODE_DEFAULT)
+    cgConfigs.put(SHARE_RELEASE_BACKOFF_MS_CONFIG, GroupConfig.SHARE_RELEASE_BACKOFF_MS_DEFAULT.toString)
+    cgConfigs.put(SHARE_RELEASE_BACKOFF_MAX_MS_CONFIG, ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_DEFAULT.toString)
     cgConfigs.put(SHARE_AUTO_OFFSET_RESET_CONFIG, GroupConfig.SHARE_AUTO_OFFSET_RESET_DEFAULT)
     cgConfigs.put(SHARE_ISOLATION_LEVEL_CONFIG, GroupConfig.SHARE_ISOLATION_LEVEL_DEFAULT)
     cgConfigs.put(SHARE_RENEW_ACKNOWLEDGE_ENABLE_CONFIG, GroupConfig.SHARE_RENEW_ACKNOWLEDGE_ENABLE_DEFAULT.toString)
@@ -1741,19 +1054,12 @@ class KafkaApisTest extends Logging {
     val capturedRequest: ArgumentCaptor[RequestContext] = ArgumentCaptor.forClass(classOf[RequestContext])
     if (enableAutoTopicCreation) {
 
-      when(clientControllerQuotaManager.newPermissiveQuotaFor(
-        ArgumentMatchers.eq(request.session),
-        ArgumentMatchers.eq(request.header.clientId())
-      )).thenReturn(ControllerMutationQuota.UNBOUNDED_CONTROLLER_MUTATION_QUOTA)
-
       when(autoTopicCreationManager.createTopics(
         ArgumentMatchers.eq(util.Set.of(topicName)),
-        ArgumentMatchers.eq(ControllerMutationQuota.UNBOUNDED_CONTROLLER_MUTATION_QUOTA)
       )).thenCallRealMethod()
 
       when(autoTopicCreationManager.createTopics(
         ArgumentMatchers.eq(util.Set.of(topicName)),
-        ArgumentMatchers.eq(ControllerMutationQuota.UNBOUNDED_CONTROLLER_MUTATION_QUOTA),
         capturedRequest.capture())).thenReturn(
         util.List.of(new MetadataResponseTopic()
         .setErrorCode(Errors.UNKNOWN_TOPIC_OR_PARTITION.code())
@@ -1804,6 +1110,68 @@ class KafkaApisTest extends Logging {
         }
       })
     )
+  }
+
+  @ParameterizedTest
+  @ApiKeyVersionsSource(apiKey = ApiKeys.METADATA, fromVersion = 12)
+  def testMetadataRequestIgnoresTopicWithNullNameAndZeroTopicId(version: Short): Unit = {
+    def unidentifiedTopic = new MetadataRequestData.MetadataRequestTopic().setName(null).setTopicId(Uuid.ZERO_UUID)
+    addTopicToMetadataCache("topic1", 1)
+
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    when(authorizer.authorize(any[RequestContext], any[util.List[Action]])).thenAnswer { invocation =>
+      val actions = invocation.getArgument(1, classOf[util.List[Action]])
+      util.Collections.nCopies(actions.size, AuthorizationResult.ALLOWED)
+    }
+
+    def handle(
+      topics: util.List[MetadataRequestData.MetadataRequestTopic],
+      authorizer: Option[Authorizer]
+    ): MetadataResponse = {
+      // Disable the auto topic creation, since the mocked AutoTopicCreationManager accepts a null topic name.
+      val metadataRequestData = new MetadataRequestData().setTopics(topics).setAllowAutoTopicCreation(false)
+      val request = buildRequest(new MetadataRequest(metadataRequestData, version))
+      val kafkaApis = createKafkaApis(authorizer = authorizer)
+      try {
+        val capturedResponse: ArgumentCaptor[AbstractResponse] = ArgumentCaptor.forClass(classOf[AbstractResponse])
+        kafkaApis.handle(request, RequestLocal.withThreadConfinedCaching)
+        verify(requestChannel).sendResponse(
+          ArgumentMatchers.eq(request),
+          capturedResponse.capture()
+        )
+        reset(requestChannel)
+        capturedResponse.getValue.asInstanceOf[MetadataResponse]
+      } finally {
+        kafkaApis.close()
+      }
+    }
+
+    // A null topic name fails the topic name validation without an authorizer,
+    // and it fails the creation of the resource pattern with an authorizer.
+    Seq(None, Some(authorizer)).foreach { authorizer =>
+      // A request with only the unidentified topic gets an empty topic list.
+      val emptyResponse = handle(util.List.of(unidentifiedTopic), authorizer)
+      assertEquals(Errors.NONE.code, emptyResponse.data.errorCode)
+      assertEquals(0, emptyResponse.data.topics.size)
+
+      // When the topics are looked up by name, the unidentified topic is ignored and the named topic is returned.
+      val byNameResponse = handle(util.List.of(
+        new MetadataRequestData.MetadataRequestTopic().setName("topic1"), unidentifiedTopic), authorizer)
+      assertEquals(Errors.NONE.code, byNameResponse.data.errorCode)
+      assertEquals(1, byNameResponse.data.topics.size)
+      val byNameTopic = byNameResponse.data.topics.iterator.next()
+      assertEquals("topic1", byNameTopic.name)
+      assertEquals(Errors.NONE.code, byNameTopic.errorCode)
+
+      // When the topics are looked up by topic ID, the unidentified topic is ignored as well.
+      val unknownTopicId = Uuid.randomUuid()
+      val byIdResponse = handle(util.List.of(
+        new MetadataRequestData.MetadataRequestTopic().setName(null).setTopicId(unknownTopicId), unidentifiedTopic), authorizer)
+      assertEquals(1, byIdResponse.data.topics.size)
+      val byIdTopic = byIdResponse.data.topics.iterator.next()
+      assertEquals(unknownTopicId, byIdTopic.topicId)
+      assertEquals(Errors.UNKNOWN_TOPIC_ID.code, byIdTopic.errorCode)
+    }
   }
 
   @ParameterizedTest
@@ -2858,30 +2226,25 @@ class KafkaApisTest extends Logging {
     val tp1 = new TopicPartition(topic, 1)
 
     val addPartitionsToTxnRequest = AddPartitionsToTxnRequest.Builder.forBroker(
-      new AddPartitionsToTxnTransactionCollection(
-        util.List.of(new AddPartitionsToTxnTransaction()
-          .setTransactionalId(transactionalId1)
-          .setProducerId(producerId)
-          .setProducerEpoch(epoch)
-          .setVerifyOnly(false)
-          .setTopics(new AddPartitionsToTxnTopicCollection(
-            util.List.of(new AddPartitionsToTxnTopic()
-              .setName(tp0.topic)
-              .setPartitions(util.List.of(tp0.partition))
-            ))
-          ), new AddPartitionsToTxnTransaction()
-          .setTransactionalId(transactionalId2)
-          .setProducerId(producerId)
-          .setProducerEpoch(epoch)
-          .setVerifyOnly(true)
-          .setTopics(new AddPartitionsToTxnTopicCollection(
-            util.List.of(new AddPartitionsToTxnTopic()
-              .setName(tp1.topic)
-              .setPartitions(util.List.of(tp1.partition))
-            ))
-          )
-        )
-      )
+      util.List.of(new AddPartitionsToTxnTransaction()
+        .setTransactionalId(transactionalId1)
+        .setProducerId(producerId)
+        .setProducerEpoch(epoch)
+        .setVerifyOnly(false)
+        .setTopics(util.List.of(new AddPartitionsToTxnTopic()
+          .setName(tp0.topic)
+          .setPartitions(util.List.of(tp0.partition))
+        )), new AddPartitionsToTxnTransaction()
+        .setTransactionalId(transactionalId2)
+        .setProducerId(producerId)
+        .setProducerEpoch(epoch)
+        .setVerifyOnly(true)
+        .setTopics(util.List.of(new AddPartitionsToTxnTopic()
+          .setName(tp1.topic)
+          .setPartitions(util.List.of(tp1.partition))
+        ))
+      ),
+      ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(4.toShort)
     ).build(4.toShort)
     val request = buildRequest(addPartitionsToTxnRequest)
 
@@ -2938,18 +2301,16 @@ class KafkaApisTest extends Logging {
             util.List.of(tp)).build(version)
         else
           AddPartitionsToTxnRequest.Builder.forBroker(
-            new AddPartitionsToTxnTransactionCollection(
-              util.List.of(new AddPartitionsToTxnTransaction()
-                .setTransactionalId(transactionalId)
-                .setProducerId(producerId)
-                .setProducerEpoch(epoch)
-                .setVerifyOnly(true)
-                .setTopics(new AddPartitionsToTxnTopicCollection(
-                  util.List.of(new AddPartitionsToTxnTopic()
-                    .setName(tp.topic)
-                    .setPartitions(util.List.of(tp.partition))
-                  )))
-              ))).build(version)
+            util.List.of(new AddPartitionsToTxnTransaction()
+              .setTransactionalId(transactionalId)
+              .setProducerId(producerId)
+              .setProducerEpoch(epoch)
+              .setVerifyOnly(true)
+              .setTopics(util.List.of(new AddPartitionsToTxnTopic()
+                .setName(tp.topic)
+                .setPartitions(util.List.of(tp.partition))
+              ))
+            ), ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version)).build(version)
 
       val requestChannelRequest = buildRequest(addPartitionsToTxnRequest, requestMetrics = requestMetrics)
 
@@ -3009,18 +2370,16 @@ class KafkaApisTest extends Logging {
         util.List.of(tp0, tp1)).build(version)
     else
       AddPartitionsToTxnRequest.Builder.forBroker(
-        new AddPartitionsToTxnTransactionCollection(
-          util.List.of(new AddPartitionsToTxnTransaction()
-            .setTransactionalId(transactionalId)
-            .setProducerId(producerId)
-            .setProducerEpoch(epoch)
-            .setVerifyOnly(true)
-            .setTopics(new AddPartitionsToTxnTopicCollection(
-              util.List.of(new AddPartitionsToTxnTopic()
-                .setName(tp0.topic)
-                .setPartitions(util.List.of[Integer](tp0.partition, tp1.partition()))
-              )))
-          ))).build(version)
+        util.List.of(new AddPartitionsToTxnTransaction()
+          .setTransactionalId(transactionalId)
+          .setProducerId(producerId)
+          .setProducerEpoch(epoch)
+          .setVerifyOnly(true)
+          .setTopics(util.List.of(new AddPartitionsToTxnTopic()
+            .setName(tp0.topic)
+            .setPartitions(util.List.of[Integer](tp0.partition, tp1.partition()))
+          ))
+        ), ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version)).build(version)
 
     val requestChannelRequest = buildRequest(addPartitionsToTxnRequest)
     kafkaApis = createKafkaApis()
@@ -3241,7 +2600,7 @@ class KafkaApisTest extends Logging {
     
     // Mock share partition manager responses
     val records = memoryRecords(10, 0)
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         new TopicIdPartition(topicId, new TopicPartition(topicName, partitionIndex)),
           new ShareFetchResponseData.PartitionData()
@@ -3441,7 +2800,7 @@ class KafkaApisTest extends Logging {
     
     // Mock share partition manager responses for both fetch and acknowledge
     val records = memoryRecords(10, 0)
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         new TopicIdPartition(topicId, new TopicPartition(topicName, partitionIndex)),
           new ShareFetchResponseData.PartitionData()
@@ -3907,7 +3266,8 @@ class KafkaApisTest extends Logging {
       util.List.of(
         new TxnMarkerEntry(1, 1.toShort, 0, TransactionResult.COMMIT, util.List.of(topicPartition), TransactionVersion.TV_2.featureLevel()),
         new TxnMarkerEntry(2, 1.toShort, 0, TransactionResult.COMMIT, util.List.of(topicPartition), TransactionVersion.TV_2.featureLevel())
-      )).build()
+      ),
+      ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion)).build()
     val request = buildRequest(writeTxnMarkersRequest)
     val capturedResponse: ArgumentCaptor[WriteTxnMarkersResponse] = ArgumentCaptor.forClass(classOf[WriteTxnMarkersResponse])
 
@@ -4018,145 +3378,6 @@ class KafkaApisTest extends Logging {
   }
 
   @Test
-  def testWriteTxnMarkersDoesNotApplyShareMarkerForNonShareStatePartition(): Unit = {
-    val topicPartition = new TopicPartition("t", 0)
-    val (_, request) = createWriteTxnMarkersRequest(util.List.of(topicPartition))
-    val responseCallback: ArgumentCaptor[util.Map[TopicIdPartition, PartitionResponse] => Unit] =
-      ArgumentCaptor.forClass(classOf[util.Map[TopicIdPartition, PartitionResponse] => Unit])
-
-    when(replicaManager.onlinePartition(topicPartition))
-      .thenReturn(Some(mock(classOf[Partition])))
-    when(replicaManager.topicIdPartition(topicPartition))
-      .thenReturn(new TopicIdPartition(Uuid.randomUuid, topicPartition))
-    when(replicaManager.appendRecords(
-      anyLong,
-      anyShort,
-      ArgumentMatchers.eq(true),
-      ArgumentMatchers.eq(AppendOrigin.COORDINATOR),
-      any(),
-      responseCallback.capture(),
-      any(),
-      any(),
-      any(),
-      any()
-    )).thenAnswer(_ => responseCallback.getValue.apply(util.Map.of(
-      new TopicIdPartition(Uuid.randomUuid, topicPartition),
-      new PartitionResponse(Errors.NONE)
-    )))
-
-    kafkaApis = createKafkaApis()
-    kafkaApis.handleWriteTxnMarkersRequest(request, RequestLocal.withThreadConfinedCaching)
-
-    verify(sharePartitionManager, never()).applyTxnMarker(anyLong, anyShort, any())
-    verifyNoThrottling[WriteTxnMarkersResponse](request)
-  }
-
-  @Test
-  def testWriteTxnMarkersRoutesShareStateMarkerToShareCoordinator(): Unit = {
-    val shareStatePartition = new TopicPartition(SHARE_GROUP_STATE_TOPIC_NAME, 0)
-    val (_, request) = createWriteTxnMarkersRequest(
-      util.List.of(shareStatePartition),
-      TransactionVersion.TV_2.featureLevel()
-    )
-    val affectedTip = new TopicIdPartition(Uuid.randomUuid, new TopicPartition("source-topic", 3))
-    val affectedSharePartition = SharePartitionKey.getInstance("share-group", affectedTip)
-
-    when(replicaManager.onlinePartition(shareStatePartition))
-      .thenReturn(Some(mock(classOf[Partition])))
-    when(shareCoordinator.completeTransaction(
-      ArgumentMatchers.eq(shareStatePartition),
-      ArgumentMatchers.eq(1L),
-      ArgumentMatchers.eq(1.toShort),
-      ArgumentMatchers.eq(0),
-      ArgumentMatchers.eq(TransactionResult.COMMIT),
-      ArgumentMatchers.eq(TransactionVersion.TV_2.featureLevel())
-    )).thenReturn(CompletableFuture.completedFuture[util.Set[SharePartitionKey]](util.Set.of(affectedSharePartition)))
-
-    kafkaApis = createKafkaApis()
-    kafkaApis.handleWriteTxnMarkersRequest(request, RequestLocal.withThreadConfinedCaching)
-
-    verify(shareCoordinator).completeTransaction(
-      ArgumentMatchers.eq(shareStatePartition),
-      ArgumentMatchers.eq(1L),
-      ArgumentMatchers.eq(1.toShort),
-      ArgumentMatchers.eq(0),
-      ArgumentMatchers.eq(TransactionResult.COMMIT),
-      ArgumentMatchers.eq(TransactionVersion.TV_2.featureLevel())
-    )
-    verify(replicaManager, never()).appendRecords(
-      anyLong,
-      anyShort,
-      ArgumentMatchers.eq(true),
-      ArgumentMatchers.eq(AppendOrigin.COORDINATOR),
-      any(),
-      any(),
-      any(),
-      any(),
-      any(),
-      any()
-    )
-    verify(sharePartitionManager, never()).applyTxnMarker(anyLong, anyShort, any())
-    verify(sharePartitionManager, never()).invalidateSharePartitions(any())
-
-    val response = verifyNoThrottling[WriteTxnMarkersResponse](request)
-    assertEquals(Errors.NONE, response.errorsByProducerId.get(1L).get(shareStatePartition))
-  }
-
-  @ParameterizedTest
-  @EnumSource(value = classOf[Errors], names = Array(
-    "COORDINATOR_NOT_AVAILABLE",
-    "COORDINATOR_LOAD_IN_PROGRESS",
-    "NOT_COORDINATOR",
-    "REQUEST_TIMED_OUT",
-    "UNSUPPORTED_VERSION"
-  ))
-  def testWriteTxnMarkersShareCoordinatorErrorTranslation(error: Errors): Unit = {
-    val shareStatePartition = new TopicPartition(SHARE_GROUP_STATE_TOPIC_NAME, 0)
-    val (_, request) = createWriteTxnMarkersRequest(
-      util.List.of(shareStatePartition),
-      TransactionVersion.TV_2.featureLevel()
-    )
-
-    when(replicaManager.onlinePartition(shareStatePartition))
-      .thenReturn(Some(mock(classOf[Partition])))
-    when(shareCoordinator.completeTransaction(
-      ArgumentMatchers.eq(shareStatePartition),
-      ArgumentMatchers.eq(1L),
-      ArgumentMatchers.eq(1.toShort),
-      ArgumentMatchers.eq(0),
-      ArgumentMatchers.eq(TransactionResult.COMMIT),
-      ArgumentMatchers.eq(TransactionVersion.TV_2.featureLevel())
-    )).thenReturn(CompletableFuture.failedFuture[util.Set[SharePartitionKey]](error.exception()))
-
-    kafkaApis = createKafkaApis()
-    kafkaApis.handleWriteTxnMarkersRequest(request, RequestLocal.withThreadConfinedCaching)
-
-    val expectedError = error match {
-      case Errors.COORDINATOR_NOT_AVAILABLE | Errors.COORDINATOR_LOAD_IN_PROGRESS | Errors.NOT_COORDINATOR =>
-        Errors.NOT_LEADER_OR_FOLLOWER
-      case error =>
-        error
-    }
-
-    verify(replicaManager, never()).appendRecords(
-      anyLong,
-      anyShort,
-      ArgumentMatchers.eq(true),
-      ArgumentMatchers.eq(AppendOrigin.COORDINATOR),
-      any(),
-      any(),
-      any(),
-      any(),
-      any(),
-      any()
-    )
-    verify(sharePartitionManager, never()).applyTxnMarker(anyLong, anyShort, any())
-    verify(sharePartitionManager, never()).invalidateSharePartitions(any())
-    val response = verifyNoThrottling[WriteTxnMarkersResponse](request)
-    assertEquals(expectedError, response.errorsByProducerId.get(1L).get(shareStatePartition))
-  }
-
-  @Test
   def testHandleWriteTxnMarkersRequest(): Unit = {
     val offset0 = new TopicPartition(Topic.GROUP_METADATA_TOPIC_NAME, 0)
     val offset1 = new TopicPartition(Topic.GROUP_METADATA_TOPIC_NAME, 1)
@@ -4191,7 +3412,8 @@ class KafkaApisTest extends Logging {
           util.List.of(offset1, foo1),
           TransactionVersion.TV_2.featureLevel()
         )
-      )
+      ),
+      ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion)
     ).build()
 
     val requestChannelRequest = buildRequest(writeTxnMarkersRequest)
@@ -4309,7 +3531,8 @@ class KafkaApisTest extends Logging {
           util.List.of(offset0),
           TransactionVersion.TV_2.featureLevel()
         )
-      )
+      ),
+      ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion)
     ).build()
 
     val requestChannelRequest = buildRequest(writeTxnMarkersRequest)
@@ -4377,7 +3600,8 @@ class KafkaApisTest extends Logging {
           util.List.of(topicPartition),
           transactionVersion
         )
-      )
+      ),
+      ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion)
     ).build()
     
     val requestChannelRequest = buildRequest(writeTxnMarkersRequest)
@@ -5191,7 +4415,7 @@ class KafkaApisTest extends Logging {
         .setPartitionIndex(tp.partition)
         .setTimestamp(ListOffsetsRequest.EARLIEST_TIMESTAMP)
         .setCurrentLeaderEpoch(currentLeaderEpoch.get))))
-    val listOffsetRequest = ListOffsetsRequest.Builder.forConsumer(true, isolationLevel)
+    val listOffsetRequest = ListOffsetsRequest.Builder.forConsumer(isolationLevel)
       .setTargetTimes(targetTimes).build()
     val request = buildRequest(listOffsetRequest)
     when(clientRequestQuotaManager.maybeRecordAndGetThrottleTimeMs(any[Request](),
@@ -5221,6 +4445,84 @@ class KafkaApisTest extends Logging {
   }
 
   @Test
+  def testReplicaListOffsetWithoutClusterAction(): Unit = {
+    val tp = new TopicPartition("foo", 0)
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    authorizeResource(authorizer, AclOperation.CLUSTER_ACTION, ResourceType.CLUSTER,
+      Resource.CLUSTER_NAME, AuthorizationResult.DENIED)
+    authorizeResource(authorizer, AclOperation.DESCRIBE, ResourceType.TOPIC,
+      tp.topic, AuthorizationResult.ALLOWED)
+
+    val targetTimes = util.List.of(new ListOffsetsTopic()
+      .setName(tp.topic)
+      .setPartitions(util.List.of(new ListOffsetsPartition()
+        .setPartitionIndex(tp.partition)
+        .setTimestamp(ListOffsetsRequest.LATEST_TIMESTAMP))))
+    val listOffsetRequest = ListOffsetsRequest.Builder.forReplica(ApiKeys.LIST_OFFSETS.latestVersion, 1)
+      .setTargetTimes(targetTimes).build()
+    val request = buildRequest(listOffsetRequest)
+    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
+    kafkaApis.handleListOffsetRequest(request)
+
+    verify(replicaManager, never()).fetchOffset(any(), any(), any(), anyInt(), any(), anyInt(), anyShort(),
+      any(), any(), anyInt())
+    val response = verifyNoThrottling[ListOffsetsResponse](request)
+    val partitionData = response.topics.asScala.find(_.name == tp.topic).get
+      .partitions.asScala.find(_.partitionIndex == tp.partition).get
+    assertEquals(Errors.TOPIC_AUTHORIZATION_FAILED.code, partitionData.errorCode)
+  }
+
+  @Test
+  def testReplicaListOffsetWithClusterActionWithoutTopicDescribe(): Unit = {
+    val tp = new TopicPartition("foo", 0)
+    val latestOffset = 15L
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    authorizeResource(authorizer, AclOperation.CLUSTER_ACTION, ResourceType.CLUSTER,
+      Resource.CLUSTER_NAME, AuthorizationResult.ALLOWED)
+    authorizeResource(authorizer, AclOperation.DESCRIBE, ResourceType.TOPIC,
+      tp.topic, AuthorizationResult.DENIED)
+
+    val targetTimes = util.List.of(new ListOffsetsTopic()
+      .setName(tp.topic)
+      .setPartitions(util.List.of(new ListOffsetsPartition()
+        .setPartitionIndex(tp.partition)
+        .setTimestamp(ListOffsetsRequest.LATEST_TIMESTAMP))))
+
+    when(replicaManager.fetchOffset(
+      ArgumentMatchers.eq(targetTimes.asScala.toSeq),
+      ArgumentMatchers.eq(Set.empty[TopicPartition]),
+      ArgumentMatchers.any[IsolationLevel](),
+      ArgumentMatchers.eq(1),
+      ArgumentMatchers.eq[String](clientId),
+      ArgumentMatchers.anyInt(),
+      ArgumentMatchers.anyShort(),
+      ArgumentMatchers.any[(Errors, ListOffsetsPartition) => ListOffsetsPartitionResponse](),
+      ArgumentMatchers.any[Consumer[util.Collection[ListOffsetsTopicResponse]]],
+      ArgumentMatchers.anyInt()
+    )).thenAnswer(ans => {
+      val callback = ans.getArgument[Consumer[util.List[ListOffsetsTopicResponse]]](8)
+      val partitionResponse = new ListOffsetsPartitionResponse()
+        .setErrorCode(Errors.NONE.code())
+        .setOffset(latestOffset)
+        .setTimestamp(ListOffsetsResponse.UNKNOWN_TIMESTAMP)
+        .setPartitionIndex(tp.partition())
+      callback.accept(util.List.of(new ListOffsetsTopicResponse().setName(tp.topic()).setPartitions(util.List.of(partitionResponse))))
+    })
+
+    val listOffsetRequest = ListOffsetsRequest.Builder.forReplica(ApiKeys.LIST_OFFSETS.latestVersion, 1)
+      .setTargetTimes(targetTimes).build()
+    val request = buildRequest(listOffsetRequest)
+    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
+    kafkaApis.handleListOffsetRequest(request)
+
+    val response = verifyNoThrottling[ListOffsetsResponse](request)
+    val partitionData = response.topics.asScala.find(_.name == tp.topic).get
+      .partitions.asScala.find(_.partitionIndex == tp.partition).get
+    assertEquals(Errors.NONE.code, partitionData.errorCode)
+    assertEquals(latestOffset, partitionData.offset)
+  }
+
+  @Test
   def testListOffsetMaxTimestampWithUnsupportedVersion(): Unit = {
     testConsumerListOffsetWithUnsupportedVersion(ListOffsetsRequest.MAX_TIMESTAMP, 6)
   }
@@ -5238,6 +4540,120 @@ class KafkaApisTest extends Logging {
   @Test
   def testListOffsetNegativeTimestampWithOneOrAboveVersion(): Unit = {
     testConsumerListOffsetWithUnsupportedVersion(-6, 1)
+  }
+
+  private def topicNamesWithSameHashCode(count: Int): Seq[String] = {
+    var names = Seq("")
+    while (names.size < count) names = names.flatMap(n => Seq(n + "Aa", n + "BB"))
+    names
+  }
+
+  private def handleWithinTimeout(request: Request, topicAuthorization: AuthorizationResult): Unit = {
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    when(authorizer.authorize(any[RequestContext], any[util.List[Action]])).thenAnswer { invocation =>
+      invocation.getArgument[util.List[Action]](1).asScala.map { action =>
+        if (action.resourcePattern.resourceType == ResourceType.TOPIC) topicAuthorization else AuthorizationResult.ALLOWED
+      }.asJava
+    }
+    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
+    val handle: Executable = () => kafkaApis.handle(request, RequestLocal.noCaching)
+    assertTimeoutPreemptively(Duration.ofSeconds(5), handle)
+  }
+
+  @ParameterizedTest
+  @CsvSource(Array("ALLOWED,UNKNOWN_TOPIC_OR_PARTITION", "DENIED,TOPIC_AUTHORIZATION_FAILED"))
+  def testAddPartitionsToTxnWithTopicNamesWithSameHashCode(topicAuthorization: AuthorizationResult, expectedError: Errors): Unit = {
+    val partitions = topicNamesWithSameHashCode(65536).map(new TopicPartition(_, 0))
+    val request = buildRequest(AddPartitionsToTxnRequest.Builder.forClient("txnId", 15L, 0.toShort, partitions.asJava).build(3.toShort))
+
+    handleWithinTimeout(request, topicAuthorization)
+
+    val response = verifyNoThrottling[AddPartitionsToTxnResponse](request)
+    assertEquals(util.Map.of(expectedError, partitions.size), response.errorCounts)
+  }
+
+  @Test
+  def testProduceWithCollidingTopicIdsClosesConnectionWhenCompletedLater(): Unit = {
+    val topicId = Uuid.randomUuid()
+    addTopicToMetadataCache("foo", numPartitions = 1, topicId = topicId)
+    val topicData = new ProduceRequestData.TopicProduceData()
+      .setTopicId(topicId)
+      .setPartitionData(util.List.of(new ProduceRequestData.PartitionProduceData()
+        .setIndex(0)
+        .setRecords(MemoryRecords.withRecords(Compression.NONE, new SimpleRecord("test".getBytes)))))
+    val request = buildRequest(ProduceRequest.builder(new ProduceRequestData()
+      .setTopicData(new ProduceRequestData.TopicProduceDataCollection(util.List.of(topicData).iterator))
+      .setAcks(1.toShort)
+      .setTimeoutMs(5000)).build())
+    kafkaApis = createKafkaApis()
+
+    kafkaApis.handle(request, RequestLocal.noCaching)
+
+    val callback: ArgumentCaptor[Map[TopicIdPartition, PartitionResponse] => Unit] =
+      ArgumentCaptor.forClass(classOf[Map[TopicIdPartition, PartitionResponse] => Unit])
+    verify(replicaManager).handleProduceAppend(anyLong(), anyShort(), anyBoolean(), any(), any(), callback.capture(),
+      any(), any(), any())
+    callback.getValue.apply((1 to 1024).map(i =>
+      new TopicIdPartition(new Uuid(i.toLong, i.toLong ^ 0x123456789abcdef0L), 0, "foo") ->
+        new PartitionResponse(Errors.NONE)).toMap)
+
+    verify(requestChannel, never()).sendResponse(any(), any())
+    verify(requestChannel).closeConnection(request, util.Map.of(Errors.INVALID_REQUEST, 1))
+  }
+
+  @Test
+  def testDeleteRecordsWithCollidingTopicNamesClosesConnectionWhenCompletedLater(): Unit = {
+    val topic = "foo"
+    addTopicToMetadataCache(topic, numPartitions = 1)
+    var names = Seq("")
+    while (names.size < 1024) names = names.flatMap(n => Seq(n + "Aa", n + "BB"))
+    val topics = new util.ArrayList[DeleteRecordsRequestData.DeleteRecordsTopic]()
+    (topic +: names).foreach(name => topics.add(new DeleteRecordsRequestData.DeleteRecordsTopic()
+      .setName(name)
+      .setPartitions(util.List.of(new DeleteRecordsRequestData.DeleteRecordsPartition().setPartitionIndex(0).setOffset(1L)))))
+    val request = buildRequest(new DeleteRecordsRequest.Builder(
+      new DeleteRecordsRequestData().setTopics(topics).setTimeoutMs(5000)).build())
+    kafkaApis = createKafkaApis()
+
+    kafkaApis.handle(request, RequestLocal.noCaching)
+
+    val callback: ArgumentCaptor[Map[TopicPartition, DeleteRecordsResponseData.DeleteRecordsPartitionResult] => Unit] =
+      ArgumentCaptor.forClass(classOf[Map[TopicPartition, DeleteRecordsResponseData.DeleteRecordsPartitionResult] => Unit])
+    verify(replicaManager).deleteRecords(anyLong(), any(), callback.capture(), anyBoolean())
+    callback.getValue.apply(Map(new TopicPartition(topic, 0) -> new DeleteRecordsResponseData.DeleteRecordsPartitionResult()
+      .setPartitionIndex(0).setLowWatermark(1L).setErrorCode(Errors.NONE.code)))
+
+    verify(requestChannel, never()).sendResponse(any(), any())
+    verify(requestChannel).closeConnection(ArgumentMatchers.eq(request), any())
+  }
+
+  @Test
+  def testMetadataWithManyUnknownTopicIds(): Unit = {
+    when(clientRequestQuotaManager.maybeRecordAndGetThrottleTimeMs(any[Request](), any[Long])).thenReturn(0)
+    val topics = new util.ArrayList[MetadataRequestData.MetadataRequestTopic]()
+    (0 until 1001).foreach(_ => topics.add(new MetadataRequestData.MetadataRequestTopic().setTopicId(Uuid.randomUuid())))
+    val request = buildRequest(new MetadataRequest(new MetadataRequestData().setTopics(topics), 12.toShort))
+    kafkaApis = createKafkaApis()
+
+    kafkaApis.handle(request, RequestLocal.noCaching)
+
+    val response = verifyNoThrottling[MetadataResponse](request)
+    assertEquals(1001, response.data.topics.size)
+    assertEquals(1001, response.errorCounts.get(Errors.UNKNOWN_TOPIC_ID))
+  }
+
+  @Test
+  def testMetadataWithCollidingTopicIdsClosesConnection(): Unit = {
+    val topics = new util.ArrayList[MetadataRequestData.MetadataRequestTopic]()
+    (1 to 1024).foreach(i => topics.add(new MetadataRequestData.MetadataRequestTopic()
+      .setTopicId(new Uuid(i.toLong, i.toLong ^ 0x123456789abcdef0L))))
+    val request = buildRequest(new MetadataRequest(new MetadataRequestData().setTopics(topics), 12.toShort))
+    kafkaApis = createKafkaApis()
+
+    kafkaApis.handle(request, RequestLocal.noCaching)
+
+    verify(requestChannel, never()).sendResponse(any(), any())
+    verify(requestChannel).closeConnection(ArgumentMatchers.eq(request), any())
   }
 
   /**
@@ -5298,7 +4714,7 @@ class KafkaApisTest extends Logging {
     val responseTopics = response.topicMetadata().asScala.map { metadata => metadata.topic() }
 
     // verify we don't create topic when getAllTopicMetadata
-    verify(autoTopicCreationManager, never).createTopics(any(), any(), any())
+    verify(autoTopicCreationManager, never).createTopics(any(), any())
     assertEquals(List("remaining-topic"), responseTopics)
     assertTrue(response.topicsByError(Errors.UNKNOWN_TOPIC_OR_PARTITION).isEmpty)
   }
@@ -5598,7 +5014,7 @@ class KafkaApisTest extends Logging {
 
     val records = memoryRecords(10, 0)
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         new TopicIdPartition(topicId, new TopicPartition(topicName, partitionIndex)),
           new ShareFetchResponseData.PartitionData()
@@ -5664,7 +5080,7 @@ class KafkaApisTest extends Logging {
     val records = memoryRecords(5, 0)
     val ackErrorMessage = "custom acknowledgement error"
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         new TopicIdPartition(topicId, new TopicPartition(topicName, partitionIndex)),
           new ShareFetchResponseData.PartitionData()
@@ -5746,7 +5162,7 @@ class KafkaApisTest extends Logging {
 
     val records = memoryRecords(10, 0)
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         new TopicIdPartition(topicId, new TopicPartition(topicName, partitionIndex)),
           new ShareFetchResponseData.PartitionData()
@@ -5847,7 +5263,7 @@ class KafkaApisTest extends Logging {
 
     val records = memoryRecords(10, 0)
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         new TopicIdPartition(topicId, new TopicPartition(topicName, partitionIndex)),
           new ShareFetchResponseData.PartitionData()
@@ -5869,7 +5285,7 @@ class KafkaApisTest extends Logging {
       ))
     ).thenThrow(Errors.INVALID_REQUEST.exception)
 
-    when(sharePartitionManager.releaseSession(any(), any())).thenReturn(
+    when(sharePartitionManager.releaseSession(any(), any(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareAcknowledgeResponseData.PartitionData](
         new TopicIdPartition(topicId, new TopicPartition(topicName, partitionIndex)),
           new ShareAcknowledgeResponseData.PartitionData()
@@ -5945,7 +5361,7 @@ class KafkaApisTest extends Logging {
     addTopicToMetadataCache(topicName, 1, topicId = topicId)
     val memberId: String = Uuid.randomUuid().toString
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.failedFuture[util.Map[TopicIdPartition, ShareFetchResponseData.PartitionData]](Errors.UNKNOWN_SERVER_ERROR.exception())
     )
 
@@ -5991,7 +5407,7 @@ class KafkaApisTest extends Logging {
 
     val records = memoryRecords(10, 0)
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         new TopicIdPartition(topicId, new TopicPartition(topicName, partitionIndex)),
           new ShareFetchResponseData.PartitionData()
@@ -6062,7 +5478,7 @@ class KafkaApisTest extends Logging {
 
     val groupId = "group"
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.failedFuture[util.Map[TopicIdPartition, ShareFetchResponseData.PartitionData]](Errors.UNKNOWN_SERVER_ERROR.exception())
     )
 
@@ -6169,7 +5585,7 @@ class KafkaApisTest extends Logging {
 
     val records = MemoryRecords.EMPTY
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         new TopicIdPartition(topicId, new TopicPartition(topicName, partitionIndex)),
           new ShareFetchResponseData.PartitionData()
@@ -6229,7 +5645,7 @@ class KafkaApisTest extends Logging {
     val groupId = "group"
     val records = memoryRecords(10, 0)
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         new TopicIdPartition(topicId, partitionIndex, topicName),
           new ShareFetchResponseData.PartitionData()
@@ -6316,7 +5732,7 @@ class KafkaApisTest extends Logging {
     val groupId = "group"
     val records = memoryRecords(10, 0)
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         new TopicIdPartition(topicId, new TopicPartition(topicName, partitionIndex)),
           new ShareFetchResponseData.PartitionData()
@@ -6435,7 +5851,7 @@ class KafkaApisTest extends Logging {
     val records2 = memoryRecords(10, 10)
     val records3 = memoryRecords(10, 20)
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         new TopicIdPartition(topicId, new TopicPartition(topicName, partitionIndex)),
           new ShareFetchResponseData.PartitionData()
@@ -6658,7 +6074,7 @@ class KafkaApisTest extends Logging {
 
     val groupId = "group"
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         new TopicIdPartition(topicId1, new TopicPartition(topicName1, 0)),
           new ShareFetchResponseData.PartitionData()
@@ -6764,7 +6180,7 @@ class KafkaApisTest extends Logging {
       new TopicIdPartition(topicId4, 0, topicName4), false
     ))
 
-    when(sharePartitionManager.releaseSession(any(), any())).thenReturn(
+    when(sharePartitionManager.releaseSession(any(), any(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareAcknowledgeResponseData.PartitionData](
         new TopicIdPartition(topicId3, new TopicPartition(topicName3, 0)),
           new ShareAcknowledgeResponseData.PartitionData()
@@ -7115,7 +6531,7 @@ class KafkaApisTest extends Logging {
     val tp2 = new TopicIdPartition(topicId2, new TopicPartition(topicName2, 0))
     val tp3 = new TopicIdPartition(topicId2, new TopicPartition(topicName2, 1))
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         tp1,
           new ShareFetchResponseData.PartitionData()
@@ -7192,7 +6608,6 @@ class KafkaApisTest extends Logging {
     val fetchResult: Map[TopicIdPartition, ShareFetchResponseData.PartitionData] =
       kafkaApis.handleFetchFromShareFetchRequest(
         request,
-        0,
         erroneousAndValidPartitionData,
         sharePartitionManager,
         authorizedTopics
@@ -7261,7 +6676,7 @@ class KafkaApisTest extends Logging {
     val tp2 = new TopicIdPartition(topicId1, new TopicPartition(topicName1, 1))
     val tp3 = new TopicIdPartition(topicId2, new TopicPartition(topicName2, 0))
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         tp1,
           new ShareFetchResponseData.PartitionData()
@@ -7325,7 +6740,6 @@ class KafkaApisTest extends Logging {
     val fetchResult: Map[TopicIdPartition, ShareFetchResponseData.PartitionData] =
       kafkaApis.handleFetchFromShareFetchRequest(
         request,
-        0,
         erroneousAndValidPartitionData,
         sharePartitionManager,
         authorizedTopics
@@ -7388,7 +6802,7 @@ class KafkaApisTest extends Logging {
     val tp2 = new TopicIdPartition(topicId2, new TopicPartition(topicName2, 0))
     val tp3 = new TopicIdPartition(topicId2, new TopicPartition(topicName2, 1))
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         tp1,
           new ShareFetchResponseData.PartitionData()
@@ -7450,7 +6864,6 @@ class KafkaApisTest extends Logging {
     val fetchResult: Map[TopicIdPartition, ShareFetchResponseData.PartitionData] =
       kafkaApis.handleFetchFromShareFetchRequest(
         request,
-        0,
         erroneousAndValidPartitionData,
         sharePartitionManager,
         authorizedTopics
@@ -7524,31 +6937,32 @@ class KafkaApisTest extends Logging {
     val tp3 = new TopicIdPartition(topicId2, new TopicPartition(topicName2, 1))
     val tp4 = new TopicIdPartition(topicId3, new TopicPartition(topicName3, 0))
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
-      CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
-        tp2,
-          new ShareFetchResponseData.PartitionData()
-            .setPartitionIndex(0)
-            .setErrorCode(Errors.NONE.code)
-            .setRecords(records1)
-            .setAcquiredRecords(new util.ArrayList(util.List.of(
-              new ShareFetchResponseData.AcquiredRecords()
-                .setFirstOffset(0)
-                .setLastOffset(9)
-                .setDeliveryCount(1)
-            ))),
-        tp3,
-          new ShareFetchResponseData.PartitionData()
-            .setPartitionIndex(1)
-            .setErrorCode(Errors.NONE.code)
-            .setRecords(records2)
-            .setAcquiredRecords(new util.ArrayList(util.List.of(
-              new ShareFetchResponseData.AcquiredRecords()
-                .setFirstOffset(0)
-                .setLastOffset(19)
-                .setDeliveryCount(1)
-            )))
-      ))
+    // The partitions are fetched in the order tp3, tp2 which differs from the request order.
+    val fetchedPartitions = new util.LinkedHashMap[TopicIdPartition, ShareFetchResponseData.PartitionData]
+    fetchedPartitions.put(tp3,
+      new ShareFetchResponseData.PartitionData()
+        .setPartitionIndex(1)
+        .setErrorCode(Errors.NONE.code)
+        .setRecords(records2)
+        .setAcquiredRecords(new util.ArrayList(util.List.of(
+          new ShareFetchResponseData.AcquiredRecords()
+            .setFirstOffset(0)
+            .setLastOffset(19)
+            .setDeliveryCount(1)
+        ))))
+    fetchedPartitions.put(tp2,
+      new ShareFetchResponseData.PartitionData()
+        .setPartitionIndex(0)
+        .setErrorCode(Errors.NONE.code)
+        .setRecords(records1)
+        .setAcquiredRecords(new util.ArrayList(util.List.of(
+          new ShareFetchResponseData.AcquiredRecords()
+            .setFirstOffset(0)
+            .setLastOffset(9)
+            .setDeliveryCount(1)
+        ))))
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
+      CompletableFuture.completedFuture(fetchedPartitions)
     )
 
     val erroneousPartitions: util.Map[TopicIdPartition, ShareFetchResponseData.PartitionData] = new util.HashMap()
@@ -7596,13 +7010,16 @@ class KafkaApisTest extends Logging {
     val fetchResult: Map[TopicIdPartition, ShareFetchResponseData.PartitionData] =
       kafkaApis.handleFetchFromShareFetchRequest(
         request,
-        0,
         erroneousAndValidPartitionData,
         sharePartitionManager,
         authorizedTopics
       ).get()
 
     assertEquals(4, fetchResult.size)
+    // The share session re-orders its partitions from the result, hence the result must keep the order in
+    // which the partitions were fetched, with the erroneous partitions appended.
+    assertEquals(List(tp3, tp2), fetchResult.keys.toList.take(2))
+    assertEquals(Set(tp1, tp4), fetchResult.keys.toList.drop(2).toSet)
 
     assertTrue(fetchResult.contains(tp1))
     val partitionData1: PartitionData = fetchResult.getOrElse(tp1, null)
@@ -7693,7 +7110,7 @@ class KafkaApisTest extends Logging {
 
     val groupId = "group"
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         new TopicIdPartition(topicId, new TopicPartition(topicName, partitionIndex)),
           new ShareFetchResponseData.PartitionData()
@@ -7814,8 +7231,9 @@ class KafkaApisTest extends Logging {
     assertArrayEquals(expectedAcquiredRecords(10, 19, 1).toArray(), topicResponse.partitions.get(0).acquiredRecords.toArray())
   }
 
-  @Test
-  def testHandleShareFetchRequestSuccessWithRenewAcknowledgements(): Unit = {
+  @ParameterizedTest
+  @ApiKeyVersionsSource(apiKey = ApiKeys.SHARE_FETCH, fromVersion = 2)
+  def testHandleShareFetchRequestSuccessWithRenewAcknowledgements(version: Short): Unit = {
     val topicName = "foo"
     val topicId = Uuid.randomUuid()
     val partitionIndex = 0
@@ -7827,7 +7245,7 @@ class KafkaApisTest extends Logging {
 
     val groupId = "group"
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         new TopicIdPartition(topicId, new TopicPartition(topicName, partitionIndex)),
         new ShareFetchResponseData.PartitionData()
@@ -7868,7 +7286,7 @@ class KafkaApisTest extends Logging {
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(0)).iterator))).iterator))
 
-    var shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
+    var shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(version)
     var request = buildRequest(shareFetchRequest)
 
     when(sharePartitionManager.newContext(any(), any(), any(), any(), any(), any(), any())).thenReturn(
@@ -7919,7 +7337,7 @@ class KafkaApisTest extends Logging {
                 .setAcknowledgeTypes(util.List.of(AcknowledgeType.RENEW.id))))
             .setPartitionIndex(0)).iterator))).iterator))
 
-    shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
+    shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(version)
     request = buildRequest(shareFetchRequest)
     kafkaApis.handleShareFetchRequest(request)
     response = verifyNoThrottling[ShareFetchResponse](request)
@@ -7938,12 +7356,22 @@ class KafkaApisTest extends Logging {
     assertEquals(expectedRecords, topicResponse.partitions.get(0).records)
     assertEquals(0, topicResponse.partitions.get(0).acquiredRecords.size())
     // fetchMessages only called once for 1st ShareFetch.
-    verify(sharePartitionManager, times(1)).fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())
+    verify(sharePartitionManager, times(1)).fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())
   }
 
   @ParameterizedTest
-  @CsvSource(value=Array("true,false", "false,true"))
-  def testHandleShareAcknowledgeRequestWithRenewAcknowledgements(isRenewAck: Boolean, shouldFail: Boolean): Unit = {
+  @ApiKeyVersionsSource(apiKey = ApiKeys.SHARE_ACKNOWLEDGE, fromVersion = 2)
+  def testHandleShareAcknowledgeRequestSuccessWithRenewAcknowledgements(version: Short): Unit = {
+    testHandleShareAcknowledgeRequestWithRenewAcknowledgements(version, isRenewAck = true, shouldFail = false)
+  }
+
+  @ParameterizedTest
+  @ApiKeyVersionsSource(apiKey = ApiKeys.SHARE_ACKNOWLEDGE, fromVersion = 2)
+  def testHandleShareAcknowledgeRequestRenewWithoutIsRenewAck(version: Short): Unit = {
+    testHandleShareAcknowledgeRequestWithRenewAcknowledgements(version, isRenewAck = false, shouldFail = true)
+  }
+
+  private def testHandleShareAcknowledgeRequestWithRenewAcknowledgements(version: Short, isRenewAck: Boolean, shouldFail: Boolean): Unit = {
     val topicName = "foo"
     val topicId = Uuid.randomUuid()
     val partitionIndex = 0
@@ -7962,7 +7390,7 @@ class KafkaApisTest extends Logging {
       ))
     )
 
-    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any())
+    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any(), any())
 
     val shareAcknowledgeRequestData = new ShareAcknowledgeRequestData().
       setGroupId(groupId).
@@ -7987,7 +7415,7 @@ class KafkaApisTest extends Logging {
         ).iterator))).iterator))
 
     val shareAcknowledgeRequest = new ShareAcknowledgeRequest.Builder(shareAcknowledgeRequestData)
-      .build(ApiKeys.SHARE_ACKNOWLEDGE.latestVersion)
+      .build(version)
     val request = buildRequest(shareAcknowledgeRequest)
     kafkaApis = createKafkaApis()
     kafkaApis.handleShareAcknowledgeRequest(request)
@@ -8111,6 +7539,342 @@ class KafkaApisTest extends Logging {
   }
 
   @Test
+  def testHandleShareFetchRequestNegativeMaxRecords(): Unit = {
+    val topicId = Uuid.randomUuid()
+    metadataCache = initializeMetadataCacheWithShareGroupsEnabled()
+
+    val shareFetchRequestData = new ShareFetchRequestData()
+      .setGroupId("group")
+      .setMemberId(Uuid.randomUuid().toString)
+      .setShareSessionEpoch(0)
+      .setMaxRecords(-1)
+      .setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic()
+        .setTopicId(topicId)
+        .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          new ShareFetchRequestData.FetchPartition().setPartitionIndex(0)
+        ).iterator))
+      ).iterator))
+
+    val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
+    val request = buildRequest(shareFetchRequest)
+
+    kafkaApis = createKafkaApis()
+    kafkaApis.handleShareFetchRequest(request)
+
+    val response = verifyNoThrottling[ShareFetchResponse](request)
+    assertEquals(Errors.INVALID_REQUEST.code, response.data.errorCode)
+    verify(sharePartitionManager, never()).newContext(any(), any(), any(), any(), any(), any(), any())
+    verify(sharePartitionManager, never()).fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())
+  }
+
+  @Test
+  def testHandleShareFetchRequestZeroMaxRecordsIsAccepted(): Unit = {
+    val topicId = Uuid.randomUuid()
+    metadataCache = initializeMetadataCacheWithShareGroupsEnabled()
+
+    when(sharePartitionManager.newContext(any(), any(), any(), any(), any(), any(), any())).thenReturn(
+      new FinalContext()
+    )
+
+    // A zero maxRecords is sent by the clients when the request carries only acknowledgements
+    // or share session changes, hence it must not be rejected.
+    val shareFetchRequestData = new ShareFetchRequestData()
+      .setGroupId("group")
+      .setMemberId(Uuid.randomUuid().toString)
+      .setShareSessionEpoch(0)
+      .setMaxRecords(0)
+      .setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic()
+        .setTopicId(topicId)
+        .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          new ShareFetchRequestData.FetchPartition().setPartitionIndex(0)
+        ).iterator))
+      ).iterator))
+
+    val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
+    val request = buildRequest(shareFetchRequest)
+
+    kafkaApis = createKafkaApis()
+    kafkaApis.handleShareFetchRequest(request)
+
+    val response = verifyNoThrottling[ShareFetchResponse](request)
+    assertEquals(Errors.NONE.code, response.data.errorCode)
+    verify(sharePartitionManager).newContext(any(), any(), any(), any(), any(), any(), any())
+  }
+
+  @ParameterizedTest
+  @ValueSource(bytes = Array[Byte](2, -1, 127))
+  def testHandleShareFetchRequestUnknownShareAcquireMode(shareAcquireMode: Byte): Unit = {
+    val topicName = "foo"
+    val topicId = Uuid.randomUuid()
+    metadataCache = initializeMetadataCacheWithShareGroupsEnabled()
+    addTopicToMetadataCache(topicName, 1, topicId = topicId)
+
+    val shareFetchRequestData = new ShareFetchRequestData()
+      .setGroupId("group")
+      .setMemberId(Uuid.randomUuid().toString)
+      .setShareSessionEpoch(1)
+      .setShareAcquireMode(shareAcquireMode)
+      .setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic()
+        .setTopicId(topicId)
+        .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          new ShareFetchRequestData.FetchPartition()
+            .setPartitionIndex(0)
+            .setAcknowledgementBatches(util.List.of(
+              new ShareFetchRequestData.AcknowledgementBatch()
+                .setFirstOffset(0)
+                .setLastOffset(9)
+                .setAcknowledgeTypes(util.List.of(1.toByte))
+            ))
+        ).iterator))
+      ).iterator))
+
+    val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
+    val request = buildRequest(shareFetchRequest)
+
+    kafkaApis = createKafkaApis()
+    kafkaApis.handleShareFetchRequest(request)
+
+    val response = verifyNoThrottling[ShareFetchResponse](request)
+    assertEquals(Errors.INVALID_REQUEST.code, response.data.errorCode)
+    // The request is rejected before the share session or the piggybacked acknowledgements are touched.
+    verify(sharePartitionManager, never()).newContext(any(), any(), any(), any(), any(), any(), any())
+    verify(sharePartitionManager, never()).acknowledge(any(), any(), any())
+    verify(sharePartitionManager, never()).fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())
+  }
+
+  @ParameterizedTest
+  @EnumSource(classOf[ShareAcquireMode])
+  def testHandleShareFetchRequestKnownShareAcquireMode(shareAcquireMode: ShareAcquireMode): Unit = {
+    val topicName = "foo"
+    val topicId = Uuid.randomUuid()
+    val topicIdPartition = new TopicIdPartition(topicId, 0, topicName)
+    metadataCache = initializeMetadataCacheWithShareGroupsEnabled()
+    addTopicToMetadataCache(topicName, 1, topicId = topicId)
+
+    when(sharePartitionManager.newContext(any(), any(), any(), any(), any(), any(), any())).thenReturn(
+      new ShareSessionContext(0, util.List.of(topicIdPartition))
+    )
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
+      CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
+        topicIdPartition, new ShareFetchResponseData.PartitionData().setPartitionIndex(0).setErrorCode(Errors.NONE.code)
+      ))
+    )
+
+    val shareFetchRequestData = new ShareFetchRequestData()
+      .setGroupId("group")
+      .setMemberId(Uuid.randomUuid().toString)
+      .setShareSessionEpoch(0)
+      .setShareAcquireMode(shareAcquireMode.id)
+      .setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic()
+        .setTopicId(topicId)
+        .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          new ShareFetchRequestData.FetchPartition().setPartitionIndex(0)
+        ).iterator))
+      ).iterator))
+
+    val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
+    val request = buildRequest(shareFetchRequest)
+
+    kafkaApis = createKafkaApis()
+    kafkaApis.handleShareFetchRequest(request)
+
+    val response = verifyNoThrottling[ShareFetchResponse](request)
+    assertEquals(Errors.NONE.code, response.data.errorCode)
+    verify(sharePartitionManager).fetchMessages(any(), any(), any(), ArgumentMatchers.eq(shareAcquireMode.id), anyInt(), anyInt(), any())
+  }
+
+  // Returns an Authorizer which allows all actions and records the names of the topics it is asked to authorize.
+  private def mockAllowAllAuthorizer(authorizedTopicNames: mutable.Set[String]): Authorizer = {
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    when(authorizer.authorize(any(), any())).thenAnswer { invocation =>
+      val actions = invocation.getArgument[util.List[Action]](1).asScala
+      actions.foreach { action =>
+        if (action.resourcePattern.resourceType == ResourceType.TOPIC)
+          authorizedTopicNames += action.resourcePattern.name
+      }
+      actions.map(_ => AuthorizationResult.ALLOWED).asJava
+    }
+    authorizer
+  }
+
+  @Test
+  def testHandleShareFetchRequestUnknownTopicIdWithAuthorizer(): Unit = {
+    val topicName = "foo"
+    val topicId = Uuid.randomUuid()
+    val topicIdPartition = new TopicIdPartition(topicId, new TopicPartition(topicName, 0))
+    // Not added to the metadata cache, so the topic ID cannot be resolved to a name.
+    val unknownTopicId = Uuid.randomUuid()
+    val unknownTopicIdPartition = new TopicIdPartition(unknownTopicId, new TopicPartition(null, 0))
+    metadataCache = initializeMetadataCacheWithShareGroupsEnabled()
+    addTopicToMetadataCache(topicName, 1, topicId = topicId)
+
+    when(sharePartitionManager.newContext(any(), any(), any(), any(), any(), any(), any())).thenReturn(
+      new ShareSessionContext(1, util.List.of(topicIdPartition, unknownTopicIdPartition))
+    )
+
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
+      CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
+        topicIdPartition,
+        new ShareFetchResponseData.PartitionData()
+          .setErrorCode(Errors.NONE.code)
+          .setRecords(memoryRecords(10, 0))
+          .setAcquiredRecords(new util.ArrayList(util.List.of(
+            new ShareFetchResponseData.AcquiredRecords()
+              .setFirstOffset(0)
+              .setLastOffset(9)
+              .setDeliveryCount(1)
+          )))
+      ))
+    )
+
+    when(clientQuotaManager.maybeRecordAndGetThrottleTimeMs(
+      any[Session](), anyString, anyDouble, anyLong)).thenReturn(0)
+
+    val shareFetchRequestData = new ShareFetchRequestData()
+      .setGroupId("group")
+      .setMemberId(Uuid.randomUuid().toString)
+      .setShareSessionEpoch(1)
+      .setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(
+        new ShareFetchRequestData.FetchTopic()
+          .setTopicId(topicId)
+          .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+            new ShareFetchRequestData.FetchPartition()
+              .setPartitionIndex(0)
+          ).iterator)),
+        new ShareFetchRequestData.FetchTopic()
+          .setTopicId(unknownTopicId)
+          .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+            new ShareFetchRequestData.FetchPartition()
+              .setPartitionIndex(0)
+              .setAcknowledgementBatches(util.List.of(
+                new ShareFetchRequestData.AcknowledgementBatch()
+                  .setFirstOffset(0)
+                  .setLastOffset(9)
+                  .setAcknowledgeTypes(util.List.of(1.toByte))
+              ))
+          ).iterator))
+      ).iterator))
+
+    // With an authorizer, AuthHelper builds a ResourcePattern per topic name.
+    val authorizedTopicNames = mutable.Set[String]()
+    val authorizer = mockAllowAllAuthorizer(authorizedTopicNames)
+
+    val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
+    val request = buildRequest(shareFetchRequest)
+
+    kafkaApis = createKafkaApis(authorizer = Option(authorizer))
+    kafkaApis.handleShareFetchRequest(request)
+
+    val response = verifyNoThrottling[ShareFetchResponse](request)
+    assertEquals(Errors.NONE.code, response.data.errorCode)
+    val responses = response.data.responses.asScala
+    assertEquals(2, responses.size)
+
+    val topicResponse = responses.find(_.topicId == topicId).get
+    assertEquals(1, topicResponse.partitions.size)
+    assertEquals(0, topicResponse.partitions.get(0).partitionIndex)
+    assertEquals(Errors.NONE.code, topicResponse.partitions.get(0).errorCode)
+
+    val unknownTopicResponse = responses.find(_.topicId == unknownTopicId).get
+    assertEquals(1, unknownTopicResponse.partitions.size)
+    assertEquals(0, unknownTopicResponse.partitions.get(0).partitionIndex)
+    assertEquals(Errors.UNKNOWN_TOPIC_ID.code, unknownTopicResponse.partitions.get(0).errorCode)
+    assertEquals(Errors.UNKNOWN_TOPIC_ID.code, unknownTopicResponse.partitions.get(0).acknowledgeErrorCode)
+
+    // Only the known topic is authorized, and only its partition is fetched.
+    assertEquals(Set(topicName), authorizedTopicNames)
+    verify(sharePartitionManager).fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(),
+      ArgumentMatchers.eq(util.List.of(topicIdPartition)))
+    verify(sharePartitionManager, never()).acknowledge(any(), any(), any())
+  }
+
+  @Test
+  def testHandleShareFetchRequestUnknownTopicIdInShareSessionWithAuthorizer(): Unit = {
+    val topicName = "foo"
+    val topicId = Uuid.randomUuid()
+    val topicIdPartition = new TopicIdPartition(topicId, new TopicPartition(topicName, 0))
+    // Not added to the metadata cache, so the topic ID cannot be resolved to a name.
+    val unknownTopicId = Uuid.randomUuid()
+    val unknownTopicIdPartition = new TopicIdPartition(unknownTopicId, new TopicPartition(null, 0))
+    metadataCache = initializeMetadataCacheWithShareGroupsEnabled()
+    addTopicToMetadataCache(topicName, 1, topicId = topicId)
+    val groupId = "group"
+    val memberId = Uuid.randomUuid().toString
+
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
+      CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
+        topicIdPartition,
+        new ShareFetchResponseData.PartitionData()
+          .setErrorCode(Errors.NONE.code)
+          .setRecords(memoryRecords(10, 0))
+          .setAcquiredRecords(new util.ArrayList(util.List.of(
+            new ShareFetchResponseData.AcquiredRecords()
+              .setFirstOffset(0)
+              .setLastOffset(9)
+              .setDeliveryCount(1)
+          )))
+      ))
+    )
+
+    // The share session holds the partition of the known topic, plus a partition with a null topic name
+    // which is what ShareSession.update caches when a subsequent request adds an unresolved topic ID.
+    val cachedSharePartitions = new ImplicitLinkedHashCollection[CachedSharePartition]
+    cachedSharePartitions.mustAdd(new CachedSharePartition(topicIdPartition, false))
+    cachedSharePartitions.mustAdd(new CachedSharePartition(unknownTopicIdPartition, true))
+
+    when(clientQuotaManager.maybeRecordAndGetThrottleTimeMs(
+      any[Session](), anyString, anyDouble, anyLong)).thenReturn(0)
+
+    val shareFetchRequestData = new ShareFetchRequestData()
+      .setGroupId(groupId)
+      .setMemberId(memberId)
+      .setShareSessionEpoch(1)
+      .setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(
+        new ShareFetchRequestData.FetchTopic()
+          .setTopicId(unknownTopicId)
+          .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+            new ShareFetchRequestData.FetchPartition()
+              .setPartitionIndex(0)
+          ).iterator))
+      ).iterator))
+
+    // With an authorizer, AuthHelper builds a ResourcePattern per topic name.
+    val authorizedTopicNames = mutable.Set[String]()
+    val authorizer = mockAllowAllAuthorizer(authorizedTopicNames)
+
+    val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
+    val request = buildRequest(shareFetchRequest)
+
+    when(sharePartitionManager.newContext(any(), any(), any(), any(), any(), any(), any())).thenReturn(
+      new ShareSessionContext(1, new ShareSession(
+        new ShareSessionKey(groupId, memberId), cachedSharePartitions, 2, request.context.connectionId))
+    )
+
+    kafkaApis = createKafkaApis(authorizer = Option(authorizer))
+    kafkaApis.handleShareFetchRequest(request)
+
+    val response = verifyNoThrottling[ShareFetchResponse](request)
+    assertEquals(Errors.NONE.code, response.data.errorCode)
+    val responses = response.data.responses.asScala
+    assertEquals(2, responses.size)
+
+    val topicResponse = responses.find(_.topicId == topicId).get
+    assertEquals(1, topicResponse.partitions.size)
+    assertEquals(0, topicResponse.partitions.get(0).partitionIndex)
+    assertEquals(Errors.NONE.code, topicResponse.partitions.get(0).errorCode)
+
+    val unknownTopicResponse = responses.find(_.topicId == unknownTopicId).get
+    assertEquals(1, unknownTopicResponse.partitions.size)
+    assertEquals(0, unknownTopicResponse.partitions.get(0).partitionIndex)
+    assertEquals(Errors.UNKNOWN_TOPIC_ID.code, unknownTopicResponse.partitions.get(0).errorCode)
+
+    // Only the known topic is authorized, and only its partition is fetched.
+    assertEquals(Set(topicName), authorizedTopicNames)
+    verify(sharePartitionManager).fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(),
+      ArgumentMatchers.eq(util.List.of(topicIdPartition)))
+  }
+
+  @Test
   def testHandleShareFetchRequestReleaseAcquiredRecordsThrowError(): Unit = {
     val topicName = "foo"
     val topicId = Uuid.randomUuid()
@@ -8134,7 +7898,7 @@ class KafkaApisTest extends Logging {
       new FinalContext()
     )
 
-    when(sharePartitionManager.releaseSession(any(), any())).thenReturn(
+    when(sharePartitionManager.releaseSession(any(), any(), any())).thenReturn(
       CompletableFuture.failedFuture[util.Map[TopicIdPartition, ShareAcknowledgeResponseData.PartitionData]](Errors.UNKNOWN_SERVER_ERROR.exception())
     )
 
@@ -8201,7 +7965,7 @@ class KafkaApisTest extends Logging {
       ))
     )
 
-    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any())
+    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any(), any())
 
     val shareAcknowledgeRequestData = new ShareAcknowledgeRequestData().
       setGroupId(groupId).
@@ -8339,6 +8103,68 @@ class KafkaApisTest extends Logging {
   }
 
   @Test
+  def testHandleShareAcknowledgeRequestUnknownTopicIdWithAuthorizer(): Unit = {
+    val topicName = "foo"
+    val topicId = Uuid.randomUuid()
+    val topicIdPartition = new TopicIdPartition(topicId, new TopicPartition(topicName, 0))
+    // Not added to the metadata cache, so the topic ID cannot be resolved to a name.
+    val unknownTopicId = Uuid.randomUuid()
+    metadataCache = initializeMetadataCacheWithShareGroupsEnabled()
+    addTopicToMetadataCache(topicName, 1, topicId = topicId)
+
+    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any(), any())
+    when(sharePartitionManager.acknowledge(any(), any(), any())).thenReturn(
+      CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareAcknowledgeResponseData.PartitionData](
+        topicIdPartition, new ShareAcknowledgeResponseData.PartitionData().setPartitionIndex(0).setErrorCode(Errors.NONE.code)
+      ))
+    )
+
+    def acknowledgeTopic(id: Uuid): ShareAcknowledgeRequestData.AcknowledgeTopic =
+      new ShareAcknowledgeRequestData.AcknowledgeTopic()
+        .setTopicId(id)
+        .setPartitions(new ShareAcknowledgeRequestData.AcknowledgePartitionCollection(util.List.of(
+          new ShareAcknowledgeRequestData.AcknowledgePartition()
+            .setPartitionIndex(0)
+            .setAcknowledgementBatches(util.List.of(
+              new ShareAcknowledgeRequestData.AcknowledgementBatch()
+                .setFirstOffset(0)
+                .setLastOffset(9)
+                .setAcknowledgeTypes(util.List.of(1.toByte))
+            ))
+        ).iterator))
+
+    val shareAcknowledgeRequestData = new ShareAcknowledgeRequestData()
+      .setGroupId("group")
+      .setMemberId(Uuid.randomUuid().toString)
+      .setShareSessionEpoch(1)
+      .setTopics(new ShareAcknowledgeRequestData.AcknowledgeTopicCollection(
+        util.List.of(acknowledgeTopic(topicId), acknowledgeTopic(unknownTopicId)
+      ).iterator))
+
+    // With an authorizer, AuthHelper builds a ResourcePattern per topic name.
+    val authorizedTopicNames = mutable.Set[String]()
+    val authorizer = mockAllowAllAuthorizer(authorizedTopicNames)
+
+    val shareAcknowledgeRequest = new ShareAcknowledgeRequest.Builder(shareAcknowledgeRequestData).build(ApiKeys.SHARE_ACKNOWLEDGE.latestVersion)
+    val request = buildRequest(shareAcknowledgeRequest)
+
+    kafkaApis = createKafkaApis(authorizer = Option(authorizer))
+    kafkaApis.handleShareAcknowledgeRequest(request)
+
+    val response = verifyNoThrottling[ShareAcknowledgeResponse](request)
+    assertEquals(Errors.NONE.code, response.data.errorCode)
+    val responses = response.data.responses
+    assertEquals(2, responses.size)
+    assertEquals(Errors.NONE.code, responses.find(topicId).partitions.get(0).errorCode)
+    assertEquals(Errors.UNKNOWN_TOPIC_ID.code, responses.find(unknownTopicId).partitions.get(0).errorCode)
+
+    // Only the partition of the known topic is acknowledged, and only its partition is fetched.
+    assertEquals(Set(topicName), authorizedTopicNames)
+    verify(sharePartitionManager).acknowledge(any(), any(), ArgumentMatchers.eq(util.Map.of(topicIdPartition,
+      util.List.of(new ShareAcknowledgementBatch(0, 9, util.List.of(1.toByte))))))
+  }
+
+  @Test
   def testHandleShareAcknowledgeRequestInvalidRequestOnInitialEpoch(): Unit = {
     val topicName = "foo"
     val topicId = Uuid.randomUuid()
@@ -8350,7 +8176,7 @@ class KafkaApisTest extends Logging {
     when(clientQuotaManager.maybeRecordAndGetThrottleTimeMs(
       any[Session](), anyString, anyDouble, anyLong)).thenReturn(0)
 
-    when(sharePartitionManager.acknowledgeSessionUpdate(any(), any(), any())).thenThrow(
+    when(sharePartitionManager.acknowledgeSessionUpdate(any(), any(), any(), any())).thenThrow(
       Errors.INVALID_SHARE_SESSION_EPOCH.exception
     )
 
@@ -8396,7 +8222,7 @@ class KafkaApisTest extends Logging {
     when(clientQuotaManager.maybeRecordAndGetThrottleTimeMs(
       any[Session](), anyString, anyDouble, anyLong)).thenReturn(0)
 
-    when(sharePartitionManager.acknowledgeSessionUpdate(any(), any(), any())).thenThrow(
+    when(sharePartitionManager.acknowledgeSessionUpdate(any(), any(), any(), any())).thenThrow(
       Errors.SHARE_SESSION_NOT_FOUND.exception
     )
 
@@ -8443,7 +8269,7 @@ class KafkaApisTest extends Logging {
     when(clientQuotaManager.maybeRecordAndGetThrottleTimeMs(
       any[Session](), anyString, anyDouble, anyLong)).thenReturn(0)
 
-    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any())
+    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any(), any())
 
     val shareAcknowledgeRequestData = new ShareAcknowledgeRequestData().
       setGroupId(groupId).
@@ -8500,7 +8326,7 @@ class KafkaApisTest extends Logging {
     when(partition.leaderReplicaIdOpt).thenAnswer(_ => Some(newLeaderId))
     when(partition.getLeaderEpoch).thenAnswer(_ => newLeaderEpoch)
 
-    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any())
+    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any(), any())
 
     when(sharePartitionManager.acknowledge(
       any(),
@@ -8573,7 +8399,7 @@ class KafkaApisTest extends Logging {
       CompletableFuture.failedFuture[util.Map[TopicIdPartition, ShareAcknowledgeResponseData.PartitionData]](Errors.UNKNOWN_SERVER_ERROR.exception())
     )
 
-    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any())
+    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any(), any())
 
     val shareAcknowledgeRequestData = new ShareAcknowledgeRequestData().
       setGroupId(groupId).
@@ -8626,9 +8452,9 @@ class KafkaApisTest extends Logging {
       ))
     )
 
-    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any())
+    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any(), any())
 
-    when(sharePartitionManager.releaseSession(any(), any())).thenReturn(
+    when(sharePartitionManager.releaseSession(any(), any(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareAcknowledgeResponseData.PartitionData](
         new TopicIdPartition(topicId, new TopicPartition(topicName, 0)),
           new ShareAcknowledgeResponseData.PartitionData()
@@ -8695,9 +8521,9 @@ class KafkaApisTest extends Logging {
       ))
     )
 
-    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any())
+    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any(), any())
 
-    when(sharePartitionManager.releaseSession(any(), any())).thenReturn(
+    when(sharePartitionManager.releaseSession(any(), any(), any())).thenReturn(
       CompletableFuture.failedFuture[util.Map[TopicIdPartition, ShareAcknowledgeResponseData.PartitionData]](Errors.UNKNOWN_SERVER_ERROR.exception())
     )
 
@@ -8734,6 +8560,155 @@ class KafkaApisTest extends Logging {
     assertEquals(1, topicResponse.partitions.size())
     assertEquals(partitionIndex, topicResponse.partitions.get(0).partitionIndex)
     assertEquals(Errors.NONE.code, topicResponse.partitions.get(0).errorCode)
+  }
+
+  @Test
+  def testHandleTxnShareAcknowledgeRequest(): Unit = {
+    val foo = new TopicIdPartition(Uuid.randomUuid(), 0, "foo")
+    val bar = new TopicIdPartition(Uuid.randomUuid(), 0, "bar")
+    val unknown = Uuid.randomUuid()
+    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(shareVersion = ShareVersion.SV_3)
+    addTopicToMetadataCache("foo", 2, topicId = foo.topicId)
+    addTopicToMetadataCache("bar", 1, topicId = bar.topicId)
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    authorizeResource(authorizer, AclOperation.READ, ResourceType.GROUP, "group", AuthorizationResult.ALLOWED)
+    authorizeResource(authorizer, AclOperation.WRITE, ResourceType.TRANSACTIONAL_ID, "txn", AuthorizationResult.ALLOWED)
+    authorizeResource(authorizer, AclOperation.READ, ResourceType.TOPIC, "foo", AuthorizationResult.ALLOWED)
+    authorizeResource(authorizer, AclOperation.READ, ResourceType.TOPIC, "bar", AuthorizationResult.DENIED)
+    val foo1 = new TopicIdPartition(foo.topicId, 1, "foo")
+    val staged = new CompletableFuture[util.Map[TopicIdPartition, ShareAcknowledgeResponseData.PartitionData]]()
+    when(sharePartitionManager.acknowledgeTransactional(any(), any(), any(), anyLong, anyShort, any())).thenReturn(staged)
+    val data = txnShareAcknowledgeData(foo.topicId -> Seq(0, 1), bar.topicId -> Seq(0), unknown -> Seq(0))
+    val request = buildRequest(new TxnShareAcknowledgeRequest.Builder(data).build(0))
+
+    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
+    kafkaApis.handleTxnShareAcknowledgeRequest(request)
+    verify(requestChannel, never()).sendResponse(any(), any())
+    staged.complete(util.Map.of(
+      foo, new ShareAcknowledgeResponseData.PartitionData(),
+      foo1, new ShareAcknowledgeResponseData.PartitionData().setPartitionIndex(1)
+        .setErrorCode(Errors.INVALID_RECORD_STATE.code).setErrorMessage("not acquired")))
+
+    val response = verifyNoThrottling[TxnShareAcknowledgeResponse](request).data
+    assertEquals(Errors.NONE.code, response.errorCode)
+    def error(topicId: Uuid, partition: Int): Errors =
+      Errors.forCode(response.responses.find(topicId).partitions.get(partition).errorCode)
+    assertEquals(Errors.NONE, error(foo.topicId, 0))
+    assertEquals(Errors.INVALID_RECORD_STATE, error(foo.topicId, 1))
+    assertEquals("not acquired", response.responses.find(foo.topicId).partitions.get(1).errorMessage)
+    assertEquals(Errors.TOPIC_AUTHORIZATION_FAILED, error(bar.topicId, 0))
+    assertEquals(Errors.UNKNOWN_TOPIC_ID, error(unknown, 0))
+    verify(sharePartitionManager).acknowledgeSessionUpdate("group", data.memberId, 1, request.context.connectionId)
+    val fooPartitions = data.topics.find(foo.topicId).partitions
+    verify(sharePartitionManager).acknowledgeTransactional("group", data.memberId, "txn", 42L, 7.toShort, util.Map.of(
+      foo, fooPartitions.find(0).acknowledgementBatches,
+      foo1, fooPartitions.find(1).acknowledgementBatches))
+  }
+
+  @Test
+  def testHandleTxnShareAcknowledgeRequestRejected(): Unit = {
+    val topicId = Uuid.randomUuid()
+    val duplicatePartition = txnShareAcknowledgeData(topicId -> Seq(0))
+    duplicatePartition.topics.add(duplicatePartition.topics.find(topicId).duplicate)
+    val noBatches = txnShareAcknowledgeData(topicId -> Seq(0))
+    noBatches.topics.find(topicId).partitions.find(0).acknowledgementBatches.clear()
+    val invalidRequests = Seq(
+      duplicatePartition,
+      noBatches,
+      txnShareAcknowledgeData(),
+      txnShareAcknowledgeData(topicId -> Seq(-1)),
+      txnShareAcknowledgeData(topicId -> Seq(0)).setGroupId(null),
+      txnShareAcknowledgeData(topicId -> Seq(0)).setTransactionalId(""),
+      txnShareAcknowledgeData(topicId -> Seq(0)).setProducerId(-1),
+      txnShareAcknowledgeData(topicId -> Seq(0)).setProducerEpoch(-1),
+      txnShareAcknowledgeData(topicId -> Seq(0)).setMemberId(null),
+      txnShareAcknowledgeData(topicId -> Seq(0)).setShareSessionEpoch(ShareRequestMetadata.INITIAL_EPOCH),
+      txnShareAcknowledgeData(topicId -> Seq(0)).setShareSessionEpoch(ShareRequestMetadata.FINAL_EPOCH))
+    invalidRequests.foreach(data => assertTxnShareAcknowledgeRejected(Errors.INVALID_REQUEST, data))
+
+    val valid = txnShareAcknowledgeData(topicId -> Seq(0))
+    assertTxnShareAcknowledgeRejected(Errors.UNSUPPORTED_VERSION, valid, shareVersion = ShareVersion.SV_2)
+
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    authorizeResource(authorizer, AclOperation.READ, ResourceType.GROUP, "group", AuthorizationResult.DENIED)
+    assertTxnShareAcknowledgeRejected(Errors.GROUP_AUTHORIZATION_FAILED, valid, authorizer = Some(authorizer))
+    authorizeResource(authorizer, AclOperation.READ, ResourceType.GROUP, "group", AuthorizationResult.ALLOWED)
+    authorizeResource(authorizer, AclOperation.WRITE, ResourceType.TRANSACTIONAL_ID, "txn", AuthorizationResult.DENIED)
+    assertTxnShareAcknowledgeRejected(Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED, valid, authorizer = Some(authorizer))
+    verify(sharePartitionManager, never()).acknowledgeSessionUpdate(any(), any(), any(), any())
+
+    doThrow(Errors.INVALID_SHARE_SESSION_EPOCH.exception).when(sharePartitionManager)
+      .acknowledgeSessionUpdate(any(), any(), any(), any())
+    assertTxnShareAcknowledgeRejected(Errors.INVALID_SHARE_SESSION_EPOCH, valid)
+  }
+
+  private def assertTxnShareAcknowledgeRejected(
+    expected: Errors,
+    data: TxnShareAcknowledgeRequestData,
+    shareVersion: ShareVersion = ShareVersion.SV_3,
+    authorizer: Option[Authorizer] = None
+  ): Unit = {
+    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(shareVersion = shareVersion)
+    val request = buildRequest(new TxnShareAcknowledgeRequest.Builder(data).build(0))
+    kafkaApis = createKafkaApis(authorizer = authorizer)
+    kafkaApis.handleTxnShareAcknowledgeRequest(request)
+    assertEquals(expected.code, verifyNoThrottling[TxnShareAcknowledgeResponse](request).data.errorCode)
+    verify(sharePartitionManager, never()).acknowledgeTransactional(any(), any(), any(), anyLong, anyShort, any())
+  }
+
+  private def txnShareAcknowledgeData(topics: (Uuid, Seq[Int])*): TxnShareAcknowledgeRequestData = {
+    val data = new TxnShareAcknowledgeRequestData()
+      .setTransactionalId("txn")
+      .setGroupId("group")
+      .setProducerId(42)
+      .setProducerEpoch(7)
+      .setMemberId(Uuid.randomUuid().toString)
+      .setShareSessionEpoch(1)
+    topics.foreach { case (topicId, partitions) =>
+      val topic = new TxnShareAcknowledgeRequestData.TxnAcknowledgeTopic().setTopicId(topicId)
+      partitions.foreach { partition =>
+        topic.partitions.add(new TxnShareAcknowledgeRequestData.TxnAcknowledgePartition()
+          .setPartitionIndex(partition)
+          .setAcknowledgementBatches(new util.ArrayList(util.List.of(new TxnShareAcknowledgeRequestData.AcknowledgementBatch()
+            .setFirstOffset(0)
+            .setLastOffset(9)
+            .setAcquisitionId(Uuid.randomUuid())
+            .setAcknowledgeTypes(util.List.of(AcknowledgeType.ACCEPT.id))))))
+      }
+      data.topics.add(topic)
+    }
+    data
+  }
+
+  @Test
+  def testHandleTxnCompleteRequest(): Unit = {
+    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(shareVersion = ShareVersion.SV_3)
+    val data = new TxnCompleteRequestData().setTransactions(util.List.of(
+      new TxnCompleteRequestData.TxnCompleteTransaction().setTransactionalId("a").setProducerId(42).setProducerEpoch(7),
+      new TxnCompleteRequestData.TxnCompleteTransaction().setTransactionalId("b").setProducerId(43).setProducerEpoch(8)))
+    val request = buildRequest(new TxnCompleteRequest.Builder(data).build(0))
+
+    kafkaApis = createKafkaApis()
+    kafkaApis.handleTxnCompleteRequest(request)
+
+    verify(sharePartitionManager).reconcileTransactionalAcknowledgements(util.Set.of(42L, 43L))
+    val response = verifyNoThrottling[TxnCompleteResponse](request).data
+    assertEquals(Errors.NONE.code, response.errorCode)
+    assertEquals(Seq(("a", 42L, 7.toShort), ("b", 43L, 8.toShort)), response.transactions.asScala.map(transaction =>
+      (transaction.transactionalId, transaction.producerId, transaction.producerEpoch)).toSeq)
+  }
+
+  @Test
+  def testHandleTxnCompleteRequestRequiresClusterAction(): Unit = {
+    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(shareVersion = ShareVersion.SV_3)
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    authorizeResource(authorizer, AclOperation.CLUSTER_ACTION, ResourceType.CLUSTER, Resource.CLUSTER_NAME, AuthorizationResult.DENIED)
+    val request = buildRequest(new TxnCompleteRequest.Builder(new TxnCompleteRequestData()).build(0))
+
+    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
+
+    assertThrows(classOf[ClusterAuthorizationException], () => kafkaApis.handleTxnCompleteRequest(request))
+    verify(sharePartitionManager, never()).reconcileTransactionalAcknowledgements(any())
   }
 
   private def expectedAcquiredRecords(firstOffset: Long, lastOffset: Long, deliveryCount: Int): util.List[AcquiredRecords] = {
@@ -10877,12 +10852,14 @@ class KafkaApisTest extends Logging {
     val listGroupsRequest = new ListGroupsRequestData()
       .setStatesFilter(if (version >= 4) util.List.of("Stable", "Empty") else util.List.of)
       .setTypesFilter(if (version >= 5) util.List.of("classic", "consumer") else util.List.of)
+      .setRequireCommittedOffsets(version >= 6)
 
     val requestChannelRequest = buildRequest(new ListGroupsRequest.Builder(listGroupsRequest).build(version))
 
     val expectedListGroupsRequest = new ListGroupsRequestData()
       .setStatesFilter(if (version >= 4) util.List.of("Stable", "Empty") else util.List.of)
       .setTypesFilter(if (version >= 5) util.List.of("classic", "consumer") else util.List.of)
+      .setRequireCommittedOffsets(version >= 6)
 
     val future = new CompletableFuture[ListGroupsResponseData]()
     when(groupCoordinator.listGroups(
@@ -11222,7 +11199,7 @@ class KafkaApisTest extends Logging {
       callback.accept(util.List.of(new ListOffsetsTopicResponse().setName(tp.topic()).setPartitions(util.List.of(partitionResponse))))
     })
 
-    val listOffsetRequest = ListOffsetsRequest.Builder.forConsumer(true, isolationLevel)
+    val listOffsetRequest = ListOffsetsRequest.Builder.forConsumer(isolationLevel)
       .setTargetTimes(targetTimes).build()
     val request = buildRequest(listOffsetRequest)
     kafkaApis = createKafkaApis()
@@ -11239,25 +11216,11 @@ class KafkaApisTest extends Logging {
     assertEquals(ListOffsetsResponse.UNKNOWN_TIMESTAMP, partitionData.timestamp)
   }
 
-  private def createWriteTxnMarkersRequest(
-    partitions: util.List[TopicPartition],
-    transactionVersion: Short = TransactionVersion.TV_1.featureLevel()
-  ) = {
+  private def createWriteTxnMarkersRequest(partitions: util.List[TopicPartition]) = {
     val writeTxnMarkersRequest = new WriteTxnMarkersRequest.Builder(
-      util.List.of(new TxnMarkerEntry(1, 1.toShort, 0, TransactionResult.COMMIT, partitions, transactionVersion))).build()
+      util.List.of(new TxnMarkerEntry(1, 1.toShort, 0, TransactionResult.COMMIT, partitions, TransactionVersion.TV_1.featureLevel())),
+      ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion)).build()
     (writeTxnMarkersRequest, buildRequest(writeTxnMarkersRequest))
-  }
-
-  private def txnShareAcknowledgePartitionError(
-    response: TxnShareAcknowledgeResponse,
-    topicId: Uuid,
-    partitionIndex: Int
-  ): Short = {
-    response.data.responses.asScala
-      .find(_.topicId == topicId)
-      .flatMap(_.partitions.asScala.find(_.partitionIndex == partitionIndex))
-      .map(_.errorCode)
-      .getOrElse(Errors.UNKNOWN_SERVER_ERROR.code)
   }
 
   private def buildRequest(request: AbstractRequest,
@@ -13195,6 +13158,39 @@ class KafkaApisTest extends Logging {
 
     val expectedResponse = new PushTelemetryResponseData().setErrorCode(Errors.INVALID_REQUEST.code)
     assertEquals(expectedResponse, response.data)
+  }
+
+  @Test
+  def testGetTelemetrySubscriptionsWithoutExporter(): Unit = {
+    val request = buildRequest(new GetTelemetrySubscriptionsRequest.Builder(
+      new GetTelemetrySubscriptionsRequestData(), true).build())
+
+    when(clientMetricsManager.isTelemetryExporterConfigured).thenReturn(false)
+
+    metadataCache = new KRaftMetadataCache(brokerId, () => KRaftVersion.KRAFT_VERSION_0)
+    kafkaApis = createKafkaApis()
+    kafkaApis.handle(request, RequestLocal.noCaching)
+
+    val response = verifyNoThrottling[GetTelemetrySubscriptionsResponse](request)
+
+    assertEquals(Errors.UNSUPPORTED_VERSION.code, response.data.errorCode)
+    verify(clientMetricsManager, never).processGetTelemetrySubscriptionRequest(any[GetTelemetrySubscriptionsRequest](),
+      any[RequestContext]())
+  }
+
+  @Test
+  def testPushTelemetryWithoutExporter(): Unit = {
+    val request = buildRequest(new PushTelemetryRequest.Builder(new PushTelemetryRequestData(), true).build())
+
+    when(clientMetricsManager.isTelemetryExporterConfigured).thenReturn(false)
+
+    metadataCache = new KRaftMetadataCache(brokerId, () => KRaftVersion.KRAFT_VERSION_0)
+    kafkaApis = createKafkaApis()
+    kafkaApis.handle(request, RequestLocal.noCaching)
+    val response = verifyNoThrottling[PushTelemetryResponse](request)
+
+    assertEquals(Errors.UNSUPPORTED_VERSION.code, response.data.errorCode)
+    verify(clientMetricsManager, never).processPushTelemetryRequest(any[PushTelemetryRequest](), any[RequestContext]())
   }
 
   @Test
@@ -15341,7 +15337,7 @@ class KafkaApisTest extends Logging {
     val foo = response.data().responses().find("foo")
     val zoo = response.data().responses().find("zoo")
     assertEquals(topicName1, foo.topicName())
-    assertEquals(topicId1, foo.topicId())
+    assertEquals(Uuid.ZERO_UUID, foo.topicId())
     assertEquals(topicName2, bar.topicName())
     assertEquals(topicId2, bar.topicId())
     assertEquals(topicName3, zoo.topicName())
@@ -15474,7 +15470,7 @@ class KafkaApisTest extends Logging {
 
     val groupId = "group"
 
-    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), any())).thenReturn(
+    when(sharePartitionManager.fetchMessages(any(), any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(
       CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
         new TopicIdPartition(topicId, new TopicPartition(topicName, partitionIndex)),
         new ShareFetchResponseData.PartitionData()
@@ -15618,7 +15614,7 @@ class KafkaApisTest extends Logging {
       ))
     )
 
-    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any())
+    doNothing().when(sharePartitionManager).acknowledgeSessionUpdate(any(), any(), any(), any())
 
     val shareAcknowledgeRequestData = new ShareAcknowledgeRequestData().
       setGroupId(groupId).
@@ -15800,7 +15796,7 @@ class KafkaApisTest extends Logging {
   def getReadShareGroupStateResponse(requestData: ReadShareGroupStateRequestData, configOverrides: Map[String, String] = Map.empty,
                                      verifyNoErr: Boolean = true, authorizer: Authorizer = null,
                                      readStateResult: util.List[ReadShareGroupStateResponseData.ReadStateResult]): ReadShareGroupStateResponse = {
-    val requestChannelRequest = buildRequest(new ReadShareGroupStateRequest.Builder(requestData).build())
+    val requestChannelRequest = buildRequest(new ReadShareGroupStateRequest.Builder(requestData, ApiKeys.READ_SHARE_GROUP_STATE.requestHeaderVersion(ApiKeys.READ_SHARE_GROUP_STATE.latestVersion)).build())
 
     val future = new CompletableFuture[ReadShareGroupStateResponseData]()
     when(shareCoordinator.readState(
@@ -15829,7 +15825,7 @@ class KafkaApisTest extends Logging {
   def getReadShareGroupStateSummaryResponse(requestData: ReadShareGroupStateSummaryRequestData, configOverrides: Map[String, String] = Map.empty,
                                             verifyNoErr: Boolean = true, authorizer: Authorizer = null,
                                             readStateSummaryResult: util.List[ReadShareGroupStateSummaryResponseData.ReadStateSummaryResult]): ReadShareGroupStateSummaryResponse = {
-    val requestChannelRequest = buildRequest(new ReadShareGroupStateSummaryRequest.Builder(requestData).build())
+    val requestChannelRequest = buildRequest(new ReadShareGroupStateSummaryRequest.Builder(requestData, ApiKeys.READ_SHARE_GROUP_STATE_SUMMARY.requestHeaderVersion(ApiKeys.READ_SHARE_GROUP_STATE_SUMMARY.latestVersion)).build())
 
     val future = new CompletableFuture[ReadShareGroupStateSummaryResponseData]()
     when(shareCoordinator.readStateSummary(
@@ -15858,7 +15854,7 @@ class KafkaApisTest extends Logging {
   def getWriteShareGroupStateResponse(requestData: WriteShareGroupStateRequestData, configOverrides: Map[String, String] = Map.empty,
                                       verifyNoErr: Boolean = true, authorizer: Authorizer = null,
                                       writeStateResult: util.List[WriteShareGroupStateResponseData.WriteStateResult]): WriteShareGroupStateResponse = {
-    val requestChannelRequest = buildRequest(new WriteShareGroupStateRequest.Builder(requestData).build())
+    val requestChannelRequest = buildRequest(new WriteShareGroupStateRequest.Builder(requestData, ApiKeys.WRITE_SHARE_GROUP_STATE.requestHeaderVersion(ApiKeys.WRITE_SHARE_GROUP_STATE.latestVersion)).build())
 
     val future = new CompletableFuture[WriteShareGroupStateResponseData]()
     when(shareCoordinator.writeState(
@@ -15887,7 +15883,7 @@ class KafkaApisTest extends Logging {
   def getDeleteShareGroupStateResponse(requestData: DeleteShareGroupStateRequestData, configOverrides: Map[String, String] = Map.empty,
                                        verifyNoErr: Boolean = true, authorizer: Authorizer = null,
                                        deleteStateResult: util.List[DeleteShareGroupStateResponseData.DeleteStateResult]): DeleteShareGroupStateResponse = {
-    val requestChannelRequest = buildRequest(new DeleteShareGroupStateRequest.Builder(requestData).build())
+    val requestChannelRequest = buildRequest(new DeleteShareGroupStateRequest.Builder(requestData, ApiKeys.DELETE_SHARE_GROUP_STATE.requestHeaderVersion(ApiKeys.DELETE_SHARE_GROUP_STATE.latestVersion)).build())
 
     val future = new CompletableFuture[DeleteShareGroupStateResponseData]()
     when(shareCoordinator.deleteState(
@@ -15916,7 +15912,7 @@ class KafkaApisTest extends Logging {
   def getInitializeShareGroupStateResponse(requestData: InitializeShareGroupStateRequestData, configOverrides: Map[String, String] = Map.empty,
                                            verifyNoErr: Boolean = true, authorizer: Authorizer = null,
                                            initStateResult: util.List[InitializeShareGroupStateResponseData.InitializeStateResult]): InitializeShareGroupStateResponse = {
-    val requestChannelRequest = buildRequest(new InitializeShareGroupStateRequest.Builder(requestData).build())
+    val requestChannelRequest = buildRequest(new InitializeShareGroupStateRequest.Builder(requestData, ApiKeys.INITIALIZE_SHARE_GROUP_STATE.requestHeaderVersion(ApiKeys.INITIALIZE_SHARE_GROUP_STATE.latestVersion)).build())
 
     val future = new CompletableFuture[InitializeShareGroupStateResponseData]()
     when(shareCoordinator.initializeState(

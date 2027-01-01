@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.common.protocol;
 
+import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.ApiMessageType;
 import org.apache.kafka.common.message.ApiVersionsResponseData;
 import org.apache.kafka.common.protocol.types.Schema;
@@ -138,10 +139,10 @@ public enum ApiKeys {
     DESCRIBE_SHARE_GROUP_OFFSETS(ApiMessageType.DESCRIBE_SHARE_GROUP_OFFSETS),
     ALTER_SHARE_GROUP_OFFSETS(ApiMessageType.ALTER_SHARE_GROUP_OFFSETS),
     DELETE_SHARE_GROUP_OFFSETS(ApiMessageType.DELETE_SHARE_GROUP_OFFSETS),
-    TXN_SHARE_ACKNOWLEDGE(ApiMessageType.TXN_SHARE_ACKNOWLEDGE),
-    VALIDATE_SHARE_GROUP_MEMBER(ApiMessageType.VALIDATE_SHARE_GROUP_MEMBER, true),
     STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE(ApiMessageType.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE),
-    UNREGISTER_CONTROLLER(ApiMessageType.UNREGISTER_CONTROLLER, false, true);
+    UNREGISTER_CONTROLLER(ApiMessageType.UNREGISTER_CONTROLLER, false, true),
+    TXN_SHARE_ACKNOWLEDGE(ApiMessageType.TXN_SHARE_ACKNOWLEDGE),
+    TXN_COMPLETE(ApiMessageType.TXN_COMPLETE, true);
 
     private static final Map<ApiMessageType.ListenerType, EnumSet<ApiKeys>> APIS_BY_LISTENER =
         new EnumMap<>(ApiMessageType.ListenerType.class);
@@ -247,7 +248,7 @@ public enum ApiKeys {
 
     public boolean isVersionEnabled(short apiVersion, boolean enableUnstableLastVersion) {
         // ApiVersions API is a particular case. The client always send the highest version
-        // that it supports and the server fails back to version 0 if it does not know it.
+        // that it supports and the server falls back to ApiVersionsRequest.FALLBACK_VERSION if it does not know it.
         // Hence, we have to accept any versions here, even unsupported ones.
         if (this == ApiKeys.API_VERSIONS) return true;
 
@@ -306,6 +307,13 @@ public enum ApiKeys {
 
     public short requestHeaderVersion(short apiVersion) {
         return messageType.requestHeaderVersion(apiVersion);
+    }
+
+    public short latestVersionForRequestHeader(short headerVersion) {
+        for (short version = latestVersion(); version >= oldestVersion(); version--) {
+            if (requestHeaderVersion(version) <= headerVersion) return version;
+        }
+        throw new UnsupportedVersionException(this + " has no version using request header v" + headerVersion + " or lower");
     }
 
     public short responseHeaderVersion(short apiVersion) {

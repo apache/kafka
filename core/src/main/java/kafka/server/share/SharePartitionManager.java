@@ -18,6 +18,7 @@ package kafka.server.share;
 
 import kafka.server.ReplicaManager;
 
+import org.apache.kafka.clients.consumer.AcknowledgeType;
 import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.FencedStateEpochException;
@@ -27,9 +28,9 @@ import org.apache.kafka.common.errors.NotLeaderOrFollowerException;
 import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.apache.kafka.common.message.ShareAcknowledgeResponseData;
 import org.apache.kafka.common.message.ShareFetchResponseData.PartitionData;
+import org.apache.kafka.common.message.TxnShareAcknowledgeRequestData.AcknowledgementBatch;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.ShareRequestMetadata;
-import org.apache.kafka.common.requests.TransactionResult;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.internals.ImplicitLinkedHashCollection;
 import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfigProvider;
@@ -48,8 +49,6 @@ import org.apache.kafka.server.share.dlq.ShareGroupDLQManager;
 import org.apache.kafka.server.share.fetch.DelayedShareFetchGroupKey;
 import org.apache.kafka.server.share.fetch.DelayedShareFetchKey;
 import org.apache.kafka.server.share.fetch.DelayedShareFetchPartitionKey;
-import org.apache.kafka.server.share.fetch.PartitionRotateStrategy;
-import org.apache.kafka.server.share.fetch.PartitionRotateStrategy.PartitionRotateMetadata;
 import org.apache.kafka.server.share.fetch.ShareFetch;
 import org.apache.kafka.server.share.metrics.ShareGroupMetrics;
 import org.apache.kafka.server.share.persister.Persister;
@@ -77,6 +76,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -92,6 +92,11 @@ public class SharePartitionManager implements AutoCloseable {
      * The partition cache is used to store the SharePartition objects for each share group topic-partition.
      */
     private final SharePartitionCache partitionCache;
+
+    /**
+     * The acknowledge type of offsets which have no record.
+     */
+    private static final byte GAP = 0;
 
     /**
      * The replica manager is used to fetch messages from the log.
@@ -177,6 +182,8 @@ public class SharePartitionManager implements AutoCloseable {
      * Reference to the DLQ manager implementation.
      */
     private final ShareGroupDLQManager shareGroupDLQManager;
+    private final BooleanSupplier transactionalAcksEnabled;
+    private boolean transactionalAcksActive;
 
     @SuppressWarnings("ParameterNumber")
     public SharePartitionManager(
@@ -195,7 +202,8 @@ public class SharePartitionManager implements AutoCloseable {
         ShareGroupMetrics shareGroupMetrics,
         BrokerTopicStats brokerTopicStats,
         Supplier<Boolean> shareGroupDlqEnableSupplier,
-        ShareGroupDLQManager shareGroupDLQManager
+        ShareGroupDLQManager shareGroupDLQManager,
+        BooleanSupplier transactionalAcksEnabled
     ) {
         this(replicaManager,
             logReader,
@@ -213,7 +221,8 @@ public class SharePartitionManager implements AutoCloseable {
             shareGroupMetrics,
             brokerTopicStats,
             shareGroupDlqEnableSupplier,
-            shareGroupDLQManager
+            shareGroupDLQManager,
+            transactionalAcksEnabled
         );
     }
 
@@ -235,7 +244,8 @@ public class SharePartitionManager implements AutoCloseable {
         ShareGroupMetrics shareGroupMetrics,
         BrokerTopicStats brokerTopicStats,
         Supplier<Boolean> shareGroupDlqEnableSupplier,
-        ShareGroupDLQManager shareGroupDLQManager
+        ShareGroupDLQManager shareGroupDLQManager,
+        BooleanSupplier transactionalAcksEnabled
     ) {
         this(replicaManager,
             logReader,
@@ -255,7 +265,8 @@ public class SharePartitionManager implements AutoCloseable {
             shareGroupMetrics,
             brokerTopicStats,
             shareGroupDlqEnableSupplier,
-            shareGroupDLQManager
+            shareGroupDLQManager,
+            transactionalAcksEnabled
         );
     }
 
@@ -281,6 +292,34 @@ public class SharePartitionManager implements AutoCloseable {
             Supplier<Boolean> shareGroupDlqEnableSupplier,
             ShareGroupDLQManager shareGroupDLQManager
     ) {
+        this(replicaManager, logReader, metadataProvider, delayedRequestNotifier, time, cache, partitionCache,
+            defaultRecordLockDurationMs, timer, maxDeliveryCount, maxInFlightRecords, remoteFetchMaxWaitMs,
+            persister, configProvider, shareGroupMetrics, brokerTopicStats, shareGroupDlqEnableSupplier,
+            shareGroupDLQManager, () -> false);
+    }
+
+    @SuppressWarnings("ParameterNumber")
+    private SharePartitionManager(
+            ReplicaManager replicaManager,
+            LogReader logReader,
+            PartitionMetadataProvider metadataProvider,
+            Consumer<DelayedShareFetchKey> delayedRequestNotifier,
+            Time time,
+            ShareSessionCache cache,
+            SharePartitionCache partitionCache,
+            int defaultRecordLockDurationMs,
+            Timer timer,
+            int maxDeliveryCount,
+            int maxInFlightRecords,
+            long remoteFetchMaxWaitMs,
+            Persister persister,
+            ShareGroupConfigProvider configProvider,
+            ShareGroupMetrics shareGroupMetrics,
+            BrokerTopicStats brokerTopicStats,
+            Supplier<Boolean> shareGroupDlqEnableSupplier,
+            ShareGroupDLQManager shareGroupDLQManager,
+            BooleanSupplier transactionalAcksEnabled
+    ) {
         this.replicaManager = replicaManager;
         this.logReader = logReader;
         this.metadataProvider = metadataProvider;
@@ -300,6 +339,7 @@ public class SharePartitionManager implements AutoCloseable {
         this.cache.registerShareGroupListener(new ShareGroupListenerImpl());
         this.shareGroupDlqEnableSupplier = shareGroupDlqEnableSupplier;
         this.shareGroupDLQManager = shareGroupDLQManager;
+        this.transactionalAcksEnabled = transactionalAcksEnabled;
     }
 
     /**
@@ -310,7 +350,6 @@ public class SharePartitionManager implements AutoCloseable {
      * @param memberId The member id, generated by the group-coordinator, this is used to identify the client.
      * @param shareAcquireMode The share acquire mode from the share fetch request.
      * @param fetchParams The fetch parameters from the share fetch request.
-     * @param sessionEpoch The session epoch for the member.
      * @param maxFetchRecords The maximum number of records to fetch.
      * @param batchSize The number of records per acquired records batch.
      * @param topicIdPartitions The topic partitions to fetch for.
@@ -322,7 +361,6 @@ public class SharePartitionManager implements AutoCloseable {
         String memberId,
         FetchParams fetchParams,
         byte shareAcquireMode,
-        int sessionEpoch,
         int maxFetchRecords,
         int batchSize,
         List<TopicIdPartition> topicIdPartitions
@@ -330,12 +368,8 @@ public class SharePartitionManager implements AutoCloseable {
         log.trace("Fetch request for topicIdPartitions: {} with groupId: {} fetch params: {}",
             topicIdPartitions, groupId, fetchParams);
 
-        List<TopicIdPartition> rotatedTopicIdPartitions = PartitionRotateStrategy
-            .type(PartitionRotateStrategy.StrategyType.ROUND_ROBIN)
-            .rotate(topicIdPartitions, new PartitionRotateMetadata(sessionEpoch));
-
         CompletableFuture<Map<TopicIdPartition, PartitionData>> future = new CompletableFuture<>();
-        processShareFetch(new ShareFetch(fetchParams, groupId, memberId, future, rotatedTopicIdPartitions, shareAcquireMode, batchSize, maxFetchRecords, brokerTopicStats));
+        processShareFetch(new ShareFetch(fetchParams, groupId, memberId, future, topicIdPartitions, shareAcquireMode, batchSize, maxFetchRecords, brokerTopicStats));
 
         return future;
     }
@@ -368,19 +402,12 @@ public class SharePartitionManager implements AutoCloseable {
                 CompletableFuture<Throwable> future = new CompletableFuture<>();
                 sharePartition.acknowledge(memberId, acknowledgePartitionBatches).whenComplete((result, throwable) -> {
                     if (throwable != null) {
-                        fencedSharePartitionHandler().accept(sharePartitionKey, throwable);
+                        removeFencedSharePartition(sharePartitionKey, sharePartition, throwable);
                         future.complete(throwable);
                         return;
                     }
-                    acknowledgePartitionBatches.forEach(batch -> {
-                        // Client can either send a single entry in acknowledgeTypes which represents
-                        // the state of the complete batch or can send individual offsets state.
-                        if (batch.acknowledgeTypes().size() == 1) {
-                            shareGroupMetrics.recordAcknowledgement(batch.acknowledgeTypes().get(0), batch.lastOffset() - batch.firstOffset() + 1);
-                        } else {
-                            batch.acknowledgeTypes().forEach(shareGroupMetrics::recordAcknowledgement);
-                        }
-                    });
+                    acknowledgePartitionBatches.forEach(batch ->
+                        recordAcknowledgements(batch.acknowledgeTypes(), batch.lastOffset() - batch.firstOffset() + 1));
                     future.complete(null);
                 });
 
@@ -395,103 +422,208 @@ public class SharePartitionManager implements AutoCloseable {
             }
         });
 
-        // Update the metrics for the topics for which we have received an acknowledgement.
-        topics.forEach(topic -> {
-            brokerTopicStats.allTopicsStats().totalShareAcknowledgementRequestRate().mark();
-            brokerTopicStats.topicStats(topic).totalShareAcknowledgementRequestRate().mark();
-        });
+        recordAcknowledgementRequest(topics);
 
         return mapAcknowledgementFutures(futures, Optional.of(failedShareAcknowledgeMetricsHandler()));
     }
 
-    public CompletableFuture<Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData>> acknowledgeTransactional(
-        String memberId,
-        String groupId,
-        long txnOwnerId,
-        short txnOwnerEpoch,
-        Map<TopicIdPartition, List<ShareAcknowledgementBatch>> acknowledgeTopics
-    ) {
-        log.trace("Txn acknowledge request for topicIdPartitions: {} groupId: {} txnOwnerId={}",
-            acknowledgeTopics.keySet(), groupId, txnOwnerId);
-        Map<TopicIdPartition, CompletableFuture<Throwable>> futures = new HashMap<>();
-        acknowledgeTopics.forEach((topicIdPartition, acknowledgePartitionBatches) -> {
-            SharePartitionKey sharePartitionKey = sharePartitionKey(groupId, topicIdPartition);
-            CompletableFuture<Throwable> future = new CompletableFuture<>();
-            try {
-                initializeSharePartitionForTransactionalAcknowledge(sharePartitionKey)
-                    .whenComplete((sharePartition, initializationThrowable) -> {
-                        // Any throwable escaping this callback would be captured by whenComplete's
-                        // discarded dependent stage, leaving `future` uncompleted forever: the
-                        // TxnShareAcknowledge response would never be sent and the records staged so
-                        // far would leak in TX_PENDING with no acquisition lock timer. Contain it.
-                        try {
-                            if (initializationThrowable != null) {
-                                Throwable throwable = Errors.maybeUnwrapException(initializationThrowable);
-                                fencedSharePartitionHandler().accept(sharePartitionKey, throwable);
-                                future.complete(throwable);
-                                return;
-                            }
-                            sharePartition.stageTxnAcknowledge(memberId, txnOwnerId, txnOwnerEpoch, acknowledgePartitionBatches)
-                                .whenComplete((result, throwable) -> {
-                                    if (throwable != null) {
-                                        throwable = Errors.maybeUnwrapException(throwable);
-                                        fencedSharePartitionHandler().accept(sharePartitionKey, throwable);
-                                    }
-                                    future.complete(throwable);
-                                });
-                        } catch (Throwable throwable) {
-                            log.error("Unexpected error staging transactional acknowledgement for {}",
-                                sharePartitionKey, throwable);
-                            future.complete(throwable);
-                        }
-                    });
-            } catch (Throwable throwable) {
-                futures.put(topicIdPartition, CompletableFuture.completedFuture(throwable));
-                return;
-            }
-            futures.put(topicIdPartition, future);
+    /**
+     * Update the metrics for the topics for which we have received an acknowledgement.
+     */
+    private void recordAcknowledgementRequest(Set<String> topics) {
+        topics.forEach(topic -> {
+            brokerTopicStats.allTopicsStats().totalShareAcknowledgementRequestRate().mark();
+            brokerTopicStats.topicStats(topic).totalShareAcknowledgementRequestRate().mark();
         });
-        return mapAcknowledgementFutures(futures, Optional.empty());
     }
 
-    public CompletableFuture<Void> applyTxnMarker(long txnOwnerId, short txnOwnerEpoch, TransactionResult result) {
-        log.debug("Broadcasting txn marker txnOwnerId={} epoch={} result={}", txnOwnerId, txnOwnerEpoch, result);
-        return CompletableFuture.allOf(partitionCache.values().stream()
-            .map(sp -> sp.applyTxnMarker(txnOwnerId, txnOwnerEpoch, result))
-            .toArray(CompletableFuture[]::new));
-    }
-
-    public void invalidateSharePartitions(Set<SharePartitionKey> sharePartitionKeys) {
-        sharePartitionKeys.forEach(sharePartitionKey ->
-            removeSharePartitionFromCache(sharePartitionKey, partitionCache, metadataProvider, delayedRequestNotifier));
+    private void recordAcknowledgements(List<Byte> acknowledgeTypes, long numOffsets) {
+        // Client can either send a single entry in acknowledgeTypes which represents
+        // the state of the complete batch or can send individual offsets state.
+        if (acknowledgeTypes.size() == 1) {
+            shareGroupMetrics.recordAcknowledgement(acknowledgeTypes.get(0), numOffsets);
+            return;
+        }
+        // Tally the acknowledge types so that each meter is marked once per batch
+        // rather than once per offset. Index 0 is the gap type, which is not recorded.
+        long[] counts = new long[AcknowledgeType.values().length + 1];
+        for (byte ackType : acknowledgeTypes) {
+            counts[ackType]++;
+        }
+        for (byte ackType = 1; ackType < counts.length; ackType++) {
+            if (counts[ackType] > 0) {
+                shareGroupMetrics.recordAcknowledgement(ackType, counts[ackType]);
+            }
+        }
     }
 
     /**
-     * The release session method is used to release the session for the memberId of respective group.
+     * Stages acknowledgements in the transaction of a producer. They take effect when the transaction commits.
+     *
+     * @param groupId The group id, this is used to identify the share group.
+     * @param memberId The member id, generated by the group-coordinator, this is used to identify the client.
+     * @param transactionalId The transactional id of the producer.
+     * @param producerId The producer id.
+     * @param producerEpoch The producer epoch.
+     * @param acknowledgeTopics The acknowledge topics and their corresponding acknowledge batches.
+     *
+     * @return A future that will be completed with the result of each partition once the acknowledgements are durable.
+     */
+    public CompletableFuture<Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData>> acknowledgeTransactional(
+        String groupId,
+        String memberId,
+        String transactionalId,
+        long producerId,
+        short producerEpoch,
+        Map<TopicIdPartition, List<AcknowledgementBatch>> acknowledgeTopics
+    ) {
+        Map<TopicIdPartition, CompletableFuture<Throwable>> futures = new HashMap<>();
+        Set<String> topics = new HashSet<>();
+        acknowledgeTopics.forEach((topicIdPartition, batches) -> {
+            topics.add(topicIdPartition.topic());
+            futures.put(topicIdPartition, acknowledgeTransactional(groupId, memberId, topicIdPartition, transactionalId,
+                producerId, producerEpoch, batches)
+                .handle((ignored, failure) -> failure == null ? null : Errors.maybeUnwrapException(failure)));
+        });
+        recordAcknowledgementRequest(topics);
+        return mapAcknowledgementFutures(futures, Optional.of(failedShareAcknowledgeMetricsHandler()));
+    }
+
+    @SuppressWarnings("ParameterNumber")
+    private CompletableFuture<Void> acknowledgeTransactional(
+        String groupId,
+        String memberId,
+        TopicIdPartition topicIdPartition,
+        String transactionalId,
+        long producerId,
+        short producerEpoch,
+        List<AcknowledgementBatch> batches
+    ) {
+        SharePartitionKey key = sharePartitionKey(groupId, topicIdPartition);
+        SharePartition sharePartition = partitionCache.get(key);
+        if (sharePartition == null) {
+            return CompletableFuture.failedFuture(Errors.NOT_LEADER_OR_FOLLOWER.exception());
+        }
+        List<ShareAcknowledgementBatch> gaps = new ArrayList<>();
+        List<AcknowledgementBatch> records = new ArrayList<>();
+        batches.forEach(batch -> splitGaps(batch, gaps, records));
+        if (!gaps.isEmpty()) {
+            // Gaps have no records, so they are not part of the transaction and do not decide its result.
+            CompletableFuture<Void> acknowledgedGaps = sharePartition.acknowledge(memberId, gaps);
+            acknowledgedGaps.whenComplete((ignored, throwable) -> {
+                if (throwable != null) {
+                    log.debug("Failed to acknowledge gaps for share partition with key {}", key, throwable);
+                    removeFencedSharePartition(key, sharePartition, throwable);
+                }
+            });
+            if (records.isEmpty()) {
+                return acknowledgedGaps;
+            }
+        }
+        return sharePartition.acknowledgeTransactional(memberId, transactionalId, producerId, producerEpoch, records)
+            .thenRun(() -> records.forEach(batch ->
+                recordAcknowledgements(batch.acknowledgeTypes(), batch.lastOffset() - batch.firstOffset() + 1)));
+    }
+
+    private static void splitGaps(AcknowledgementBatch batch, List<ShareAcknowledgementBatch> gaps, List<AcknowledgementBatch> records) {
+        List<Byte> types = batch.acknowledgeTypes();
+        long offsets = batch.lastOffset() - batch.firstOffset() + 1;
+        // A malformed batch is refused together with the records.
+        if (!types.contains(GAP) || offsets < 1 || (types.size() != 1 && types.size() != offsets)) {
+            records.add(batch);
+            return;
+        }
+        if (types.size() == 1) {
+            gaps.add(new ShareAcknowledgementBatch(batch.firstOffset(), batch.lastOffset(), types));
+            return;
+        }
+        int start = 0;
+        for (int end = 1; end <= types.size(); end++) {
+            boolean isGap = types.get(start) == GAP;
+            if (end < types.size() && isGap == (types.get(end) == GAP)) continue;
+            long firstOffset = batch.firstOffset() + start;
+            long lastOffset = batch.firstOffset() + end - 1;
+            if (isGap) {
+                gaps.add(new ShareAcknowledgementBatch(firstOffset, lastOffset, List.of(GAP)));
+            } else {
+                records.add(batch.duplicate().setFirstOffset(firstOffset).setLastOffset(lastOffset)
+                    .setAcknowledgeTypes(types.subList(start, end)));
+            }
+            start = end;
+        }
+    }
+
+    /**
+     * Handles the hint that transactions completed on the share coordinator.
+     *
+     * @param completedProducerIds The producer ids of the completed transactions.
+     */
+    public void reconcileTransactionalAcknowledgements(Set<Long> completedProducerIds) {
+        partitionCache.cachedSharePartitionKeys().forEach(key -> {
+            SharePartition partition = partitionCache.get(key);
+            if (partition != null) {
+                partition.reconcileTransactionalAcknowledgements(completedProducerIds);
+            }
+        });
+    }
+
+    /**
+     * The release session method is used to release the session for the memberId of respective group,
+     * if the session was created by the given client connection.
      * The method post removing session also releases acquired records for the respective member.
      * The method returns a future that will be completed with the release response.
      *
      * @param groupId The group id, this is used to identify the share group.
      * @param memberId The member id is used to identify the client.
+     * @param clientConnectionId The client connection id.
      *
      * @return A future that will be completed with the release response.
      */
     public CompletableFuture<Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData>> releaseSession(
         String groupId,
-        String memberId
+        String memberId,
+        String clientConnectionId
     ) {
         log.trace("Release session request for groupId: {}, memberId: {}", groupId, memberId);
-        List<TopicIdPartition> topicIdPartitions = cachedTopicIdPartitionsInShareSession(
-            groupId, memberId);
-        // Remove the share session from the cache.
         ShareSessionKey key = shareSessionKey(groupId, memberId);
-        if (cache.remove(key) == null) {
-            log.error("Share session error for {}: no such share session found", key);
+        ShareSession removedSession = cache.removeIfConnectionMatches(key, clientConnectionId);
+        if (removedSession == null) {
+            log.debug("Share session error for {}: no such share session found for connection {}", key, clientConnectionId);
             return CompletableFuture.failedFuture(Errors.SHARE_SESSION_NOT_FOUND.exception());
-        } else {
-            log.debug("Removed share session with key {}", key);
         }
+        log.debug("Removed share session with key {}", key);
+        return releaseAcquiredRecordsForSession(groupId, memberId, topicIdPartitions(removedSession));
+    }
 
+    /**
+     * Called on a member-leave notification from the share session cache, triggered when a client
+     * connection is detected as disconnected. Unlike {@link #releaseSession(String, String, String)}, the
+     * session (and its acquired records) is only released if the session currently cached for
+     * {@code groupId}/{@code memberId} still belongs to {@code connectionId}. If the member has
+     * already reconnected and established a new session on a different connection, that new session
+     * is left untouched, and nothing is released: the member has not actually left the group.
+     *
+     * @param groupId      The group id, this is used to identify the share group.
+     * @param memberId     The member id is used to identify the client.
+     * @param connectionId The connection id of the disconnected connection that triggered this call.
+     */
+    private void releaseSessionOnMemberLeave(String groupId, String memberId, String connectionId) {
+        ShareSessionKey key = shareSessionKey(groupId, memberId);
+        ShareSession removedSession = cache.removeIfConnectionMatches(key, connectionId);
+        if (removedSession == null) {
+            log.debug("Skipping release for {} on disconnect of connection {} as the session was " +
+                "already replaced or removed, likely due to a reconnect", key, connectionId);
+            return;
+        }
+        log.debug("Removed share session with key {} on disconnect of connection {}", key, connectionId);
+        releaseAcquiredRecordsForSession(groupId, memberId, topicIdPartitions(removedSession));
+    }
+
+    private CompletableFuture<Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData>> releaseAcquiredRecordsForSession(
+        String groupId,
+        String memberId,
+        List<TopicIdPartition> topicIdPartitions
+    ) {
         // Additionally release the acquired records for the respective member.
         if (topicIdPartitions.isEmpty()) {
             return CompletableFuture.completedFuture(Map.of());
@@ -508,7 +640,7 @@ public class SharePartitionManager implements AutoCloseable {
                 CompletableFuture<Throwable> future = new CompletableFuture<>();
                 sharePartition.releaseAcquiredRecords(memberId).whenComplete((result, throwable) -> {
                     if (throwable != null) {
-                        fencedSharePartitionHandler().accept(sharePartitionKey, throwable);
+                        removeFencedSharePartition(sharePartitionKey, sharePartition, throwable);
                         future.complete(throwable);
                         return;
                     }
@@ -593,26 +725,29 @@ public class SharePartitionManager implements AutoCloseable {
         if (isFull(shareSessionEpoch)) {
             ShareSessionKey key = shareSessionKey(groupId, memberId);
             if (shareSessionEpoch == ShareRequestMetadata.FINAL_EPOCH) {
-                if (cache.get(key) == null) {
-                    log.error("Share session error for {}: no such share session found", key);
+                ShareSession shareSession = cache.get(key);
+                if (shareSession == null) {
+                    log.info("Share session error for {}: no such share session found", key);
                     throw Errors.SHARE_SESSION_NOT_FOUND.exception();
                 }
+                throwIfSessionNotOwnedByConnection(shareSession, clientConnectionId);
                 context = new FinalContext();
             } else {
                 if (isAcknowledgeDataPresent) {
-                    log.error("Acknowledge data present in Initial Fetch Request for group {} member {}", groupId, memberId);
+                    log.info("Acknowledge data present in Initial Fetch Request for group {} member {}", groupId, memberId);
                     throw Errors.INVALID_REQUEST.exception();
                 }
+                ImplicitLinkedHashCollection<CachedSharePartition> cachedSharePartitions = new
+                        ImplicitLinkedHashCollection<>(shareFetchData.size());
+                shareFetchData.forEach(topicIdPartition ->
+                    cachedSharePartitions.mustAdd(new CachedSharePartition(topicIdPartition, false)));
                 // The remove and the subsequent create must happen atomically under the cache's lock.
                 ShareSessionKey responseShareSessionKey;
                 synchronized (cache) {
+                    maybeThrowIfConnectionUsedByAnotherSession(key, clientConnectionId);
                     if (cache.remove(key) != null) {
                         log.debug("Removed share session with key {}", key);
                     }
-                    ImplicitLinkedHashCollection<CachedSharePartition> cachedSharePartitions = new
-                            ImplicitLinkedHashCollection<>(shareFetchData.size());
-                    shareFetchData.forEach(topicIdPartition ->
-                        cachedSharePartitions.mustAdd(new CachedSharePartition(topicIdPartition, false)));
                     responseShareSessionKey = cache.maybeCreateSession(groupId, memberId,
                         cachedSharePartitions, clientConnectionId);
                 }
@@ -632,9 +767,10 @@ public class SharePartitionManager implements AutoCloseable {
                 ShareSessionKey key = shareSessionKey(groupId, memberId);
                 ShareSession shareSession = cache.get(key);
                 if (shareSession == null) {
-                    log.error("Share session error for {}: no such share session found", key);
+                    log.info("Share session error for {}: no such share session found", key);
                     throw Errors.SHARE_SESSION_NOT_FOUND.exception();
                 }
+                throwIfSessionNotOwnedByConnection(shareSession, clientConnectionId);
                 if (shareSession.epoch != shareSessionEpoch) {
                     log.debug("Share session error for {}: expected epoch {}, but got {} instead", key,
                             shareSession.epoch, shareSessionEpoch);
@@ -662,8 +798,9 @@ public class SharePartitionManager implements AutoCloseable {
      * @param groupId The group id in the share fetch request.
      * @param memberId The member id in the share fetch request.
      * @param shareSessionEpoch The epoch of share session utilized in the share fetch request.
+     * @param clientConnectionId The client connection id.
      */
-    public void acknowledgeSessionUpdate(String groupId, String memberId, int shareSessionEpoch) {
+    public void acknowledgeSessionUpdate(String groupId, String memberId, int shareSessionEpoch, String clientConnectionId) {
         if (shareSessionEpoch == ShareRequestMetadata.INITIAL_EPOCH) {
             // ShareAcknowledge Request cannot have epoch as INITIAL_EPOCH (0)
             throw Errors.INVALID_SHARE_SESSION_EPOCH.exception();
@@ -672,9 +809,10 @@ public class SharePartitionManager implements AutoCloseable {
                 ShareSessionKey key = shareSessionKey(groupId, memberId);
                 ShareSession shareSession = cache.get(key);
                 if (shareSession == null) {
-                    log.debug("Share session error for {}: no such share session found", key);
+                    log.info("Share session error for {}: no such share session found", key);
                     throw Errors.SHARE_SESSION_NOT_FOUND.exception();
                 }
+                throwIfSessionNotOwnedByConnection(shareSession, clientConnectionId);
 
                 if (shareSessionEpoch == ShareRequestMetadata.FINAL_EPOCH) {
                     // If the epoch is FINAL_EPOCH, then return. Do not update the cache.
@@ -690,14 +828,29 @@ public class SharePartitionManager implements AutoCloseable {
         }
     }
 
+    private void throwIfSessionNotOwnedByConnection(ShareSession shareSession, String clientConnectionId) {
+        if (!shareSession.connectionId().equals(clientConnectionId)) {
+            log.debug("Share session error for {}: the share session belongs to connection {}, but the request came from connection {}",
+                shareSession.key(), shareSession.connectionId(), clientConnectionId);
+            throw Errors.SHARE_SESSION_NOT_FOUND.exception();
+        }
+    }
+
+    private void maybeThrowIfConnectionUsedByAnotherSession(ShareSessionKey key, String clientConnectionId) {
+        ShareSessionKey connectionKey = cache.connectionShareSessionKey(clientConnectionId);
+        if (connectionKey != null && !connectionKey.equals(key)) {
+            log.debug("Share session error for {}: the connection {} is used by share session {}", key, clientConnectionId, connectionKey);
+            throw Errors.SHARE_SESSION_NOT_FOUND.exception();
+        }
+    }
+
     /**
      * The handler for share version feature metadata changes.
      * @param shareVersion the new share version feature
      */
     public void onShareVersionToggle(ShareVersion shareVersion) {
-        // Clear the cache and remove all share partitions from the cache if the share version does
-        // not support share groups.
-        if (!shareVersion.supportsShareGroups()) {
+        boolean transactionalAcks = shareVersion.supportsTransactionalAcknowledgements();
+        if (!shareVersion.supportsShareGroups() || transactionalAcks != transactionalAcksActive) {
             cache.removeAllSessions();
             Set<SharePartitionKey> sharePartitionKeys = partitionCache.cachedSharePartitionKeys();
             // Remove all share partitions from partition cache.
@@ -705,27 +858,23 @@ public class SharePartitionManager implements AutoCloseable {
                 removeSharePartitionFromCache(sharePartitionKey, partitionCache, metadataProvider, delayedRequestNotifier)
             );
         }
+        transactionalAcksActive = transactionalAcks;
     }
 
-    /**
-     * The cachedTopicIdPartitionsInShareSession method is used to get the cached topic-partitions in the share session.
-     *
-     * @param groupId The group id in the share fetch request.
-     * @param memberId The member id in the share fetch request.
-     *
-     * @return The list of cached topic-partitions in the share session if present, otherwise an empty list.
-     */
     // Visible for testing.
-    List<TopicIdPartition> cachedTopicIdPartitionsInShareSession(String groupId, String memberId) {
-        ShareSessionKey key = shareSessionKey(groupId, memberId);
-        ShareSession shareSession = cache.get(key);
-        if (shareSession == null) {
-            return List.of();
-        }
+    public ShareSessionCache shareSessionCache() {
+        return cache;
+    }
+
+    private static List<TopicIdPartition> topicIdPartitions(ShareSession shareSession) {
         List<TopicIdPartition> cachedTopicIdPartitions = new ArrayList<>();
-        shareSession.partitionMap().forEach(cachedSharePartition -> cachedTopicIdPartitions.add(
-            new TopicIdPartition(cachedSharePartition.topicId(), new TopicPartition(cachedSharePartition.topic(), cachedSharePartition.partition()
-            ))));
+        // The partition map may be concurrently modified by a share fetch request for the same session,
+        // hence hold the session lock while iterating, as done by every other reader of the partition map.
+        synchronized (shareSession) {
+            shareSession.partitionMap().forEach(cachedSharePartition -> cachedTopicIdPartitions.add(
+                new TopicIdPartition(cachedSharePartition.topicId(), new TopicPartition(cachedSharePartition.topic(), cachedSharePartition.partition()
+                ))));
+        }
         return cachedTopicIdPartitions;
     }
 
@@ -789,15 +938,10 @@ public class SharePartitionManager implements AutoCloseable {
             delayedShareFetchWatchKeys.add(new DelayedShareFetchPartitionKey(topicIdPartition.topicId(), topicIdPartition.partition()));
 
             CompletableFuture<Void> initializationFuture = sharePartition.maybeInitialize();
-            if (initializationFuture.isDone() && !initializationFuture.isCompletedExceptionally()
-                && sharePartition.hasPendingTransactionalRecords()) {
-                initializationFuture = sharePartition.refreshTransactionalState();
-            }
             final boolean initialized = initializationFuture.isDone();
-            final SharePartition initializedSharePartition = sharePartition;
             initializationFuture.whenComplete((result, throwable) -> {
                 if (throwable != null) {
-                    handleInitializationException(sharePartitionKey, shareFetch, throwable);
+                    handleInitializationException(sharePartitionKey, sharePartition, shareFetch, throwable);
                 }
                 // Though the share partition is initialized asynchronously, but if already initialized or
                 // errored then future should be completed immediately. If the initialization is not completed
@@ -805,11 +949,11 @@ public class SharePartitionManager implements AutoCloseable {
                 // is initialized. Hence, trigger the completion of all pending delayed share fetch requests
                 // for the share partition.
                 if (!initialized) {
-                    shareGroupMetrics.partitionLoadTime(initializedSharePartition.loadStartTimeMs());
+                    shareGroupMetrics.partitionLoadTime(sharePartition.loadStartTimeMs());
                     delayedRequestNotifier.accept(delayedShareFetchKey);
                 }
             });
-            sharePartitions.put(topicIdPartition, initializedSharePartition);
+            sharePartitions.put(topicIdPartition, sharePartition);
         }
 
         // Update the metrics for the topics for which we have received a share fetch request.
@@ -829,13 +973,6 @@ public class SharePartitionManager implements AutoCloseable {
         // The request will be added irrespective of whether the share partition is initialized or not.
         // Once the share partition is initialized, the delayed share fetch will be completed.
         addDelayedShareFetch(new DelayedShareFetch(shareFetch, replicaManager, logReader, metadataProvider, fencedSharePartitionHandler(), sharePartitions, shareGroupMetrics, time, remoteFetchMaxWaitMs), delayedShareFetchWatchKeys);
-    }
-
-    private CompletableFuture<SharePartition> initializeSharePartitionForTransactionalAcknowledge(
-        SharePartitionKey sharePartitionKey
-    ) {
-        SharePartition sharePartition = getOrCreateSharePartition(sharePartitionKey);
-        return sharePartition.maybeInitialize().thenApply(ignored -> sharePartition);
     }
 
     private SharePartition getOrCreateSharePartition(SharePartitionKey sharePartitionKey) {
@@ -863,13 +1000,15 @@ public class SharePartitionManager implements AutoCloseable {
                             configProvider,
                             listener,
                             shareGroupDlqEnableSupplier,
-                            shareGroupDLQManager
+                            shareGroupDLQManager,
+                            transactionalAcksEnabled
                     );
                 });
     }
 
     private void handleInitializationException(
             SharePartitionKey sharePartitionKey,
+            SharePartition sharePartition,
             ShareFetch shareFetch,
             Throwable throwable) {
         if (throwable instanceof LeaderNotAvailableException) {
@@ -880,8 +1019,9 @@ public class SharePartitionManager implements AutoCloseable {
             return;
         }
 
-        // Remove the partition from the cache as it's failed to initialize.
-        removeSharePartitionFromCache(sharePartitionKey, partitionCache, metadataProvider, delayedRequestNotifier);
+        // Remove the partition from the cache as it's failed to initialize. The cache can already hold a newer instance.
+        closeRemovedSharePartition(sharePartitionKey, partitionCache.remove(sharePartitionKey, sharePartition),
+            metadataProvider, delayedRequestNotifier);
         // The partition initialization failed, so add the partition to the erroneous partitions.
         log.debug("Error initializing share partition with key {}", sharePartitionKey, throwable);
         shareFetch.addErroneous(sharePartitionKey.topicIdPartition(), throwable);
@@ -895,8 +1035,7 @@ public class SharePartitionManager implements AutoCloseable {
      */
     private BiConsumer<SharePartitionKey, Throwable> fencedSharePartitionHandler() {
         return (sharePartitionKey, throwable) -> {
-            if (throwable instanceof NotLeaderOrFollowerException || throwable instanceof FencedStateEpochException ||
-                throwable instanceof GroupIdNotFoundException || throwable instanceof UnknownTopicOrPartitionException) {
+            if (isFenced(throwable)) {
                 log.info("The share partition with key {} is fenced: {}", sharePartitionKey, throwable.getMessage());
                 // The share partition is fenced hence remove the partition from map and let the client retry.
                 // But surface the error to the client so client might take some action i.e. re-fetch
@@ -904,6 +1043,23 @@ public class SharePartitionManager implements AutoCloseable {
                 removeSharePartitionFromCache(sharePartitionKey, partitionCache, metadataProvider, delayedRequestNotifier);
             }
         };
+    }
+
+    /**
+     * Handles the failure of a state write. The write can outlive its share partition, so a newer instance for the
+     * same key is left in the cache.
+     */
+    private void removeFencedSharePartition(SharePartitionKey sharePartitionKey, SharePartition sharePartition, Throwable throwable) {
+        if (isFenced(throwable)) {
+            log.info("The share partition with key {} is fenced: {}", sharePartitionKey, throwable.getMessage());
+            closeRemovedSharePartition(sharePartitionKey, partitionCache.remove(sharePartitionKey, sharePartition),
+                metadataProvider, delayedRequestNotifier);
+        }
+    }
+
+    private static boolean isFenced(Throwable throwable) {
+        return throwable instanceof NotLeaderOrFollowerException || throwable instanceof FencedStateEpochException ||
+            throwable instanceof GroupIdNotFoundException || throwable instanceof UnknownTopicOrPartitionException;
     }
 
     private SharePartitionKey sharePartitionKey(String groupId, TopicIdPartition topicIdPartition) {
@@ -923,7 +1079,15 @@ public class SharePartitionManager implements AutoCloseable {
         PartitionMetadataProvider metadataProvider,
         Consumer<DelayedShareFetchKey> delayedRequestNotifier
     ) {
-        SharePartition sharePartition = partitionCache.remove(sharePartitionKey);
+        closeRemovedSharePartition(sharePartitionKey, partitionCache.remove(sharePartitionKey), metadataProvider, delayedRequestNotifier);
+    }
+
+    private static void closeRemovedSharePartition(
+        SharePartitionKey sharePartitionKey,
+        SharePartition sharePartition,
+        PartitionMetadataProvider metadataProvider,
+        Consumer<DelayedShareFetchKey> delayedRequestNotifier
+    ) {
         if (sharePartition != null) {
             sharePartition.markFenced();
             metadataProvider.removePartitionListener(sharePartitionKey.topicIdPartition(), sharePartition.listener());
@@ -996,6 +1160,15 @@ public class SharePartitionManager implements AutoCloseable {
             onUpdate(topicPartition);
         }
 
+        /**
+         * Invoked when the share partition fenced itself. A newer instance for the same key is left in the cache.
+         */
+        void onFenced(SharePartition sharePartition) {
+            log.info("The share partition with key {} fenced itself", sharePartitionKey);
+            closeRemovedSharePartition(sharePartitionKey, partitionCache.remove(sharePartitionKey, sharePartition),
+                metadataProvider, delayedRequestNotifier);
+        }
+
         private void onUpdate(TopicPartition topicPartition) {
             if (!sharePartitionKey.topicIdPartition().topicPartition().equals(topicPartition)) {
                 log.error("The share partition listener is invoked for the wrong topic-partition: {}, share-partition: {}",
@@ -1013,8 +1186,8 @@ public class SharePartitionManager implements AutoCloseable {
     private class ShareGroupListenerImpl implements ShareGroupListener {
 
         @Override
-        public void onMemberLeave(String groupId, String memberId) {
-            releaseSession(groupId, memberId);
+        public void onMemberLeave(String groupId, String memberId, String connectionId) {
+            releaseSessionOnMemberLeave(groupId, memberId, connectionId);
         }
 
         @Override

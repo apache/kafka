@@ -43,6 +43,11 @@ public class ShareFetchRequest extends AbstractRequest {
             this.data = data;
         }
 
+        public Builder(ShareFetchRequestData data, short oldestAllowedVersion, short latestAllowedVersion) {
+            super(ApiKeys.SHARE_FETCH, oldestAllowedVersion, latestAllowedVersion);
+            this.data = data;
+        }
+
         public static Builder forConsumer(String groupId, ShareRequestMetadata metadata,
                                           int maxWait, int minBytes, int maxBytes, int maxRecords,
                                           int batchSize, byte shareAcquireMode, boolean isRenewAck,
@@ -50,14 +55,8 @@ public class ShareFetchRequest extends AbstractRequest {
                                           Map<TopicIdPartition, List<ShareFetchRequestData.AcknowledgementBatch>> acknowledgementsMap) {
             ShareFetchRequestData data = new ShareFetchRequestData();
             data.setGroupId(groupId);
-            boolean isClosingShareSession = false;
-            if (metadata != null) {
-                data.setMemberId(metadata.memberId().toString());
-                data.setShareSessionEpoch(metadata.epoch());
-                if (metadata.isFinalEpoch()) {
-                    isClosingShareSession = true;
-                }
-            }
+            data.setMemberId(metadata.memberId().toString());
+            data.setShareSessionEpoch(metadata.epoch());
             data.setMaxWaitMs(maxWait);
             data.setMinBytes(minBytes);
             data.setMaxBytes(maxBytes);
@@ -70,7 +69,7 @@ public class ShareFetchRequest extends AbstractRequest {
             ShareFetchRequestData.FetchTopicCollection fetchTopics = new ShareFetchRequestData.FetchTopicCollection();
 
             // First, start by adding the list of topic-partitions we are fetching
-            if (!isClosingShareSession) {
+            if (!metadata.isFinalEpoch()) {
                 for (TopicIdPartition tip : send) {
                     ShareFetchRequestData.FetchTopic fetchTopic = fetchTopics.find(tip.topicId());
                     if (fetchTopic == null) {

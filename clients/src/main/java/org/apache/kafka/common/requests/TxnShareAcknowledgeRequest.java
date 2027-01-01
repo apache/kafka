@@ -23,12 +23,15 @@ import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
 
 public class TxnShareAcknowledgeRequest extends AbstractRequest {
-
     public static class Builder extends AbstractRequest.Builder<TxnShareAcknowledgeRequest> {
-        public final TxnShareAcknowledgeRequestData data;
+        private final TxnShareAcknowledgeRequestData data;
 
         public Builder(TxnShareAcknowledgeRequestData data) {
-            super(ApiKeys.TXN_SHARE_ACKNOWLEDGE);
+            this(data, false);
+        }
+
+        public Builder(TxnShareAcknowledgeRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.TXN_SHARE_ACKNOWLEDGE, enableUnstableLastVersion);
             this.data = data;
         }
 
@@ -56,15 +59,26 @@ public class TxnShareAcknowledgeRequest extends AbstractRequest {
     }
 
     @Override
-    public AbstractResponse getErrorResponse(int throttleTimeMs, Throwable e) {
-        TxnShareAcknowledgeResponseData responseData = new TxnShareAcknowledgeResponseData()
+    public TxnShareAcknowledgeResponse getErrorResponse(int throttleTimeMs, Throwable exception) {
+        Errors error = Errors.forException(exception);
+        TxnShareAcknowledgeResponseData response = new TxnShareAcknowledgeResponseData()
             .setThrottleTimeMs(throttleTimeMs)
-            .setErrorCode(Errors.forException(e).code());
-        return new TxnShareAcknowledgeResponse(responseData);
+            .setErrorCode(error.code())
+            .setErrorMessage(error.message());
+        data.topics().forEach(topic -> {
+            TxnShareAcknowledgeResponseData.TxnShareAcknowledgeTopicResponse result =
+                new TxnShareAcknowledgeResponseData.TxnShareAcknowledgeTopicResponse().setTopicId(topic.topicId());
+            topic.partitions().forEach(partition -> result.partitions().add(
+                new TxnShareAcknowledgeResponseData.TxnShareAcknowledgePartitionResponse()
+                    .setPartitionIndex(partition.partitionIndex())
+                    .setErrorCode(error.code())
+                    .setErrorMessage(error.message())));
+            response.responses().add(result);
+        });
+        return new TxnShareAcknowledgeResponse(response);
     }
 
-    public static TxnShareAcknowledgeRequest parse(Readable buffer, short version) {
-        return new TxnShareAcknowledgeRequest(
-            new TxnShareAcknowledgeRequestData(buffer, version), version);
+    public static TxnShareAcknowledgeRequest parse(Readable readable, short version) {
+        return new TxnShareAcknowledgeRequest(new TxnShareAcknowledgeRequestData(readable, version), version);
     }
 }

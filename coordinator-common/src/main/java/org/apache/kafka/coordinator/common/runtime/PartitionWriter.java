@@ -30,6 +30,22 @@ import java.util.concurrent.CompletableFuture;
  */
 public interface PartitionWriter {
 
+    enum TransactionVerificationMode {
+        VERIFY_ONLY,
+        VERIFY_WITH_ABORTABLE_ERROR,
+        ADD_PARTITION;
+
+        public static TransactionVerificationMode forTxnOffsetCommitVersion(int apiVersion) {
+            if (apiVersion > 4) {
+                return ADD_PARTITION;
+            } else if (apiVersion > 3) {
+                return VERIFY_WITH_ABORTABLE_ERROR;
+            } else {
+                return VERIFY_ONLY;
+            }
+        }
+    }
+
     /**
      * Listener allowing to listen to high watermark changes. This is meant
      * to be used in conjunction with {@link PartitionWriter#append(TopicPartition, VerificationGuard, MemoryRecords, short)}.
@@ -91,22 +107,24 @@ public interface PartitionWriter {
     /**
      * Return the LogConfig of the partition.
      *
-     * @param tp    The partition.
+     * @param tp The partition.
      * @return The LogConfig.
+     * @throws KafkaException If the log of the partition is not available.
      */
     LogConfig config(
         TopicPartition tp
     );
 
     /**
-     * Write records to the partitions.
+     * Write records to the partition.
      *
-     * @param tp                The partition to write records to.
-     * @param verificationGuard The verification guard.
-     * @param records           The MemoryRecords.
+     * @param tp                  The partition to write records to.
+     * @param verificationGuard   The verification guard.
+     * @param records             The MemoryRecords.
      * @param transactionVersion  The transaction version (1 = TV1, 2 = TV2 etc.).
      *                            Use TV_UNKNOWN (-1) for non-transaction writes.
      * @return The log end offset right after the written records.
+     * @throws KafkaException Any KafkaException caught during the operation.
      */
     long append(
         TopicPartition tp,
@@ -122,7 +140,7 @@ public interface PartitionWriter {
      * @param transactionalId   The transactional id.
      * @param producerId        The producer id.
      * @param producerEpoch     The producer epoch.
-     * @param apiVersion        The version of the Request used.
+     * @param mode              The transaction verification behavior.
      * @return A future failed with any error encountered; or the {@link VerificationGuard}
      *         if the transaction required verification and {@link VerificationGuard#SENTINEL}
      *         if it did not.
@@ -133,13 +151,16 @@ public interface PartitionWriter {
         String transactionalId,
         long producerId,
         short producerEpoch,
-        int apiVersion
+        TransactionVerificationMode mode
     ) throws KafkaException;
 
     /**
-     * Delete records from a topic partition until specified offset
-     * @param tp                    The partition to delete records from
-     * @param deleteBeforeOffset    Offset to delete until, starting from the beginning
+     * Delete records from a topic partition until the specified offset.
+     *
+     * @param tp                    The partition to delete records from.
+     * @param deleteBeforeOffset    The offset to delete until, starting from the beginning.
+     * @return A future completed once the records are deleted, or failed with any error
+     *         encountered.
      * @throws KafkaException       Any KafkaException caught during the operation.
      */
     CompletableFuture<Void> deleteRecords(

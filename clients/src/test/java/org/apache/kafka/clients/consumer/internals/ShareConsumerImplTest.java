@@ -31,6 +31,7 @@ import org.apache.kafka.clients.consumer.internals.events.CompletableEventReaper
 import org.apache.kafka.clients.consumer.internals.events.ErrorEvent;
 import org.apache.kafka.clients.consumer.internals.events.ShareAcknowledgeAsyncEvent;
 import org.apache.kafka.clients.consumer.internals.events.ShareAcknowledgeOnCloseEvent;
+import org.apache.kafka.clients.consumer.internals.events.ShareAcknowledgeTransactionalEvent;
 import org.apache.kafka.clients.consumer.internals.events.ShareAcknowledgementCommitCallbackRegistrationEvent;
 import org.apache.kafka.clients.consumer.internals.events.ShareAcknowledgementEvent;
 import org.apache.kafka.clients.consumer.internals.events.ShareFetchEvent;
@@ -39,6 +40,8 @@ import org.apache.kafka.clients.consumer.internals.events.ShareSubscriptionChang
 import org.apache.kafka.clients.consumer.internals.events.ShareUnsubscribeEvent;
 import org.apache.kafka.clients.consumer.internals.events.StopFindCoordinatorOnCloseEvent;
 import org.apache.kafka.clients.consumer.internals.metrics.AsyncConsumerMetrics;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.internals.ShareTransactionParticipant;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Metric;
 import org.apache.kafka.common.MetricName;
@@ -49,13 +52,17 @@ import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.errors.InvalidGroupIdException;
 import org.apache.kafka.common.errors.InvalidRecordStateException;
 import org.apache.kafka.common.errors.InvalidTopicException;
+import org.apache.kafka.common.errors.ProducerFencedException;
+import org.apache.kafka.common.errors.RecordDeserializationException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.serialization.StringDeserializer;
+import org.apache.kafka.common.telemetry.internals.ClientTelemetryReporter;
 import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
@@ -67,9 +74,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
+import org.mockito.internal.stubbing.answers.CallsRealMethods;
 
 import java.time.Duration;
 import java.util.Collections;
@@ -103,14 +113,21 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @SuppressWarnings({"ClassFanOutComplexity", "unchecked"})
 public class ShareConsumerImplTest {
@@ -163,14 +180,14 @@ public class ShareConsumerImplTest {
                 time,
                 (a, b, c, d, e, f, g, h, i) -> applicationEventHandler,
                 a -> backgroundEventReaper,
-                (a, b, c, d, e) -> fetchCollector,
+                (a, b, c, d) -> fetchCollector,
                 acknowledgementEventQueue,
                 backgroundEventQueue
         );
     }
 
     private ShareConsumerImpl<String, String> newConsumer(
-        SubscriptionState subscriptions
+        ShareSubscriptionState subscriptions
     ) {
         return newConsumer(
                 mock(ShareFetchBuffer.class),
@@ -182,7 +199,7 @@ public class ShareConsumerImplTest {
 
     private ShareConsumerImpl<String, String> newConsumer(
             ShareFetchBuffer fetchBuffer,
-            SubscriptionState subscriptions,
+            ShareSubscriptionState subscriptions,
             String groupId,
             String clientId,
             String acknowledgementMode
@@ -215,7 +232,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testSuccessfulStartupShutdown() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         completeShareAcknowledgeOnCloseApplicationEventSuccessfully();
@@ -253,7 +270,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testWakeupBeforeCallingPoll() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         final String topicName = "foo";
@@ -271,7 +288,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testControlRecordsOnEmptyFetch() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         // Set up subscription
@@ -308,7 +325,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testWakeupAfterEmptyFetch() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         final String topicName = "foo";
@@ -327,7 +344,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testWakeupAfterNonEmptyFetch() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         final String topicName = "foo";
@@ -354,7 +371,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testFailOnClosedConsumer() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         completeShareAcknowledgeOnCloseApplicationEventSuccessfully();
@@ -368,7 +385,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testShouldSendOneShareFetchEventPerPoll() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         // Set up test data
@@ -393,8 +410,42 @@ public class ShareConsumerImplTest {
     }
 
     @Test
+    public void testAcknowledgementsSentWhenFetchCollectorThrows() {
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
+        consumer = newConsumer(subscriptions);
+
+        String topic = "test-topic";
+        TopicIdPartition tip = new TopicIdPartition(Uuid.randomUuid(), 0, topic);
+        ShareInFlightBatch<String, String> batch = new ShareInFlightBatch<>(0, tip, DEFAULT_ACQUISITION_LOCK_TIMEOUT_MS);
+        batch.addRecord(new ConsumerRecord<>(topic, 0, 0, "key1", "value1"));
+        batch.addRecord(new ConsumerRecord<>(topic, 0, 1, "key2", "value2"));
+
+        // The first fetch returns records, and the second fetch throws an error which was buffered behind them
+        ShareFetch<String, String> firstFetch = ShareFetch.empty();
+        firstFetch.add(tip, batch);
+        doReturn(firstFetch)
+            .doThrow(new TopicAuthorizationException(Set.of("other-topic")))
+            .when(fetchCollector)
+            .collect(any(ShareFetchBuffer.class));
+
+        List<String> topics = List.of(topic);
+        completeShareSubscriptionChangeApplicationEventSuccessfully(subscriptions, topics);
+        consumer.subscribe(topics);
+
+        assertEquals(2, consumer.poll(Duration.ofMillis(100)).count());
+
+        // The second poll implicitly acknowledges the records and then throws. The acknowledgments must still be sent.
+        assertThrows(TopicAuthorizationException.class, () -> consumer.poll(Duration.ofMillis(100)));
+        verify(applicationEventHandler, times(1)).add(argThat(event ->
+            event instanceof ShareAcknowledgeAsyncEvent &&
+                ((ShareAcknowledgeAsyncEvent) event).acknowledgementsMap().get(tip) != null &&
+                ((ShareAcknowledgeAsyncEvent) event).acknowledgementsMap().get(tip).acknowledgements().size() == 2));
+        verify(applicationEventHandler, never()).add(argThat(event -> event instanceof ShareFetchEvent));
+    }
+
+    @Test
     public void testUnsubscribeWithTopicAuthorizationException() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         backgroundEventQueue.add(new ErrorEvent(new TopicAuthorizationException(Set.of("test-topic"))));
@@ -405,7 +456,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testCloseWithInvalidTopicException() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         backgroundEventQueue.add(new ErrorEvent(new InvalidTopicException(Set.of("!test-topic"))));
@@ -414,9 +465,225 @@ public class ShareConsumerImplTest {
     }
 
     @Test
+    public void testTransactionalModeRequiresProviderAndProducerOwnsCommit() {
+        consumer = newConsumer(mock(ShareFetchBuffer.class), new ShareSubscriptionState(new LogContext()), "group-id", "client-id", "transactional");
+        assertThrows(IllegalStateException.class, () -> consumer.poll(Duration.ZERO));
+        assertThrows(IllegalStateException.class, consumer::commitAsync);
+        assertThrows(IllegalStateException.class, consumer::commitSync);
+    }
+
+    @Test
+    public void testTransactionalModeReservesExactRecordAndBlocksNextPollUntilFinalOutcome() {
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
+        consumer = newConsumer(mock(ShareFetchBuffer.class), subscriptions, "group-id", "client-id", "transactional");
+        KafkaProducer<?, ?> producer = mock(KafkaProducer.class);
+        ShareTransactionParticipant.Registration registration = mock(ShareTransactionParticipant.Registration.class);
+        ShareTransactionParticipant.Reservation reservation = mock(ShareTransactionParticipant.Reservation.class);
+        ShareTransactionParticipant.TransactionContext transaction = mock(ShareTransactionParticipant.TransactionContext.class);
+        AtomicReference<ShareTransactionParticipant> participant = new AtomicReference<>();
+        doAnswer(invocation -> {
+            participant.set(invocation.getArgument(0));
+            return registration;
+        }).when(producer).registerShareTransactionParticipant(any());
+        doReturn(reservation).when(registration).reserve();
+        doReturn(transaction).when(reservation).transaction();
+        consumer.setTransactionContextProvider(producer);
+        String topic = "transactional-input";
+        TopicIdPartition partition = new TopicIdPartition(Uuid.randomUuid(), 0, topic);
+        ShareInFlightBatch<String, String> batch = new ShareInFlightBatch<>(0, partition, Optional.empty(), Uuid.randomUuid());
+        ConsumerRecord<String, String> record = new ConsumerRecord<>(topic, 0, 0L, "key", "value");
+        batch.addRecord(record, Uuid.randomUuid());
+        ShareFetch<String, String> fetch = ShareFetch.empty();
+        fetch.add(partition, batch);
+        doReturn(fetch).doReturn(ShareFetch.empty()).when(fetchCollector).collect(any(ShareFetchBuffer.class));
+        completeShareSubscriptionChangeApplicationEventSuccessfully(subscriptions, List.of(topic));
+        consumer.subscribe(List.of(topic));
+        assertEquals(1, consumer.poll(Duration.ofMillis(100)).count());
+        assertThrows(IllegalArgumentException.class, () -> consumer.acknowledge(record, AcknowledgeType.RELEASE));
+        assertThrows(IllegalStateException.class, () -> consumer.acknowledge(new ConsumerRecord<>(topic, 0, 0L, "key", "value")));
+        consumer.acknowledge(record);
+        verify(reservation).complete();
+        assertTrue(fetch.takeAcknowledgedRecords().isEmpty());
+        assertThrows(IllegalStateException.class, () -> consumer.poll(Duration.ZERO));
+        CompletableFuture<Void> stage = participant.get().stage(transaction);
+        verify(applicationEventHandler).add(argThat(event -> event instanceof ShareAcknowledgeTransactionalEvent));
+        assertFalse(stage.isDone());
+        assertThrows(IllegalStateException.class, () -> consumer.poll(Duration.ZERO));
+        participant.get().complete(transaction, ShareTransactionParticipant.Outcome.COMMITTED, null);
+        assertFalse(batch.hasTransactionalAcknowledgements());
+        assertDoesNotThrow(() -> consumer.poll(Duration.ZERO));
+    }
+
+    @Test
+    public void testTransactionalModeRequiresRecordLimitAcquisition() {
+        Properties properties = requiredConsumerPropertiesAndGroupId("group-id");
+        properties.put(ConsumerConfig.SHARE_ACKNOWLEDGEMENT_MODE_CONFIG, "transactional");
+        properties.put(ConsumerConfig.SHARE_ACQUIRE_MODE_CONFIG, "batch_optimized");
+        KafkaException e = assertThrows(KafkaException.class, () -> newConsumer(shareConsumerConfig(properties)));
+        assertInstanceOf(IllegalArgumentException.class, e.getCause());
+        properties.put(ConsumerConfig.SHARE_ACQUIRE_MODE_CONFIG, "RECORD_LIMIT");
+        consumer = assertDoesNotThrow(() -> newConsumer(shareConsumerConfig(properties)));
+    }
+
+    private static ConsumerConfig shareConsumerConfig(Properties properties) {
+        return new ConsumerConfig(properties) {
+            @Override
+            protected void checkUnsupportedConfigsPostProcess() {
+            }
+        };
+    }
+
+    @Test
+    public void testTransactionalModeContinuesAfterRecordDeserializationException() {
+        TopicIdPartition partition = new TopicIdPartition(Uuid.randomUuid(), 0, "transactional-input");
+        TransactionBinding binding = newTransactionalConsumer(partition);
+        ShareInFlightBatch<String, String> batch = new ShareInFlightBatch<>(0, partition, Optional.empty(), Uuid.randomUuid());
+        batch.addAcknowledgement(0L, AcknowledgeType.RELEASE);
+        ShareFetch<String, String> failedFetch = ShareFetch.empty();
+        failedFetch.add(partition, batch);
+        doThrow(new ShareFetchException(failedFetch, new RecordDeserializationException(
+            RecordDeserializationException.DeserializationExceptionOrigin.VALUE, partition.topicPartition(), 0L, 0L,
+            TimestampType.CREATE_TIME, null, null, null, "poison", null)))
+            .doReturn(ShareFetch.empty()).when(fetchCollector).collect(any(ShareFetchBuffer.class));
+
+        assertThrows(RecordDeserializationException.class, () -> consumer.poll(Duration.ZERO));
+        assertEquals(0, consumer.poll(Duration.ZERO).count());
+        verify(applicationEventHandler).add(argThat(event -> event instanceof ShareFetchEvent &&
+            ((ShareFetchEvent) event).acknowledgementsMap().get(partition).acknowledgements().get(0L) == AcknowledgeType.RELEASE));
+        verify(binding.registration, never()).reserve();
+    }
+
+    @Test
+    public void testTransactionalPollUnitCanUseSeveralTransactions() {
+        TopicIdPartition partition = new TopicIdPartition(Uuid.randomUuid(), 0, "transactional-input");
+        TransactionBinding binding = newTransactionalConsumer(partition);
+        List<ConsumerRecord<String, String>> records = returnRecordsFromNextPoll(partition, 2);
+        assertEquals(2, consumer.poll(Duration.ofMillis(100)).count());
+
+        consumer.acknowledge(records.get(0));
+        assertFalse(binding.participant.stage(binding.transaction).isDone());
+        binding.participant.complete(binding.transaction, ShareTransactionParticipant.Outcome.COMMITTED, null);
+        assertThrows(IllegalStateException.class, () -> consumer.poll(Duration.ZERO));
+
+        binding.beginTransaction(2);
+        consumer.acknowledge(records.get(1), AcknowledgeType.REJECT);
+        assertFalse(binding.participant.stage(binding.transaction).isDone());
+        binding.participant.complete(binding.transaction, ShareTransactionParticipant.Outcome.COMMITTED, null);
+        assertDoesNotThrow(() -> consumer.poll(Duration.ZERO));
+        verify(applicationEventHandler, times(2)).add(isA(ShareAcknowledgeTransactionalEvent.class));
+    }
+
+    @Test
+    public void testTransactionalAbortReportsOneFailureAndReleasesRecords() {
+        TopicIdPartition partition = new TopicIdPartition(Uuid.randomUuid(), 0, "transactional-input");
+        TransactionBinding binding = newTransactionalConsumer(partition);
+        AcknowledgementCommitCallback callback = mock(AcknowledgementCommitCallback.class);
+        consumer.setAcknowledgementCommitCallback(callback);
+        List<ConsumerRecord<String, String>> records = returnRecordsFromNextPoll(partition, 1);
+        assertEquals(1, consumer.poll(Duration.ofMillis(100)).count());
+
+        consumer.acknowledge(records.get(0));
+        binding.participant.complete(binding.transaction, ShareTransactionParticipant.Outcome.ABORTED, null);
+        verify(applicationEventHandler).add(argThat(event -> event instanceof ShareAcknowledgeAsyncEvent &&
+            ((ShareAcknowledgeAsyncEvent) event).acknowledgementsMap().get(partition).acknowledgements().get(0L) == AcknowledgeType.RELEASE));
+        consumer.poll(Duration.ZERO);
+        verify(callback).onComplete(eq(Map.of(partition, Set.of(0L))), isA(KafkaException.class));
+
+        consumer.setAcknowledgementCommitCallback(null);
+        verify(applicationEventHandler, never()).add(isA(ShareAcknowledgementCommitCallbackRegistrationEvent.class));
+    }
+
+    @Test
+    public void testTransactionContextProviderCanBeReplacedWhenNoTransactionIsPending() {
+        TopicIdPartition partition = new TopicIdPartition(Uuid.randomUuid(), 0, "transactional-input");
+        TransactionBinding first = newTransactionalConsumer(partition);
+        List<ConsumerRecord<String, String>> records = returnRecordsFromNextPoll(partition, 2);
+        assertEquals(2, consumer.poll(Duration.ofMillis(100)).count());
+        consumer.acknowledge(records.get(0));
+
+        TransactionBinding second = new TransactionBinding();
+        assertThrows(IllegalStateException.class, () -> consumer.setTransactionContextProvider(second.producer));
+        verify(second.producer, never()).registerShareTransactionParticipant(any());
+        first.participant.complete(first.transaction, ShareTransactionParticipant.Outcome.UNKNOWN, new ProducerFencedException("fenced"));
+
+        TransactionBinding refused = new TransactionBinding();
+        doThrow(new IllegalStateException("already bound")).when(refused.producer).registerShareTransactionParticipant(any());
+        assertThrows(IllegalStateException.class, () -> consumer.setTransactionContextProvider(refused.producer));
+        verify(first.registration, never()).close();
+
+        consumer.setTransactionContextProvider(second.producer);
+        verify(first.registration).close();
+        consumer.acknowledge(records.get(1));
+        verify(second.reservation).complete();
+        assertFalse(second.participant.stage(second.transaction).isDone());
+    }
+
+    @Test
+    public void testTransactionalCloseSendsInternalAcknowledgements() {
+        TopicIdPartition partition = new TopicIdPartition(Uuid.randomUuid(), 0, "transactional-input");
+        newTransactionalConsumer(partition);
+        ShareInFlightBatch<String, String> batch = new ShareInFlightBatch<>(0, partition, Optional.empty(), Uuid.randomUuid());
+        batch.addRecord(new ConsumerRecord<>(partition.topic(), 0, 1L, "key", "value"), Uuid.randomUuid());
+        batch.addGap(0L);
+        ShareFetch<String, String> fetch = ShareFetch.empty();
+        fetch.add(partition, batch);
+        doReturn(fetch).when(fetchCollector).collect(any(ShareFetchBuffer.class));
+        assertEquals(1, consumer.poll(Duration.ofMillis(100)).count());
+
+        consumer.close(Duration.ZERO);
+        ArgumentCaptor<ShareAcknowledgeOnCloseEvent> event = ArgumentCaptor.forClass(ShareAcknowledgeOnCloseEvent.class);
+        verify(applicationEventHandler).addAndGet(event.capture());
+        assertEquals(Set.of(0L), event.getValue().acknowledgementsMap().get(partition).acknowledgements().getAcknowledgementsTypeMap().keySet());
+    }
+
+    private TransactionBinding newTransactionalConsumer(TopicIdPartition partition) {
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
+        consumer = newConsumer(mock(ShareFetchBuffer.class), subscriptions, "group-id", "client-id", "transactional");
+        TransactionBinding binding = new TransactionBinding();
+        consumer.setTransactionContextProvider(binding.producer);
+        completeShareSubscriptionChangeApplicationEventSuccessfully(subscriptions, List.of(partition.topic()));
+        consumer.subscribe(List.of(partition.topic()));
+        return binding;
+    }
+
+    private List<ConsumerRecord<String, String>> returnRecordsFromNextPoll(TopicIdPartition partition, int count) {
+        ShareInFlightBatch<String, String> batch = new ShareInFlightBatch<>(0, partition, Optional.empty(), Uuid.randomUuid());
+        for (int offset = 0; offset < count; offset++) {
+            batch.addRecord(new ConsumerRecord<>(partition.topic(), partition.partition(), offset, "key", "value"), Uuid.randomUuid());
+        }
+        ShareFetch<String, String> fetch = ShareFetch.empty();
+        fetch.add(partition, batch);
+        doReturn(fetch).doReturn(ShareFetch.empty()).when(fetchCollector).collect(any(ShareFetchBuffer.class));
+        return batch.getInFlightRecords();
+    }
+
+    private static final class TransactionBinding {
+        private final KafkaProducer<?, ?> producer = mock(KafkaProducer.class);
+        private final ShareTransactionParticipant.Registration registration = mock(ShareTransactionParticipant.Registration.class);
+        private final ShareTransactionParticipant.Reservation reservation = mock(ShareTransactionParticipant.Reservation.class);
+        private ShareTransactionParticipant.TransactionContext transaction;
+        private ShareTransactionParticipant participant;
+
+        private TransactionBinding() {
+            doAnswer(invocation -> {
+                participant = invocation.getArgument(0);
+                return registration;
+            }).when(producer).registerShareTransactionParticipant(any());
+            doReturn(reservation).when(registration).reserve();
+            beginTransaction(1);
+        }
+
+        private void beginTransaction(long sequence) {
+            transaction = mock(ShareTransactionParticipant.TransactionContext.class);
+            doReturn(sequence).when(transaction).sequence();
+            doReturn(transaction).when(reservation).transaction();
+        }
+    }
+
+    @Test
     public void testExplicitModeUnacknowledgedRecords() {
         // Set up consumer with explicit acknowledgement mode
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(
                 mock(ShareFetchBuffer.class),
                 subscriptions,
@@ -497,7 +764,7 @@ public class ShareConsumerImplTest {
     @Test
     public void testExplicitModeRenewAndAcknowledgeOnPoll() {
         // Set up consumer with explicit acknowledgement mode
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(
             mock(ShareFetchBuffer.class),
             subscriptions,
@@ -585,7 +852,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testCloseWithTopicAuthorizationException() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         completeShareUnsubscribeApplicationEventSuccessfully(subscriptions);
@@ -594,7 +861,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testStopFindCoordinatorOnClose() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         // Set up the expected successful completion of close events
@@ -613,7 +880,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testVerifyApplicationEventOnShutdown() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         completeShareAcknowledgeOnCloseApplicationEventSuccessfully();
@@ -675,7 +942,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testSubscribeGeneratesEvent() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         String topic = "topic1";
@@ -688,7 +955,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testUnsubscribeGeneratesUnsubscribeEvent() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         completeShareUnsubscribeApplicationEventSuccessfully(subscriptions);
@@ -700,7 +967,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testSubscribeToEmptyListActsAsUnsubscribe() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         completeShareUnsubscribeApplicationEventSuccessfully(subscriptions);
@@ -800,7 +1067,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testEnsurePollEventSentOnConsumerPoll() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         final TopicPartition tp = new TopicPartition("topic", 0);
@@ -830,18 +1097,18 @@ public class ShareConsumerImplTest {
     @Test
     public void testPollDoesNotAddNewSharePollEventWhenOneIsAlreadyInFlight() {
         ShareFetchBuffer fetchBuffer = mock(ShareFetchBuffer.class);
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(fetchBuffer, subscriptions, "group-id", "client-id", "implicit");
 
         TopicPartition tp = new TopicPartition("topic1", 0);
-        subscriptions.assignFromUser(Collections.singleton(tp));
-        subscriptions.seek(tp, 0);
+        subscriptions.subscribe(Collections.singleton(tp.topic()));
+        subscriptions.assignFromSubscribed(Collections.singleton(tp));
 
         // Keep pollForFetches from spinning by making it "wait" and advance MockTime.
         doReturn(100L).when(applicationEventHandler).maximumTimeToWait();
         doAnswer(invocation -> {
             Timer pollTimer = invocation.getArgument(0, Timer.class);
-            ((MockTime) time).sleep(pollTimer.remainingMs());
+            time.sleep(pollTimer.remainingMs());
             return null;
         }).when(fetchBuffer).awaitNotEmpty(any(Timer.class));
 
@@ -861,7 +1128,7 @@ public class ShareConsumerImplTest {
     @ParameterizedTest
     @EnumSource(value = Errors.class, names = {"TOPIC_AUTHORIZATION_FAILED", "GROUP_AUTHORIZATION_FAILED", "INVALID_TOPIC_EXCEPTION"})
     public void testCloseWithBackgroundQueueErrorsAfterUnsubscribe(Errors error) {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         // Complete the acknowledge on close event successfully
@@ -882,6 +1149,66 @@ public class ShareConsumerImplTest {
 
         // Verify that the background queue was processed
         assertTrue(backgroundEventQueue.isEmpty(), "Background queue should be empty after close");
+    }
+
+    @Test
+    public void testClientInstanceId() {
+        final Properties props = requiredConsumerPropertiesAndGroupId("group-id");
+
+        ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
+        clientTelemetryReporter.configure(any());
+
+        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
+            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
+
+            Uuid expectedUuid = Uuid.randomUuid();
+            when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
+
+            consumer = newConsumer(props);
+            assertEquals(expectedUuid, consumer.clientInstanceId());
+        }
+    }
+
+    @Test
+    @SuppressWarnings("removal")
+    public void testClientInstanceIdDeprecated() {
+        final Properties props = requiredConsumerPropertiesAndGroupId("group-id");
+
+        ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
+        clientTelemetryReporter.configure(any());
+
+        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
+            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
+
+            Uuid expectedUuid = Uuid.randomUuid();
+            when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
+
+            consumer = newConsumer(props);
+            assertEquals(expectedUuid, consumer.clientInstanceId(Duration.ofMillis(0)));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("removal")
+    public void testClientInstanceIdInvalidTimeout() {
+        consumer = newConsumer();
+
+        Exception exception = assertThrows(IllegalArgumentException.class, () -> consumer.clientInstanceId(Duration.ofMillis(-1)));
+        assertEquals("The timeout cannot be negative.", exception.getMessage());
+    }
+
+    @Test
+    @SuppressWarnings("removal")
+    public void testClientInstanceIdTelemetryDisabled() {
+        final Properties props = requiredConsumerPropertiesAndGroupId("group-id");
+        props.put(ConsumerConfig.ENABLE_METRICS_PUSH_CONFIG, "false");
+        consumer = newConsumer(props);
+
+        String expectedMessage = "Telemetry is not enabled. Set config `" + ConsumerConfig.ENABLE_METRICS_PUSH_CONFIG + "` to `true`.";
+        Exception exception = assertThrows(IllegalStateException.class, () -> consumer.clientInstanceId());
+        assertEquals(expectedMessage, exception.getMessage());
+        exception = assertThrows(IllegalStateException.class, () -> consumer.clientInstanceId(Duration.ofMillis(0)));
+        assertEquals(expectedMessage, exception.getMessage());
     }
 
     private Properties requiredConsumerPropertiesAndGroupId(final String groupId) {
@@ -1085,16 +1412,16 @@ public class ShareConsumerImplTest {
         assertEquals("No LoginModule found for org.example.InvalidLoginModule", cause.getMessage());
     }
 
-    private void completeShareSubscriptionChangeApplicationEventSuccessfully(SubscriptionState subscriptions, List<String> topics) {
+    private void completeShareSubscriptionChangeApplicationEventSuccessfully(ShareSubscriptionState subscriptions, List<String> topics) {
         doAnswer(invocation -> {
             ShareSubscriptionChangeEvent event = invocation.getArgument(0);
-            subscriptions.subscribeToShareGroup(new HashSet<>(topics));
+            subscriptions.subscribe(new HashSet<>(topics));
             event.future().complete(null);
             return null;
         }).when(applicationEventHandler).addAndGet(ArgumentMatchers.isA(ShareSubscriptionChangeEvent.class));
     }
 
-    private void completeShareUnsubscribeApplicationEventSuccessfully(SubscriptionState subscriptions) {
+    private void completeShareUnsubscribeApplicationEventSuccessfully(ShareSubscriptionState subscriptions) {
         doAnswer(invocation -> {
             ShareUnsubscribeEvent event = invocation.getArgument(0);
             subscriptions.unsubscribe();

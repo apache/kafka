@@ -32,17 +32,21 @@ import org.apache.kafka.common.errors.NotLeaderOrFollowerException;
 import org.apache.kafka.common.errors.UnknownServerException;
 import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.apache.kafka.common.message.FetchResponseData;
+import org.apache.kafka.common.message.ReadShareGroupStateResponseData;
 import org.apache.kafka.common.message.ShareFetchResponseData.AcquiredRecords;
+import org.apache.kafka.common.message.TxnShareAcknowledgeRequestData;
+import org.apache.kafka.common.message.WriteShareGroupStateRequestData;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.internal.ControlRecordType;
 import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
-import org.apache.kafka.common.requests.TransactionResult;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.BufferSupplier;
 import org.apache.kafka.coordinator.group.ShareGroupAutoOffsetResetStrategy;
 import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfigProvider;
 import org.apache.kafka.server.share.PartitionMetadataProvider;
+import org.apache.kafka.server.share.SharePartitionKey;
 import org.apache.kafka.server.share.acknowledge.ShareAcknowledgementBatch;
 import org.apache.kafka.server.share.dlq.ShareGroupDLQManager;
 import org.apache.kafka.server.share.dlq.ShareGroupDLQRecordParameter;
@@ -70,16 +74,16 @@ import org.apache.kafka.server.share.persister.WriteShareGroupStateParameters;
 import org.apache.kafka.server.storage.log.FetchIsolation;
 import org.apache.kafka.server.storage.log.FetchPartitionData;
 import org.apache.kafka.server.util.timer.Timer;
-import org.apache.kafka.storage.internals.log.LogOffsetMetadata;
+import org.apache.kafka.server.util.timer.TimerTask;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
@@ -87,12 +91,14 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.PriorityQueue;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -101,7 +107,7 @@ import java.util.function.Supplier;
  * consumers. The class maintains the state of the records that have been fetched from the leader
  * and are in-flight.
  */
-@SuppressWarnings({"ClassDataAbstractionCoupling", "ClassFanOutComplexity"})
+@SuppressWarnings({"ClassDataAbstractionCoupling", "ClassFanOutComplexity", "JavaNCSS"})
 public class SharePartition implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(SharePartition.class);
@@ -146,17 +152,10 @@ public class SharePartition implements AutoCloseable {
     }
 
     /**
-     * The acknowledgement type byte the client sends for an acquired offset that holds no
-     * non-control record. It has no {@link AcknowledgeType} constant because it is not a
-     * disposition the application can choose.
-     */
-    private static final byte ACKNOWLEDGE_TYPE_GAP = (byte) 0;
-
-    /**
      * To provide static mapping between acknowledgement type bytes to RecordState.
      */
     private static final Map<Byte, RecordState> ACK_TYPE_TO_RECORD_STATE = Map.of(
-        ACKNOWLEDGE_TYPE_GAP, RecordState.ARCHIVED,
+        (byte) 0, RecordState.ARCHIVED,                             // Represents gap
         AcknowledgeType.ACCEPT.id, RecordState.ACKNOWLEDGED,
         AcknowledgeType.RELEASE.id, RecordState.AVAILABLE,
         AcknowledgeType.REJECT.id, RecordState.ARCHIVED
@@ -191,7 +190,6 @@ public class SharePartition implements AutoCloseable {
      * the in-flight records are accessed in a thread-safe manner.
      */
     private final ReadWriteLock lock;
-    private final SharePartitionTxnState txnState;
 
     /**
      * The lock to ensure that the same share partition does not enter a fetch queue
@@ -298,11 +296,6 @@ public class SharePartition implements AutoCloseable {
     private GapWindow persisterReadResultGapWindow;
 
     /**
-     * We maintain the latest fetch offset and its metadata to estimate the minBytes requirement more efficiently.
-     */
-    private final OffsetMetadata fetchOffsetMetadata;
-
-    /**
      * The delayed share fetch key is used to track the delayed share fetch requests that are waiting
      * for the respective share partition.
      */
@@ -348,6 +341,13 @@ public class SharePartition implements AutoCloseable {
      * Reference to the DLQ manager implementation.
      */
     private final ShareGroupDLQManager shareGroupDLQManager;
+    private final BooleanSupplier transactionalAcksEnabled;
+    private final NavigableMap<Long, TransactionalReservation> transactionalReservations = new TreeMap<>();
+    private Uuid stateIncarnationId = Uuid.ZERO_UUID;
+    private Uuid writerGeneration = Uuid.ZERO_UUID;
+    private TimerTask transactionalReconcileTask;
+    private boolean transactionalReadInProgress;
+    private boolean transactionalReadRequested;
 
     @SuppressWarnings("ParameterNumber")
     SharePartition(
@@ -373,6 +373,32 @@ public class SharePartition implements AutoCloseable {
             shareGroupDLQManager);
     }
 
+    @SuppressWarnings("ParameterNumber")
+    SharePartition(
+        String groupId,
+        TopicIdPartition topicIdPartition,
+        int leaderEpoch,
+        int defaultMaxInFlightRecords,
+        int defaultMaxDeliveryCount,
+        int defaultRecordLockDurationMs,
+        Timer timer,
+        Time time,
+        Persister persister,
+        PartitionMetadataProvider metadataProvider,
+        Consumer<DelayedShareFetchKey> delayedRequestNotifier,
+        ShareGroupConfigProvider configProvider,
+        SharePartitionListener listener,
+        Supplier<Boolean> shareGroupDlqEnableSupplier,
+        ShareGroupDLQManager shareGroupDLQManager,
+        BooleanSupplier transactionalAcksEnabled
+    ) {
+        this(groupId, topicIdPartition, leaderEpoch, defaultMaxInFlightRecords, defaultMaxDeliveryCount,
+            defaultRecordLockDurationMs, timer, time, persister, metadataProvider, delayedRequestNotifier,
+            configProvider, SharePartitionState.EMPTY, listener,
+            new SharePartitionMetrics(groupId, topicIdPartition.topic(), topicIdPartition.partition()),
+            shareGroupDlqEnableSupplier, shareGroupDLQManager, transactionalAcksEnabled);
+    }
+
     // Visible for testing
     @SuppressWarnings("ParameterNumber")
     SharePartition(
@@ -394,6 +420,34 @@ public class SharePartition implements AutoCloseable {
         Supplier<Boolean> shareGroupDlqEnableSupplier,
         ShareGroupDLQManager shareGroupDLQManager
     ) {
+        this(groupId, topicIdPartition, leaderEpoch, defaultMaxInFlightRecords, defaultMaxDeliveryCount,
+            defaultRecordLockDurationMs, timer, time, persister, metadataProvider, delayedRequestNotifier,
+            configProvider, sharePartitionState, listener, sharePartitionMetrics, shareGroupDlqEnableSupplier,
+            shareGroupDLQManager, () -> false);
+    }
+
+    // Visible for testing
+    @SuppressWarnings("ParameterNumber")
+    SharePartition(
+        String groupId,
+        TopicIdPartition topicIdPartition,
+        int leaderEpoch,
+        int defaultMaxInFlightRecords,
+        int defaultMaxDeliveryCount,
+        int defaultRecordLockDurationMs,
+        Timer timer,
+        Time time,
+        Persister persister,
+        PartitionMetadataProvider metadataProvider,
+        Consumer<DelayedShareFetchKey> delayedRequestNotifier,
+        ShareGroupConfigProvider configProvider,
+        SharePartitionState sharePartitionState,
+        SharePartitionListener listener,
+        SharePartitionMetrics sharePartitionMetrics,
+        Supplier<Boolean> shareGroupDlqEnableSupplier,
+        ShareGroupDLQManager shareGroupDLQManager,
+        BooleanSupplier transactionalAcksEnabled
+    ) {
         this.groupId = groupId;
         this.topicIdPartition = topicIdPartition;
         this.leaderEpoch = leaderEpoch;
@@ -401,8 +455,6 @@ public class SharePartition implements AutoCloseable {
         this.defaultMaxDeliveryCount = defaultMaxDeliveryCount;
         this.cachedState = new ConcurrentSkipListMap<>();
         this.lock = new ReentrantReadWriteLock();
-        this.txnState = new SharePartitionTxnState(lock, cachedState,
-            () -> partitionState == SharePartitionState.ACTIVE, this::readTransactionalState, this::finishTransactionalRefresh);
         this.findNextFetchOffset = false;
         this.fetchLock = new AtomicReference<>(null);
         this.defaultRecordLockDurationMs = defaultRecordLockDurationMs;
@@ -414,7 +466,6 @@ public class SharePartition implements AutoCloseable {
         this.metadataProvider = metadataProvider;
         this.delayedRequestNotifier = delayedRequestNotifier;
         this.configProvider = configProvider;
-        this.fetchOffsetMetadata = new OffsetMetadata();
         this.delayedShareFetchKey = new DelayedShareFetchGroupKey(groupId, topicIdPartition);
         this.listener = listener;
         this.sharePartitionMetrics = sharePartitionMetrics;
@@ -423,6 +474,625 @@ public class SharePartition implements AutoCloseable {
         this.deliveryCompleteCount = new AtomicInteger(0);
         this.shareGroupDlqEnableSupplier = shareGroupDlqEnableSupplier;
         this.shareGroupDLQManager = shareGroupDLQManager;
+        this.transactionalAcksEnabled = transactionalAcksEnabled;
+    }
+
+    private Uuid nextAcquisitionId() {
+        return transactionalAcksEnabled.getAsBoolean() ? Uuid.randomUuid() : Uuid.ZERO_UUID;
+    }
+
+    private SharePartitionKey sharePartitionKey() {
+        return new SharePartitionKey(groupId, topicIdPartition);
+    }
+
+    private ReadShareGroupStateResponseData.PartitionResult validateTransactionalRead(
+        ReadShareGroupStateResponseData.PartitionResult result
+    ) {
+        if (result == null || result.partition() != topicIdPartition.partition()) {
+            throw new IllegalStateException("Invalid fenced share-state response");
+        }
+        if (result.errorCode() != Errors.NONE.code()) {
+            throw fetchPersisterError(result.errorCode(), result.errorMessage());
+        }
+        return result;
+    }
+
+    private CompletableFuture<Void> initializeTransactionalState() {
+        Uuid newGeneration = Uuid.randomUuid();
+        CompletableFuture<Void> initialized;
+        try {
+            initialized = readFencedState(Uuid.ZERO_UUID, Uuid.ZERO_UUID)
+                .thenApply(this::validateTransactionalRead)
+                .thenCompose(observed -> {
+                    // The claim of an instance that left the cache in the meantime would fence its successor.
+                    throwIfNotInitializing();
+                    return readFencedState(observed.writerGeneration(), newGeneration);
+                })
+                .thenCompose(result -> {
+                    validateTransactionalRead(result);
+                    List<DlqBatch> dlq;
+                    lock.writeLock().lock();
+                    try {
+                        if (partitionState != SharePartitionState.INITIALIZING ||
+                            !newGeneration.equals(result.writerGeneration()) ||
+                            Uuid.ZERO_UUID.equals(result.stateIncarnationId())) {
+                            throw new NotLeaderOrFollowerException("Share-state writer claim was fenced");
+                        }
+                        stateEpoch = result.stateEpoch();
+                        stateIncarnationId = result.stateIncarnationId();
+                        writerGeneration = newGeneration;
+                        dlq = restoreTransactionalCache(result);
+                    } finally {
+                        lock.writeLock().unlock();
+                    }
+                    CompletableFuture<Void> baseline = result.startOffset() == PartitionFactory.UNINITIALIZED_START_OFFSET
+                        ? writeShareGroupState(List.of())
+                        : CompletableFuture.completedFuture(null);
+                    return baseline.thenRun(() -> {
+                        lock.writeLock().lock();
+                        try {
+                            if (partitionState != SharePartitionState.INITIALIZING || !newGeneration.equals(writerGeneration)) {
+                                throw new NotLeaderOrFollowerException("Share-state initialization was fenced");
+                            }
+                            partitionState = SharePartitionState.ACTIVE;
+                            scheduleTransactionalReconciliation();
+                        } finally {
+                            lock.writeLock().unlock();
+                        }
+                        maybeResumeDlqArchiving(dlq);
+                    });
+                });
+        } catch (Throwable error) {
+            initialized = CompletableFuture.failedFuture(error);
+        }
+        return initialized.whenComplete((ignored, error) -> {
+            if (error != null) {
+                lock.writeLock().lock();
+                try {
+                    if (partitionState != SharePartitionState.FENCED) partitionState = SharePartitionState.FAILED;
+                } finally {
+                    lock.writeLock().unlock();
+                }
+            }
+        });
+    }
+
+    private void throwIfNotInitializing() {
+        lock.readLock().lock();
+        try {
+            if (partitionState != SharePartitionState.INITIALIZING) {
+                throw new NotLeaderOrFollowerException("Share-state initialization was fenced");
+            }
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    private CompletableFuture<ReadShareGroupStateResponseData.PartitionResult> readFencedState(Uuid expectedGeneration, Uuid newGeneration) {
+        return mapPersisterError("read", persister.readFencedState(sharePartitionKey(), leaderEpoch, expectedGeneration, newGeneration));
+    }
+
+    /**
+     * The fenced calls fail with the error of the coordinator, whereas clients and the fencing of the share partition
+     * rely on the exceptions of {@link #fetchPersisterError}.
+     */
+    private <T> CompletableFuture<T> mapPersisterError(String operation, CompletableFuture<T> result) {
+        CompletableFuture<T> mapped = new CompletableFuture<>();
+        result.whenComplete((value, failure) -> {
+            if (failure == null) {
+                mapped.complete(value);
+                return;
+            }
+            Throwable cause = Errors.maybeUnwrapException(failure);
+            Errors error = Errors.forException(cause);
+            KafkaException exception = fetchPersisterError(error.code(), cause.getMessage());
+            maybeLogError(String.format("Failed to %s the share group state for share partition: %s-%s due to exception",
+                operation, groupId, topicIdPartition), error, exception);
+            mapped.completeExceptionally(exception);
+        });
+        return mapped;
+    }
+
+    private List<DlqBatch> restoreTransactionalCache(ReadShareGroupStateResponseData.PartitionResult result) {
+        startOffset = startOffsetDuringInitialization(result.startOffset());
+        List<RestoredTransactionalRange> ranges = new ArrayList<>();
+        for (ReadShareGroupStateResponseData.StateBatch batch : result.stateBatches()) {
+            if (batch.lastOffset() >= startOffset) {
+                ranges.add(new RestoredTransactionalRange(Math.max(startOffset, batch.firstOffset()), batch.lastOffset(),
+                    RecordState.forId(batch.deliveryState()), batch.deliveryCount(), null));
+            }
+        }
+        for (ReadShareGroupStateResponseData.PendingTransaction transaction : result.pendingTransactions()) {
+            TransactionalOwner owner = new TransactionalOwner(transaction.transactionalId(),
+                transaction.producerId(), transaction.producerEpoch());
+            for (ReadShareGroupStateResponseData.StateBatch batch : transaction.stateBatches()) {
+                if (batch.firstOffset() < startOffset) {
+                    throw new IllegalStateException("Pending transactional range precedes the source frontier");
+                }
+                overlayTransactionalRange(ranges, new RestoredTransactionalRange(batch.firstOffset(), batch.lastOffset(),
+                    RecordState.forId(batch.deliveryState()), batch.deliveryCount(), owner));
+            }
+        }
+        ranges.sort(Comparator.comparingLong(RestoredTransactionalRange::firstOffset));
+        cachedState.clear();
+        transactionalReservations.clear();
+        deliveryCompleteCount.set(0);
+        List<DlqBatch> dlq = new ArrayList<>();
+        long previousOffset = startOffset - 1;
+        long gapStart = -1;
+        for (RestoredTransactionalRange range : ranges) {
+            if (range.lastOffset() < range.firstOffset() || range.firstOffset() <= previousOffset) {
+                throw new IllegalStateException("Invalid restored share-state ranges");
+            }
+            if (gapStart == -1 && range.firstOffset() > previousOffset + 1) gapStart = previousOffset + 1;
+            previousOffset = range.lastOffset();
+            InFlightBatch batch = new InFlightBatch(timer, time, EMPTY_MEMBER_ID, range.firstOffset(), range.lastOffset(),
+                range.owner() == null ? range.state() : RecordState.ACQUIRED, range.deliveryCount(), null,
+                timeoutHandler, sharePartitionMetrics);
+            cachedState.put(range.firstOffset(), batch);
+            sharePartitionMetrics.recordInFlightBatchMessageCount(range.lastOffset() - range.firstOffset() + 1);
+            if (range.owner() != null) {
+                validateTransactionalTarget(range.state());
+                InFlightState state = batch.startBatchStateTransition(range.state(), DeliveryCountOps.NO_OP,
+                    maxDeliveryCount(), EMPTY_MEMBER_ID, range.state() == RecordState.ARCHIVING);
+                if (state == null) throw new IllegalStateException("Cannot restore transactional transition");
+                transactionalReservations.put(range.firstOffset(), new TransactionalReservation(range.firstOffset(),
+                    range.lastOffset(), range.owner(), Uuid.ZERO_UUID, range.state(), state,
+                    CompletableFuture.completedFuture(null), true));
+            } else if (isStateTerminal(range.state())) {
+                deliveryCompleteCount.addAndGet(Math.toIntExact(range.lastOffset() - range.firstOffset() + 1));
+            } else if (range.state() == RecordState.ARCHIVING) {
+                dlq.add(new DlqBatch(batch::archiveBatch, range.firstOffset(), range.lastOffset(), range.deliveryCount()));
+            }
+        }
+        endOffset = cachedState.isEmpty() ? startOffset : cachedState.lastEntry().getValue().lastOffset();
+        persisterReadResultGapWindow = gapStart < 0 ? null : new GapWindow(endOffset, gapStart);
+        updateFindNextFetchOffset(!cachedState.isEmpty());
+        maybeUpdateCachedStateAndOffsets();
+        return dlq;
+    }
+
+    private void overlayTransactionalRange(List<RestoredTransactionalRange> ranges, RestoredTransactionalRange pending) {
+        List<RestoredTransactionalRange> replaced = new ArrayList<>();
+        for (RestoredTransactionalRange range : ranges) {
+            if (range.lastOffset() < pending.firstOffset() || range.firstOffset() > pending.lastOffset()) {
+                replaced.add(range);
+            } else {
+                if (range.owner() != null || range.state() != RecordState.AVAILABLE) {
+                    throw new IllegalStateException("Conflicting restored transactional ranges");
+                }
+                if (range.firstOffset() < pending.firstOffset()) {
+                    replaced.add(new RestoredTransactionalRange(range.firstOffset(), pending.firstOffset() - 1,
+                        range.state(), range.deliveryCount(), null));
+                }
+                if (range.lastOffset() > pending.lastOffset()) {
+                    replaced.add(new RestoredTransactionalRange(pending.lastOffset() + 1, range.lastOffset(),
+                        range.state(), range.deliveryCount(), null));
+                }
+            }
+        }
+        replaced.add(pending);
+        ranges.clear();
+        ranges.addAll(replaced);
+    }
+
+    private void validateTransactionalTarget(RecordState state) {
+        if (state != RecordState.ACKNOWLEDGED && state != RecordState.ARCHIVING && state != RecordState.ARCHIVED) {
+            throw new InvalidRecordStateException("Invalid transactional acknowledgement disposition");
+        }
+    }
+
+    public CompletableFuture<Void> acknowledgeTransactional(
+        String memberId,
+        String transactionalId,
+        long producerId,
+        short producerEpoch,
+        List<TxnShareAcknowledgeRequestData.AcknowledgementBatch> batches
+    ) {
+        CompletableFuture<Void> persistence = new CompletableFuture<>();
+        Set<CompletableFuture<Void>> dependencies = new LinkedHashSet<>();
+        List<TransactionalCandidate> candidates = new ArrayList<>();
+        List<TransactionalReservation> staged = new ArrayList<>();
+        TransactionalOwner owner = new TransactionalOwner(transactionalId, producerId, producerEpoch);
+        lock.writeLock().lock();
+        try {
+            if (!transactionalAcksEnabled.getAsBoolean() || partitionState != SharePartitionState.ACTIVE ||
+                Uuid.ZERO_UUID.equals(writerGeneration)) {
+                throw new NotLeaderOrFollowerException("Transactional share state is unavailable");
+            }
+            if (memberId == null || memberId.isEmpty() || transactionalId == null || transactionalId.isEmpty()) {
+                throw new InvalidRequestException("Invalid transactional acknowledgement identity or empty request");
+            }
+            if (producerId < 0 || producerEpoch < 0 || batches.isEmpty()) {
+                throw new InvalidRequestException("Invalid transactional acknowledgement identity or empty request");
+            }
+            List<TxnShareAcknowledgeRequestData.AcknowledgementBatch> ordered = new ArrayList<>(batches);
+            ordered.sort(Comparator.comparingLong(TxnShareAcknowledgeRequestData.AcknowledgementBatch::firstOffset));
+            long previousLastOffset = -1;
+            for (TxnShareAcknowledgeRequestData.AcknowledgementBatch batch : ordered) {
+                if (batch.firstOffset() <= previousLastOffset) {
+                    throw new InvalidRequestException("Overlapping transactional acknowledgement ranges");
+                }
+                collectTransactionalCandidates(memberId, owner, batch, candidates, dependencies);
+                previousLastOffset = batch.lastOffset();
+            }
+            for (TransactionalCandidate candidate : candidates) {
+                InFlightState state = candidate.batch() == null
+                    ? candidate.state().startStateTransition(candidate.target(), DeliveryCountOps.NO_OP,
+                        maxDeliveryCount(), EMPTY_MEMBER_ID, candidate.target() == RecordState.ARCHIVING)
+                    : candidate.batch().startBatchStateTransition(candidate.target(), DeliveryCountOps.NO_OP,
+                        maxDeliveryCount(), EMPTY_MEMBER_ID, candidate.target() == RecordState.ARCHIVING);
+                if (state == null) throw new IllegalStateException("Acquisition changed during transactional staging");
+                TransactionalReservation reservation = new TransactionalReservation(candidate.firstOffset(),
+                    candidate.lastOffset(), owner, candidate.acquisitionId(), candidate.target(), state, persistence, false);
+                transactionalReservations.put(reservation.firstOffset, reservation);
+                staged.add(reservation);
+            }
+            if (!staged.isEmpty()) dependencies.add(persistence);
+        } catch (Throwable error) {
+            for (TransactionalReservation reservation : staged) {
+                reservation.state.completeStateTransition(false);
+                transactionalReservations.remove(reservation.firstOffset);
+            }
+            return CompletableFuture.failedFuture(error);
+        } finally {
+            lock.writeLock().unlock();
+        }
+        if (!staged.isEmpty()) persistTransactionalReservations(owner, staged, persistence);
+        return CompletableFuture.allOf(dependencies.toArray(new CompletableFuture<?>[0]));
+    }
+
+    private void collectTransactionalCandidates(
+        String memberId,
+        TransactionalOwner owner,
+        TxnShareAcknowledgeRequestData.AcknowledgementBatch acknowledgement,
+        List<TransactionalCandidate> candidates,
+        Set<CompletableFuture<Void>> dependencies
+    ) {
+        long first = acknowledgement.firstOffset();
+        long last = acknowledgement.lastOffset();
+        List<Byte> types = acknowledgement.acknowledgeTypes();
+        if (first < startOffset || last < first || last > endOffset || acknowledgement.acquisitionId() == null ||
+            Uuid.ZERO_UUID.equals(acknowledgement.acquisitionId())) {
+            throw new InvalidRecordStateException("Transactional acknowledgement does not identify an acquired range");
+        }
+        if (types.size() != 1 && types.size() != last - first + 1) {
+            throw new InvalidRecordStateException("Transactional acknowledgement does not identify an acquired range");
+        }
+        for (long offset = first; offset <= last; offset++) {
+            byte ackType = types.get(types.size() == 1 ? 0 : Math.toIntExact(offset - first));
+            if (ackType != AcknowledgeType.ACCEPT.id && ackType != AcknowledgeType.REJECT.id) {
+                throw new InvalidRequestException("Only ACCEPT and REJECT can be transactionally staged");
+            }
+            RecordState target = recordStateWithDlq(ackType);
+            Map.Entry<Long, TransactionalReservation> held = transactionalReservations.floorEntry(offset);
+            if (held != null && held.getValue().lastOffset >= offset) {
+                TransactionalReservation reservation = held.getValue();
+                if (!owner.equals(reservation.owner) || !acknowledgement.acquisitionId().equals(reservation.acquisitionId) ||
+                    target != reservation.target) {
+                    throw new InvalidRecordStateException("A different transactional acknowledgement is pending");
+                }
+                dependencies.add(reservation.persistence);
+                continue;
+            }
+            Map.Entry<Long, InFlightBatch> entry = cachedState.floorEntry(offset);
+            if (entry == null || entry.getValue().lastOffset() < offset) {
+                throw new InvalidRecordStateException("Offset is not acquired");
+            }
+            InFlightBatch batch = entry.getValue();
+            if (batch.offsetState() == null && offset == batch.firstOffset() && batch.lastOffset() <= last && types.size() == 1) {
+                if (batch.batchState() != RecordState.ACQUIRED || batch.batchHasOngoingStateTransition() ||
+                    !memberId.equals(batch.batchMemberId()) || !acknowledgement.acquisitionId().equals(batch.batchAcquisitionId())) {
+                    throw new InvalidRecordStateException("Member does not own this acquisition");
+                }
+                candidates.add(new TransactionalCandidate(offset, batch.lastOffset(), batch, null,
+                    acknowledgement.acquisitionId(), target));
+                offset = batch.lastOffset();
+            } else {
+                if (batch.offsetState() == null) {
+                    if (batch.batchState() != RecordState.ACQUIRED || batch.batchHasOngoingStateTransition()) {
+                        throw new InvalidRecordStateException("Offset is not acquired");
+                    }
+                    batch.maybeInitializeOffsetStateUpdate();
+                }
+                InFlightState state = batch.offsetState().get(offset);
+                if (state == null || state.state() != RecordState.ACQUIRED || state.hasOngoingStateTransition() ||
+                    !memberId.equals(state.memberId()) || !acknowledgement.acquisitionId().equals(state.acquisitionId())) {
+                    throw new InvalidRecordStateException("Member does not own this acquisition");
+                }
+                candidates.add(new TransactionalCandidate(offset, offset, null, state, acknowledgement.acquisitionId(), target));
+            }
+            if (offset == Long.MAX_VALUE) break;
+        }
+    }
+
+    private void persistTransactionalReservations(
+        TransactionalOwner owner,
+        List<TransactionalReservation> staged,
+        CompletableFuture<Void> persistence
+    ) {
+        Uuid generation = writerGeneration;
+        CompletableFuture<Void> write;
+        try {
+            write = persister.writeFencedState(sharePartitionKey(), fencedWriteData(staged.stream()
+                .map(reservation -> new PersisterStateBatch(reservation.firstOffset, reservation.lastOffset,
+                    reservation.target.id(), (short) reservation.state.deliveryCount())).toList())
+                    .setStartOffset(-1).setDeliveryCompleteCount(-1),
+                owner.transactionalId(), owner.producerId(), owner.producerEpoch());
+        } catch (Throwable error) {
+            write = CompletableFuture.failedFuture(error);
+        }
+        write.whenComplete((ignored, error) -> {
+            Throwable failure = error == null ? null : Errors.maybeUnwrapException(error);
+            boolean fenced = false;
+            boolean cacheUpdated = false;
+            lock.writeLock().lock();
+            try {
+                if (partitionState != SharePartitionState.ACTIVE || !generation.equals(writerGeneration)) {
+                    failure = new NotLeaderOrFollowerException("Share-state writer changed while staging", failure);
+                } else if (failure == null) {
+                    staged.forEach(reservation -> reservation.durable = true);
+                    scheduleTransactionalReconciliation();
+                } else if (isTransactionRefused(failure)) {
+                    cacheUpdated = rollbackTransactionalReservations(staged);
+                } else {
+                    partitionState = SharePartitionState.FENCED;
+                    fenced = true;
+                    failure = new NotLeaderOrFollowerException("Transactional share staging requires fenced recovery", failure);
+                }
+            } finally {
+                lock.writeLock().unlock();
+            }
+            try {
+                // A fenced share partition must leave the cache, otherwise it is never initialized again.
+                if (fenced) listener.onFenced(this);
+            } finally {
+                if (failure == null) persistence.complete(null);
+                else persistence.completeExceptionally(failure);
+            }
+            maybeCompleteDelayedShareFetchRequest(cacheUpdated);
+        });
+    }
+
+    /**
+     * The transaction coordinator refused the producer, so the write did not stage anything. An earlier attempt of
+     * the same write can only belong to a transaction that is being aborted, and the coordinator discards it.
+     */
+    private static boolean isTransactionRefused(Throwable failure) {
+        return switch (Errors.forException(failure)) {
+            case INVALID_PRODUCER_EPOCH, PRODUCER_FENCED, INVALID_PRODUCER_ID_MAPPING, INVALID_TXN_STATE,
+                 TRANSACTION_ABORTABLE, CONCURRENT_TRANSACTIONS -> true;
+            default -> false;
+        };
+    }
+
+    private boolean rollbackTransactionalReservations(List<TransactionalReservation> staged) {
+        boolean released = false;
+        for (TransactionalReservation reservation : staged) {
+            transactionalReservations.remove(reservation.firstOffset);
+            reservation.state.completeStateTransition(false);
+            // The records leave the ACQUIRED state only if the acquisition lock expired while staging.
+            if (reservation.state.state() == RecordState.AVAILABLE) {
+                updateFindNextFetchOffset(true);
+                released = true;
+            } else if (isStateTerminal(reservation.state.state())) {
+                deliveryCompleteCount.addAndGet(numInFlightRecordsInBatch(reservation.firstOffset, reservation.lastOffset));
+                released = true;
+            }
+        }
+        if (released) {
+            // The log start offset can have moved over the records while they were staged.
+            archiveRecords(0, startOffset, cachedState, RecordState.AVAILABLE, false);
+            maybeUpdateCachedStateAndOffsets();
+        }
+        return released;
+    }
+
+    private WriteShareGroupStateRequestData.PartitionData fencedWriteData(List<PersisterStateBatch> batches) {
+        lock.readLock().lock();
+        try {
+            return new WriteShareGroupStateRequestData.PartitionData().setPartition(topicIdPartition.partition())
+                .setStateEpoch(stateEpoch).setLeaderEpoch(leaderEpoch).setStateIncarnationId(stateIncarnationId)
+                .setWriterGeneration(writerGeneration).setStartOffset(startOffset)
+                .setDeliveryCompleteCount(deliveryCompleteCount.get()).setStateBatches(batches.stream()
+                    .map(batch -> new WriteShareGroupStateRequestData.StateBatch().setFirstOffset(batch.firstOffset())
+                        .setLastOffset(batch.lastOffset()).setDeliveryState(batch.deliveryState())
+                        .setDeliveryCount(batch.deliveryCount())).toList());
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * Re-reads the share state if this partition holds acknowledgements of one of the completed transactions.
+     */
+    public void reconcileTransactionalAcknowledgements(Set<Long> completedProducerIds) {
+        lock.readLock().lock();
+        try {
+            if (transactionalReservations.values().stream()
+                .noneMatch(reservation -> completedProducerIds.contains(reservation.owner.producerId()))) return;
+        } finally {
+            lock.readLock().unlock();
+        }
+        reconcileTransactionalAcknowledgements();
+    }
+
+    void reconcileTransactionalAcknowledgements() {
+        List<TransactionalReservation> snapshot;
+        Uuid generation;
+        Uuid incarnation;
+        lock.writeLock().lock();
+        try {
+            if (partitionState != SharePartitionState.ACTIVE || transactionalReservations.isEmpty()) return;
+            if (transactionalReadInProgress) {
+                // The read in progress may have been served before this transaction completed.
+                transactionalReadRequested = true;
+                return;
+            }
+            snapshot = transactionalReservations.values().stream().filter(reservation -> reservation.durable).toList();
+            if (snapshot.isEmpty()) return;
+            generation = writerGeneration;
+            incarnation = stateIncarnationId;
+            transactionalReadInProgress = true;
+        } finally {
+            lock.writeLock().unlock();
+        }
+        CompletableFuture<ReadShareGroupStateResponseData.PartitionResult> read;
+        try {
+            read = persister.readFencedState(sharePartitionKey(), leaderEpoch, Uuid.ZERO_UUID, Uuid.ZERO_UUID);
+        } catch (Throwable error) {
+            read = CompletableFuture.failedFuture(error);
+        }
+        read.whenComplete((result, error) -> completeTransactionalRead(snapshot, generation, incarnation, result, error));
+    }
+
+    private void completeTransactionalRead(
+        List<TransactionalReservation> snapshot,
+        Uuid generation,
+        Uuid incarnation,
+        ReadShareGroupStateResponseData.PartitionResult result,
+        Throwable error
+    ) {
+        List<DlqBatch> dlq = new ArrayList<>();
+        List<PersisterStateBatch> archivedOnAbort = new ArrayList<>();
+        List<DlqBatch> dlqOnAbort = new ArrayList<>();
+        boolean changed = false;
+        boolean fenced = false;
+        boolean readAgain = false;
+        boolean persistStartOffset = false;
+        lock.writeLock().lock();
+        try {
+            transactionalReadInProgress = false;
+            readAgain = transactionalReadRequested;
+            transactionalReadRequested = false;
+            if (partitionState != SharePartitionState.ACTIVE || !generation.equals(writerGeneration)) return;
+            if (error != null) {
+                readAgain = false;
+                log.debug("Could not reconcile transactional acknowledgements for {}", sharePartitionKey(), error);
+                return;
+            }
+            validateTransactionalRead(result);
+            if (!generation.equals(result.writerGeneration()) || !incarnation.equals(result.stateIncarnationId()) ||
+                stateEpoch != result.stateEpoch()) {
+                partitionState = SharePartitionState.FENCED;
+                fenced = true;
+                return;
+            }
+            for (TransactionalReservation reservation : snapshot) {
+                if (transactionalReservations.get(reservation.firstOffset) != reservation || !reservation.durable ||
+                    hasPendingTransactionalRange(result, reservation)) continue;
+                RecordState outcome = committedTransactionalOutcome(result, reservation);
+                if (outcome == null) continue;
+                transactionalReservations.remove(reservation.firstOffset);
+                changed = true;
+                if (outcome == RecordState.AVAILABLE) {
+                    releaseAbortedReservation(reservation, archivedOnAbort, dlqOnAbort);
+                    continue;
+                }
+                reservation.state.completeTransactionalTransition(outcome);
+                if (outcome == RecordState.ARCHIVING) {
+                    dlq.add(new DlqBatch(reservation.state::archive, reservation.firstOffset, reservation.lastOffset,
+                        (short) reservation.state.deliveryCount()));
+                } else {
+                    deliveryCompleteCount.addAndGet(numInFlightRecordsInBatch(reservation.firstOffset, reservation.lastOffset));
+                }
+            }
+            // The coordinator already stores the released ranges as AVAILABLE.
+            archivedOnAbort.removeIf(batch -> batch.deliveryState() == RecordState.AVAILABLE.id());
+            if (changed) maybeUpdateCachedStateAndOffsets();
+            // The coordinator cannot move its start offset over records that only this leader completed, such as aborted ones.
+            persistStartOffset = changed && startOffset > result.startOffset();
+        } catch (Throwable failure) {
+            log.warn("Invalid transactional recovery state for {}", sharePartitionKey(), failure);
+            partitionState = SharePartitionState.FENCED;
+            fenced = true;
+        } finally {
+            try {
+                scheduleTransactionalReconciliation();
+            } finally {
+                lock.writeLock().unlock();
+            }
+            if (fenced) listener.onFenced(this);
+        }
+        if (readAgain) reconcileTransactionalAcknowledgements();
+        maybeCompleteDelayedShareFetchRequest(changed);
+        dlq.forEach(batch -> initiateDLQAndArchive(batch.archiveAction(), batch.firstOffset(), batch.lastOffset(),
+            batch.deliveryCount(), ShareGroupDLQManager.CLIENT_REJECT));
+        if (!archivedOnAbort.isEmpty()) persistReleasedBatches(archivedOnAbort, dlqOnAbort, EMPTY_MEMBER_ID);
+        else if (persistStartOffset) writeShareGroupState(List.of());
+    }
+
+    /**
+     * An aborted acknowledgement is equivalent to a RELEASE, so the range is released in the same way as
+     * when its acquisition lock expires.
+     */
+    private void releaseAbortedReservation(
+        TransactionalReservation reservation,
+        List<PersisterStateBatch> stateBatches,
+        List<DlqBatch> dlqBatches
+    ) {
+        reservation.state.completeTransactionalTransition(RecordState.ACQUIRED);
+        Map.Entry<Long, InFlightBatch> entry = cachedState.floorEntry(reservation.firstOffset);
+        if (entry == null || entry.getValue().lastOffset() < reservation.firstOffset) return;
+        InFlightBatch batch = entry.getValue();
+        if (batch.offsetState() == null && checkForStartOffsetWithinBatch(batch.firstOffset(), batch.lastOffset())) {
+            batch.maybeInitializeOffsetStateUpdate();
+        }
+        if (batch.offsetState() == null) {
+            releaseAcquisitionLockOnTimeoutForCompleteBatch(batch, stateBatches, dlqBatches, EMPTY_MEMBER_ID);
+        } else {
+            releaseAcquisitionLockOnTimeoutForPerOffsetBatch(batch, stateBatches, dlqBatches, EMPTY_MEMBER_ID,
+                reservation.firstOffset, reservation.lastOffset);
+        }
+    }
+
+    private boolean hasPendingTransactionalRange(
+        ReadShareGroupStateResponseData.PartitionResult result,
+        TransactionalReservation reservation
+    ) {
+        for (ReadShareGroupStateResponseData.PendingTransaction transaction : result.pendingTransactions()) {
+            for (ReadShareGroupStateResponseData.StateBatch batch : transaction.stateBatches()) {
+                if (batch.firstOffset() <= reservation.lastOffset && batch.lastOffset() >= reservation.firstOffset) return true;
+            }
+        }
+        return false;
+    }
+
+    private RecordState committedTransactionalOutcome(
+        ReadShareGroupStateResponseData.PartitionResult result,
+        TransactionalReservation reservation
+    ) {
+        if (reservation.lastOffset < result.startOffset()) return RecordState.ARCHIVED;
+        // The coordinator does not keep state below its start offset, which can move into a held range.
+        long cursor = Math.max(reservation.firstOffset, result.startOffset());
+        RecordState outcome = null;
+        for (ReadShareGroupStateResponseData.StateBatch batch : result.stateBatches()) {
+            if (batch.lastOffset() < cursor) continue;
+            if (batch.firstOffset() > cursor) return null;
+            RecordState state = RecordState.forId(batch.deliveryState());
+            if (state == RecordState.ACQUIRED || (outcome != null && outcome != state)) return null;
+            outcome = state;
+            if (batch.lastOffset() >= reservation.lastOffset) return outcome;
+            cursor = batch.lastOffset() + 1;
+        }
+        return null;
+    }
+
+    private void scheduleTransactionalReconciliation() {
+        if (partitionState != SharePartitionState.ACTIVE || transactionalReservations.isEmpty() || transactionalReconcileTask != null) return;
+        transactionalReconcileTask = new TimerTask(1000) {
+            @Override
+            public void run() {
+                lock.writeLock().lock();
+                try {
+                    transactionalReconcileTask = null;
+                } finally {
+                    lock.writeLock().unlock();
+                }
+                reconcileTransactionalAcknowledgements();
+            }
+        };
+        timer.add(transactionalReconcileTask);
     }
 
     /**
@@ -451,6 +1121,10 @@ public class SharePartition implements AutoCloseable {
             if (!emptyToInitialState()) return CompletableFuture.completedFuture(null);
         } catch (Exception e) {
             return CompletableFuture.failedFuture(e);
+        }
+
+        if (transactionalAcksEnabled.getAsBoolean()) {
+            return initializeTransactionalState();
         }
 
         // The share partition is not initialized, hence try to initialize it. There shall be only one
@@ -538,15 +1212,9 @@ public class SharePartition implements AutoCloseable {
                     }
                     previousBatchLastOffset = stateBatch.lastOffset();
                     RecordState recordState = RecordState.forId(stateBatch.deliveryState());
-                    InFlightBatch inFlightBatch = new InFlightBatch(
-                        timer,
-                        time,
-                        EMPTY_MEMBER_ID,
-                        stateBatch,
-                        null,
-                        timeoutHandler,
-                        sharePartitionMetrics
-                    );
+                    InFlightBatch inFlightBatch = new InFlightBatch(timer, time, EMPTY_MEMBER_ID, stateBatch.firstOffset(),
+                        stateBatch.lastOffset(), recordState, stateBatch.deliveryCount(),
+                        null, timeoutHandler, sharePartitionMetrics);
                     cachedState.put(stateBatch.firstOffset(), inFlightBatch);
                     // During initialization, deliveryCompleteCount is updated with the number of records that are in the
                     // ACKNOWLEDGED or ARCHIVED state.
@@ -989,6 +1657,7 @@ public class SharePartition implements AutoCloseable {
                         inFlightBatch, groupId, topicIdPartition);
                     continue;
                 }
+                updateResult.updateAcquisitionId(nextAcquisitionId());
                 // Schedule acquisition lock timeout for the batch.
                 AcquisitionLockTimerTask acquisitionLockTimeoutTask = scheduleAcquisitionLockTimeout(memberId, inFlightBatch.firstOffset(), inFlightBatch.lastOffset());
                 // Set the acquisition lock timeout task for the batch.
@@ -997,7 +1666,8 @@ public class SharePartition implements AutoCloseable {
                 result.add(new AcquiredRecords()
                     .setFirstOffset(inFlightBatch.firstOffset())
                     .setLastOffset(inFlightBatch.lastOffset())
-                    .setDeliveryCount((short) inFlightBatch.batchDeliveryCount()));
+                    .setDeliveryCount((short) inFlightBatch.batchDeliveryCount())
+                    .setAcquisitionId(updateResult.acquisitionId()));
                 acquiredCount += (int) (inFlightBatch.lastOffset() - inFlightBatch.firstOffset() + 1);
             }
 
@@ -1038,6 +1708,19 @@ public class SharePartition implements AutoCloseable {
         log.trace("Acknowledgement batch request for share partition: {}-{}", groupId, topicIdPartition);
 
         CompletableFuture<Void> future = new CompletableFuture<>();
+        // The acknowledge types depend only on the request, so validate them before taking the
+        // lock. No state has been changed at this point, hence there is nothing to roll back.
+        for (ShareAcknowledgementBatch batch : acknowledgementBatches) {
+            try {
+                validateAckTypesForBatch(batch);
+            } catch (IllegalArgumentException e) {
+                log.debug("Invalid acknowledge type in acknowledgement batch {} for share partition: {}-{} : {}",
+                    batch, groupId, topicIdPartition, e.getMessage());
+                future.completeExceptionally(new InvalidRequestException("Invalid acknowledge type in batch with first offset " + batch.firstOffset()));
+                return future;
+            }
+        }
+
         Throwable throwable = null;
         List<PersisterBatch> persisterBatches = new ArrayList<>();
         lock.writeLock().lock();
@@ -1045,18 +1728,6 @@ public class SharePartition implements AutoCloseable {
             // Avoided using enhanced for loop as need to check if the last batch have offsets
             // in the range.
             for (ShareAcknowledgementBatch batch : acknowledgementBatches) {
-                // Client can either send a single entry in acknowledgeTypes which represents the state
-                // of the complete batch or can send individual offsets state.
-                Map<Long, Byte> ackTypeMap;
-                try {
-                    ackTypeMap = fetchAckTypeMapForBatch(batch);
-                } catch (IllegalArgumentException e) {
-                    log.debug("Invalid acknowledge type: {} for share partition: {}-{}",
-                        batch.acknowledgeTypes(), groupId, topicIdPartition);
-                    throwable = new InvalidRequestException("Invalid acknowledge type: " + batch.acknowledgeTypes());
-                    break;
-                }
-
                 if (batch.lastOffset() < startOffset) {
                     log.trace("All offsets in the acknowledgement batch {} are already archived: {}-{}",
                         batch, groupId, topicIdPartition);
@@ -1077,7 +1748,6 @@ public class SharePartition implements AutoCloseable {
                 Optional<Throwable> ackThrowable = acknowledgeBatchRecords(
                     memberId,
                     batch,
-                    ackTypeMap,
                     subMap,
                     persisterBatches
                 );
@@ -1094,366 +1764,6 @@ public class SharePartition implements AutoCloseable {
         // and update the cached state for start offset. Else rollback the state transition.
         rollbackOrProcessStateUpdates(future, throwable, persisterBatches);
         return future;
-    }
-
-    public CompletableFuture<Void> stageTxnAcknowledge(
-        String memberId,
-        long txnOwnerId,
-        short txnOwnerEpoch,
-        List<ShareAcknowledgementBatch> acknowledgementBatches
-    ) {
-        log.trace("Txn stage request for share partition: {}-{} txnOwnerId={}", groupId, topicIdPartition, txnOwnerId);
-
-        CompletableFuture<Void> future = new CompletableFuture<>();
-        Throwable throwable = null;
-        List<PersisterBatch> persisterBatches = new ArrayList<>();
-        lock.writeLock().lock();
-        try {
-            for (ShareAcknowledgementBatch batch : acknowledgementBatches) {
-                Map<Long, Byte> ackTypeMap;
-                try {
-                    ackTypeMap = fetchAckTypeMapForBatch(batch);
-                } catch (IllegalArgumentException e) {
-                    throwable = new InvalidRequestException("Invalid acknowledge type: " + batch.acknowledgeTypes());
-                    break;
-                }
-
-                // ACCEPT and REJECT are the only ack types a client may choose inside a transaction.
-                // GAP (0) is not a client choice: the consumer emits it for an acquired offset that
-                // holds no non-control record (see ShareCompletedFetch), which is unavoidable on any
-                // topic written by a transactional producer. It is terminal everywhere else in the
-                // ack path (ACK_TYPE_TO_RECORD_STATE maps it to ARCHIVED), so it is staged like any
-                // other terminal ack: archived on commit, released on abort.
-                for (Byte ackType : ackTypeMap.values()) {
-                    if (ackType != AcknowledgeType.ACCEPT.id
-                        && ackType != AcknowledgeType.REJECT.id
-                        && ackType != ACKNOWLEDGE_TYPE_GAP) {
-                        throwable = new InvalidRequestException(
-                            "Only ACCEPT, REJECT or gap permitted in transactional ack, got: " + ackType);
-                        break;
-                    }
-                }
-                if (throwable != null) break;
-
-                if (batch.lastOffset() < startOffset) continue;
-
-                NavigableMap<Long, InFlightBatch> subMap;
-                try {
-                    subMap = fetchSubMapForAcknowledgementBatch(batch);
-                } catch (InvalidRecordStateException | InvalidRequestException e) {
-                    throwable = e;
-                    break;
-                }
-
-                throwable = stageBatchTxnRecords(
-                    memberId,
-                    txnOwnerId,
-                    txnOwnerEpoch,
-                    batch,
-                    ackTypeMap,
-                    subMap,
-                    persisterBatches
-                );
-                if (throwable != null) break;
-            }
-
-            if (throwable != null) {
-                revertStagedAndRearm(persisterBatches, txnOwnerId, txnOwnerEpoch);
-            } else if (!persisterBatches.isEmpty()) {
-                txnState.beginStaging();
-            }
-        } finally {
-            lock.writeLock().unlock();
-        }
-
-        if (throwable != null) future.completeExceptionally(throwable);
-        else if (persisterBatches.isEmpty()) future.complete(null);
-        else return txnState.persistStaging(
-            () -> writeShareGroupState(persisterBatches.stream().map(PersisterBatch::stateBatch).toList()),
-            () -> revertStagedAndRearm(persisterBatches, txnOwnerId, txnOwnerEpoch));
-        return future;
-    }
-
-    // Revert records staged into a transaction back to ACQUIRED and restore the acquisition-lock
-    // timeout that staging cancelled. Without this, a failed stage leaves records ACQUIRED with no
-    // timer, holding them until the session ends instead of releasing them for redelivery.
-    private void revertStagedAndRearm(List<PersisterBatch> persisterBatches, long txnOwnerId, short txnOwnerEpoch) {
-        for (PersisterBatch persisterBatch : persisterBatches) {
-            InFlightState state = persisterBatch.updatedState();
-            if (state.revertStagedTxnAcknowledge(txnOwnerId, txnOwnerEpoch)) {
-                PersisterStateBatch batch = persisterBatch.stateBatch();
-                state.updateAcquisitionLockTimeoutTask(
-                    scheduleAcquisitionLockTimeout(state.memberId(), batch.firstOffset(), batch.lastOffset()));
-            }
-        }
-    }
-
-    private Throwable stageBatchTxnRecords(
-        String memberId,
-        long txnOwnerId,
-        short txnOwnerEpoch,
-        ShareAcknowledgementBatch batch,
-        Map<Long, Byte> ackTypeMap,
-        NavigableMap<Long, InFlightBatch> subMap,
-        List<PersisterBatch> persisterBatches
-    ) {
-        for (Map.Entry<Long, InFlightBatch> entry : subMap.entrySet()) {
-            InFlightBatch inFlightBatch = entry.getValue();
-            if (inFlightBatch.lastOffset() < startOffset) continue;
-
-            if (inFlightBatch.offsetState() == null) {
-                Optional<Throwable> memberCheck = validateAcknowledgementBatchMemberId(memberId, inFlightBatch);
-                if (memberCheck.isPresent()) return memberCheck.get();
-
-                if ((!checkForFullMatch(inFlightBatch, batch.firstOffset(), batch.lastOffset())
-                        || batch.acknowledgeTypes().size() > 1
-                        || checkForStartOffsetWithinBatch(inFlightBatch.firstOffset(), inFlightBatch.lastOffset()))
-                    && inFlightBatch.batchState() == RecordState.ACQUIRED) {
-                    inFlightBatch.maybeInitializeOffsetStateUpdate();
-                }
-            }
-
-            if (inFlightBatch.offsetState() == null) {
-                byte ackType = ackTypeMap.get(batch.firstOffset());
-                RecordState stagedDeliveryState = recordStateWithDlq(ackType);
-                if (inFlightBatch.batchState() == RecordState.TX_PENDING) {
-                    if (matchesStagedTxnAcknowledge(inFlightBatch, txnOwnerId, txnOwnerEpoch, ackType, stagedDeliveryState)) {
-                        continue;
-                    }
-                    return new InvalidRecordStateException("A different transactional acknowledgement is already pending");
-                }
-                InFlightState staged = inFlightBatch.stageBatchTxnAcknowledge(
-                    txnOwnerId, txnOwnerEpoch, ackType, stagedDeliveryState);
-                if (staged == null) {
-                    return new InvalidRecordStateException("Cannot stage txn ack: batch not in ACQUIRED state");
-                }
-                persisterBatches.add(new PersisterBatch(
-                    staged,
-                    persisterStateBatch(inFlightBatch.firstOffset(), inFlightBatch.lastOffset(), staged),
-                    null
-                ));
-            } else {
-                for (Map.Entry<Long, InFlightState> os : inFlightBatch.offsetState().entrySet()) {
-                    if (os.getKey() < batch.firstOffset() || os.getKey() < startOffset) continue;
-                    if (os.getKey() > batch.lastOffset()) break;
-
-                    if (!os.getValue().memberId().equals(memberId)) {
-                        return new InvalidRecordStateException("Member is not the owner of offset");
-                    }
-                    byte ackType = ackTypeMap.size() > 1 ? ackTypeMap.get(os.getKey()) : batch.acknowledgeTypes().get(0);
-                    RecordState stagedDeliveryState = recordStateWithDlq(ackType);
-                    if (os.getValue().state() == RecordState.TX_PENDING) {
-                        if (matchesStagedTxnAcknowledge(os.getValue(), txnOwnerId, txnOwnerEpoch, ackType, stagedDeliveryState)) {
-                            continue;
-                        }
-                        return new InvalidRecordStateException("A different transactional acknowledgement is already pending");
-                    }
-                    InFlightState staged = os.getValue().stageTxnAcknowledge(
-                        txnOwnerId, txnOwnerEpoch, ackType, stagedDeliveryState);
-                    if (staged == null) {
-                        return new InvalidRecordStateException("Cannot stage txn ack: offset " + os.getKey() + " not ACQUIRED");
-                    }
-                    persisterBatches.add(new PersisterBatch(
-                        staged,
-                        persisterStateBatch(os.getKey(), os.getKey(), staged),
-                        null
-                    ));
-                }
-            }
-        }
-        return null;
-    }
-
-    private PersisterStateBatch persisterStateBatch(long firstOffset, long lastOffset, InFlightState state) {
-        return new PersisterStateBatch(
-            firstOffset,
-            lastOffset,
-            state.state().id(),
-            (short) state.deliveryCount(),
-            state.stagedTxnOwnerId(),
-            state.stagedTxnOwnerEpoch(),
-            state.stagedAckType(),
-            state.stagedDeliveryState()
-        );
-    }
-
-    public CompletableFuture<Void> applyTxnMarker(long txnOwnerId, short txnOwnerEpoch, TransactionResult result) {
-        List<TxnMarkerBatch> markerBatches = new ArrayList<>();
-        lock.writeLock().lock();
-        try {
-            for (InFlightBatch batch : cachedState.values()) {
-                if (batch.offsetState() == null) {
-                    if (matchesTxnMarker(batch, txnOwnerId, txnOwnerEpoch)) {
-                        markerBatches.add(new TxnMarkerBatch(
-                            batch,
-                            null,
-                            batch.firstOffset(),
-                            batch.lastOffset(),
-                            finalStateForTxnMarker(batch, result),
-                            (short) batch.batchDeliveryCount()
-                        ));
-                    }
-                } else {
-                    for (Map.Entry<Long, InFlightState> state : batch.offsetState().entrySet()) {
-                        if (matchesTxnMarker(state.getValue(), txnOwnerId, txnOwnerEpoch)) {
-                            markerBatches.add(new TxnMarkerBatch(
-                                null,
-                                state.getValue(),
-                                state.getKey(),
-                                state.getKey(),
-                                finalStateForTxnMarker(state.getValue(), result),
-                                (short) state.getValue().deliveryCount()
-                            ));
-                        }
-                    }
-                }
-            }
-        } finally {
-            lock.writeLock().unlock();
-        }
-        if (markerBatches.isEmpty()) {
-            return CompletableFuture.completedFuture(null);
-        }
-
-        CompletableFuture<Void> future = new CompletableFuture<>();
-        writeShareGroupState(markerBatches.stream().map(this::txnMarkerStateBatch).toList())
-            .whenComplete((writeResult, exception) -> {
-                if (exception != null) {
-                    future.completeExceptionally(exception);
-                    return;
-                }
-
-                List<SharePartitionTxnState.ResolvedRecord> resolved = new ArrayList<>();
-                lock.writeLock().lock();
-                try {
-                    for (TxnMarkerBatch markerBatch : markerBatches) {
-                        InFlightState updatedState = applyTxnMarkerToBatch(markerBatch, txnOwnerId, txnOwnerEpoch, result);
-                        if (updatedState == null) {
-                            continue;
-                        }
-                        resolved.add(new SharePartitionTxnState.ResolvedRecord(markerBatch.firstOffset(), markerBatch.lastOffset(),
-                            updatedState.state(), (short) updatedState.deliveryCount(),
-                            markerBatch.batch() != null ? markerBatch.batch()::archiveBatch : markerBatch.state()::archive));
-                    }
-                } finally {
-                    lock.writeLock().unlock();
-                }
-                finishTransactionalRefresh(resolved);
-                future.complete(null);
-            });
-        return future;
-    }
-
-    public CompletableFuture<Void> refreshTransactionalState() {
-        return txnState.refresh();
-    }
-
-    private CompletableFuture<PartitionAllData> readTransactionalState() {
-        return SharePartitionTxnState.readState(persister, groupId, topicIdPartition, leaderEpoch, stateEpoch);
-    }
-
-    private void finishTransactionalRefresh(List<SharePartitionTxnState.ResolvedRecord> resolved) {
-        List<DlqBatch> dlqBatches = new ArrayList<>();
-        lock.writeLock().lock();
-        try {
-            if (partitionState != SharePartitionState.ACTIVE) return;
-            for (SharePartitionTxnState.ResolvedRecord record : resolved) {
-                if (record.state() == RecordState.AVAILABLE) {
-                    updateFindNextFetchOffset(true);
-                } else if (record.state() == RecordState.ARCHIVING) {
-                    dlqBatches.add(new DlqBatch(record.archive(), record.firstOffset(), record.lastOffset(),
-                        record.deliveryCount()));
-                } else {
-                    deliveryCompleteCount.addAndGet(Math.toIntExact(record.lastOffset() - record.firstOffset() + 1));
-                }
-            }
-            maybeUpdateCachedStateAndOffsets();
-        } finally {
-            lock.writeLock().unlock();
-        }
-        maybeCompleteDelayedShareFetchRequest(!resolved.isEmpty());
-        dlqBatches.forEach(batch -> initiateDLQAndArchive(batch.archiveAction(), batch.firstOffset(),
-            batch.lastOffset(), batch.deliveryCount(), ShareGroupDLQManager.CLIENT_REJECT));
-    }
-
-    boolean hasPendingTransactionalRecords() {
-        return SharePartitionTxnState.hasPendingRecords(cachedState, lock);
-    }
-
-    private boolean matchesTxnMarker(InFlightState state, long txnOwnerId, short txnOwnerEpoch) {
-        return state.state() == RecordState.TX_PENDING &&
-            state.stagedTxnOwnerId() == txnOwnerId &&
-            state.stagedTxnOwnerEpoch() == txnOwnerEpoch;
-    }
-
-    private boolean matchesTxnMarker(InFlightBatch batch, long txnOwnerId, short txnOwnerEpoch) {
-        return batch.batchState() == RecordState.TX_PENDING &&
-            batch.batchStagedTxnOwnerId() == txnOwnerId &&
-            batch.batchStagedTxnOwnerEpoch() == txnOwnerEpoch;
-    }
-
-    private boolean matchesStagedTxnAcknowledge(
-        InFlightState state,
-        long txnOwnerId,
-        short txnOwnerEpoch,
-        byte ackType,
-        RecordState stagedDeliveryState
-    ) {
-        return state.state() == RecordState.TX_PENDING &&
-            state.stagedTxnOwnerId() == txnOwnerId &&
-            state.stagedTxnOwnerEpoch() == txnOwnerEpoch &&
-            state.stagedAckType() == ackType &&
-            state.stagedDeliveryState() == stagedDeliveryState.id();
-    }
-
-    private boolean matchesStagedTxnAcknowledge(
-        InFlightBatch batch,
-        long txnOwnerId,
-        short txnOwnerEpoch,
-        byte ackType,
-        RecordState stagedDeliveryState
-    ) {
-        return batch.batchState() == RecordState.TX_PENDING &&
-            batch.batchStagedTxnOwnerId() == txnOwnerId &&
-            batch.batchStagedTxnOwnerEpoch() == txnOwnerEpoch &&
-            batch.batchStagedAckType() == ackType &&
-            batch.batchStagedDeliveryState() == stagedDeliveryState.id();
-    }
-
-    private RecordState finalStateForTxnMarker(InFlightState state, TransactionResult result) {
-        return result == TransactionResult.ABORT ? RecordState.AVAILABLE :
-            state.stagedDeliveryState() != PersisterStateBatch.NO_STAGED_DELIVERY_STATE ? RecordState.forId(state.stagedDeliveryState()) :
-                state.stagedAckType() == AcknowledgeType.ACCEPT.id ? RecordState.ACKNOWLEDGED :
-                    shareGroupDlqEnableSupplier.get() ? RecordState.ARCHIVING : RecordState.ARCHIVED;
-    }
-
-    private RecordState finalStateForTxnMarker(InFlightBatch batch, TransactionResult result) {
-        return result == TransactionResult.ABORT ? RecordState.AVAILABLE :
-            batch.batchStagedDeliveryState() != PersisterStateBatch.NO_STAGED_DELIVERY_STATE ? RecordState.forId(batch.batchStagedDeliveryState()) :
-                batch.batchStagedAckType() == AcknowledgeType.ACCEPT.id ? RecordState.ACKNOWLEDGED :
-                    shareGroupDlqEnableSupplier.get() ? RecordState.ARCHIVING : RecordState.ARCHIVED;
-    }
-
-    private InFlightState applyTxnMarkerToBatch(
-        TxnMarkerBatch markerBatch,
-        long txnOwnerId,
-        short txnOwnerEpoch,
-        TransactionResult result
-    ) {
-        boolean dlqSupportEnabled = markerBatch.finalState() == RecordState.ARCHIVING;
-        if (markerBatch.batch() != null) {
-            return markerBatch.batch().applyBatchTxnMarker(txnOwnerId, txnOwnerEpoch, result, dlqSupportEnabled);
-        }
-        return markerBatch.state().applyTxnMarker(txnOwnerId, txnOwnerEpoch, result, dlqSupportEnabled);
-    }
-
-    private PersisterStateBatch txnMarkerStateBatch(TxnMarkerBatch markerBatch) {
-        return new PersisterStateBatch(
-            markerBatch.firstOffset(),
-            markerBatch.lastOffset(),
-            markerBatch.finalState().id(),
-            markerBatch.deliveryCount()
-        );
     }
 
     /**
@@ -1511,6 +1821,15 @@ public class SharePartition implements AutoCloseable {
 
     @Override
     public void close() {
+        lock.writeLock().lock();
+        try {
+            if (transactionalReconcileTask != null) {
+                transactionalReconcileTask.cancel();
+                transactionalReconcileTask = null;
+            }
+        } finally {
+            lock.writeLock().unlock();
+        }
         if (partitionState() == SharePartitionState.ACTIVE) {
             log.warn("Closing share partition: {}-{} while in active state. Consider marking it fenced "
                 + "before close.", groupId, topicIdPartition);
@@ -1664,6 +1983,10 @@ public class SharePartition implements AutoCloseable {
 
             // The new startOffset will be the log start offset.
             startOffset = logStartOffset;
+            if (isPersisterReadGapWindowActive() && persisterReadResultGapWindow.gapStartOffset() < logStartOffset) {
+                // The records in the gap below the log start offset can never be fetched.
+                persisterReadResultGapWindow.gapStartOffset(logStartOffset);
+            }
             // After the start offset has moved, update the deliveryCompleteCount.
             deliveryCompleteCount.addAndGet((-1) * numTerminalRecordsRemoved);
             if (endOffset < startOffset) {
@@ -1745,6 +2068,11 @@ public class SharePartition implements AutoCloseable {
         }
     }
 
+    private boolean isTransactionalOffsetHeld(long offset) {
+        Map.Entry<Long, TransactionalReservation> held = transactionalReservations.floorEntry(offset);
+        return held != null && held.getValue().lastOffset >= offset;
+    }
+
     /**
      * The method calculates the number of Terminal records before the given offset. This method is called whenever LSO is
      * updated. Since that is a rare event, we can afford to do a linear scan of the cached state.
@@ -1765,7 +2093,7 @@ public class SharePartition implements AutoCloseable {
                 }
 
                 if (inFlightBatch.offsetState() == null) {
-                    if (isStateTerminal(inFlightBatch.batchState())) {
+                    if (isStateTerminal(inFlightBatch.batchState()) && !isTransactionalOffsetHeld(inFlightBatch.firstOffset())) {
                         // If the code reaches this point, this means that the current batch is Terminal and some of its
                         // records lie beyond startOffset. Now we need to find how many of its records lie in-flight (
                         // between startOffset and endOffset).
@@ -1781,7 +2109,8 @@ public class SharePartition implements AutoCloseable {
                     // startOffset and endOffset will be considered.
                     for (Map.Entry<Long, InFlightState> offsetEntry : inFlightBatch.offsetState().entrySet()) {
                         long offset = offsetEntry.getKey();
-                        if (offset >= startOffset && offset < newLSO && isStateTerminal(offsetEntry.getValue().state())) {
+                        if (offset >= startOffset && offset < newLSO && isStateTerminal(offsetEntry.getValue().state()) &&
+                            !isTransactionalOffsetHeld(offset)) {
                             count++;
                         }
                     }
@@ -1974,6 +2303,10 @@ public class SharePartition implements AutoCloseable {
         lock.writeLock().lock();
         try {
             partitionState = SharePartitionState.FENCED;
+            if (transactionalReconcileTask != null) {
+                transactionalReconcileTask.cancel();
+                transactionalReconcileTask = null;
+            }
         } finally {
             lock.writeLock().unlock();
         }
@@ -2287,6 +2620,8 @@ public class SharePartition implements AutoCloseable {
                         null,
                         timeoutHandler,
                         sharePartitionMetrics);
+                    acquiredRecords.setAcquisitionId(nextAcquisitionId());
+                    inFlightBatch.updateAcquisitionId(acquiredRecords.acquisitionId());
                     int delayMs = configProvider.recordLockDurationMsOrDefault(groupId, defaultRecordLockDurationMs);
                     long lastOffset = acquiredRecords.firstOffset() + maxFetchRecords - 1;
                     inFlightBatch.maybeInitializeOffsetStateUpdate(lastOffset, delayMs);
@@ -2316,6 +2651,7 @@ public class SharePartition implements AutoCloseable {
         lock.writeLock().lock();
         try {
             acquiredRecordsList.forEach(acquiredRecords -> {
+                acquiredRecords.setAcquisitionId(nextAcquisitionId());
                 AcquisitionLockTimerTask timerTask = scheduleAcquisitionLockTimeout(
                     memberId, acquiredRecords.firstOffset(), acquiredRecords.lastOffset());
 
@@ -2330,6 +2666,7 @@ public class SharePartition implements AutoCloseable {
                     timerTask,
                     timeoutHandler,
                     sharePartitionMetrics));
+                cachedState.get(acquiredRecords.firstOffset()).updateAcquisitionId(acquiredRecords.acquisitionId());
                 // Update the in-flight batch message count metrics for the share partition.
                 sharePartitionMetrics.recordInFlightBatchMessageCount(acquiredRecords.lastOffset() - acquiredRecords.firstOffset() + 1);
             });
@@ -2359,6 +2696,9 @@ public class SharePartition implements AutoCloseable {
         int maxDeliveryCount = maxDeliveryCount();
         int throttleRecordsDeliveryLimit = throttleRecordsDeliveryLimit(maxDeliveryCount);
         List<AcquiredRecords> offsetAcquiredRecords = new ArrayList<>();
+        Uuid subsetAcquisitionId = Uuid.ZERO_UUID;
+        long previousAcquiredOffset = -1;
+        int previousDeliveryCount = -1;
         lock.writeLock().lock();
         try {
             for (Map.Entry<Long, InFlightState> offsetState : inFlightBatch.offsetState().entrySet()) {
@@ -2418,6 +2758,12 @@ public class SharePartition implements AutoCloseable {
                         groupId, topicIdPartition);
                     continue;
                 }
+                if (offsetState.getKey() != previousAcquiredOffset + 1 || updateResult.deliveryCount() != previousDeliveryCount) {
+                    subsetAcquisitionId = nextAcquisitionId();
+                }
+                updateResult.updateAcquisitionId(subsetAcquisitionId);
+                previousAcquiredOffset = offsetState.getKey();
+                previousDeliveryCount = updateResult.deliveryCount();
                 // Schedule acquisition lock timeout for the offset.
                 AcquisitionLockTimerTask acquisitionLockTimeoutTask = scheduleAcquisitionLockTimeout(memberId, offsetState.getKey(), offsetState.getKey());
                 // Update acquisition lock timeout task for the offset.
@@ -2426,7 +2772,8 @@ public class SharePartition implements AutoCloseable {
                 offsetAcquiredRecords.add(new AcquiredRecords()
                     .setFirstOffset(offsetState.getKey())
                     .setLastOffset(offsetState.getKey())
-                    .setDeliveryCount((short) offsetState.getValue().deliveryCount()));
+                    .setDeliveryCount((short) offsetState.getValue().deliveryCount())
+                    .setAcquisitionId(updateResult.acquisitionId()));
                 acquiredCount++;
 
                 // Delivered alone.
@@ -2514,22 +2861,32 @@ public class SharePartition implements AutoCloseable {
     }
 
     // Visibility for test
-    static Map<Long, Byte> fetchAckTypeMapForBatch(ShareAcknowledgementBatch batch) {
+    static void validateAckTypesForBatch(ShareAcknowledgementBatch batch) {
         // Client can either send a single entry in acknowledgeTypes which represents the state
-        // of the complete batch or can send individual offsets state. Construct a map with record state
-        // for each offset in the batch, if single acknowledge type is sent, the map will have only one entry.
-        Map<Long, Byte> ackTypeMap = new HashMap<>();
-        for (int index = 0; index < batch.acknowledgeTypes().size(); index++) {
-            byte ackType = batch.acknowledgeTypes().get(index);
+        // of the complete batch or can send individual offsets state. The acknowledge types are
+        // validated in place and later looked up by index.
+        for (byte ackType : batch.acknowledgeTypes()) {
             // Validate ackType except values 0, since 0 stands for gap.
             if (ackType != 0) {
                 AcknowledgeType.forId(ackType);
             }
-            ackTypeMap.put(batch.firstOffset() + index, ackType);
         }
-        return ackTypeMap;
     }
 
+    /*
+     * Returns the acknowledge type for the given offset in the acknowledgement batch. If the client
+     * sent a single acknowledge type then it applies to the complete batch, else the list holds one
+     * entry per offset starting at the first offset of the batch.
+     * <p>
+     * The {@link #acknowledge(String, List)} method expects that the batch is already validated
+     * for either a single acknowledge type or the length aligns with the first and last offset of the
+     * batch. Hence, this method does not perform validation.
+     */
+    private static byte ackTypeForOffset(ShareAcknowledgementBatch batch, long offset) {
+        List<Byte> ackTypes = batch.acknowledgeTypes();
+        return ackTypes.size() > 1 ? ackTypes.get((int) (offset - batch.firstOffset())) : ackTypes.get(0);
+    }
+    
     private NavigableMap<Long, InFlightBatch> fetchSubMapForAcknowledgementBatch(
         ShareAcknowledgementBatch batch
     ) {
@@ -2549,6 +2906,15 @@ public class SharePartition implements AutoCloseable {
                     // then post acquisition lock timeout the cache will have data from only from 10 to 15.
                     // Hence, we need to fetch the floor entry from start offset.
                     floorOffset = cachedState.floorEntry(startOffset);
+                    // No cached batch sits at or below the start offset, for example the cache is
+                    // empty as all records up to the start offset are acknowledged. The offsets from
+                    // the start offset onwards are then not acquired, hence fail the batch as not found.
+                    if (floorOffset == null) {
+                        log.debug("Batch record {} not found from start offset {} from share-partition: {}-{}",
+                            batch, startOffset, groupId, topicIdPartition);
+                        throw new InvalidRecordStateException(
+                            "Batch record not found. The request batch offsets are not found in the cache.");
+                    }
                 } else {
                     log.debug("Batch record {} not found for share partition: {}-{}", batch, groupId,
                         topicIdPartition);
@@ -2582,7 +2948,6 @@ public class SharePartition implements AutoCloseable {
     private Optional<Throwable> acknowledgeBatchRecords(
         String memberId,
         ShareAcknowledgementBatch batch,
-        Map<Long, Byte> ackTypeMap,
         NavigableMap<Long, InFlightBatch> subMap,
         List<PersisterBatch> persisterBatches
     ) {
@@ -2645,12 +3010,11 @@ public class SharePartition implements AutoCloseable {
                         inFlightBatch.maybeInitializeOffsetStateUpdate();
                     }
 
-                    throwable = acknowledgePerOffsetBatchRecords(memberId, batch, inFlightBatch,
-                        ackTypeMap, persisterBatches);
+                    throwable = acknowledgePerOffsetBatchRecords(memberId, batch, inFlightBatch, persisterBatches);
                 } else {
                     // The in-flight batch is a full match hence change the state of the complete batch.
                     throwable = acknowledgeCompleteBatch(batch, inFlightBatch,
-                        ackTypeMap.get(batch.firstOffset()), persisterBatches, memberId);
+                        batch.acknowledgeTypes().get(0), persisterBatches, memberId);
                 }
 
                 if (throwable.isPresent()) {
@@ -2686,7 +3050,6 @@ public class SharePartition implements AutoCloseable {
         String memberId,
         ShareAcknowledgementBatch batch,
         InFlightBatch inFlightBatch,
-        Map<Long, Byte> ackTypeMap,
         List<PersisterBatch> persisterBatches
     ) {
         lock.writeLock().lock();
@@ -2730,8 +3093,7 @@ public class SharePartition implements AutoCloseable {
                         new InvalidRecordStateException("Member is not the owner of offset"));
                 }
 
-                // In case of 0 size ackTypeMap, we have already validated the batch.acknowledgeTypes.
-                byte ackType = ackTypeMap.size() > 1 ? ackTypeMap.get(offsetState.getKey()) : batch.acknowledgeTypes().get(0);
+                byte ackType = ackTypeForOffset(batch, offsetState.getKey());
 
                 if (ackType == AcknowledgeType.RENEW.id) {
                     if (!configProvider.isRenewAcknowledgeEnabled(groupId)) {
@@ -2882,26 +3244,6 @@ public class SharePartition implements AutoCloseable {
         return Optional.empty();
     }
 
-    protected void updateFetchOffsetMetadata(long nextFetchOffset, LogOffsetMetadata logOffsetMetadata) {
-        lock.writeLock().lock();
-        try {
-            fetchOffsetMetadata.updateOffsetMetadata(nextFetchOffset, logOffsetMetadata);
-        } finally {
-            lock.writeLock().unlock();
-        }
-    }
-
-    protected Optional<LogOffsetMetadata> fetchOffsetMetadata(long nextFetchOffset) {
-        lock.readLock().lock();
-        try {
-            if (fetchOffsetMetadata.offsetMetadata() == null || fetchOffsetMetadata.offset() != nextFetchOffset)
-                return Optional.empty();
-            return Optional.of(fetchOffsetMetadata.offsetMetadata());
-        } finally {
-            lock.readLock().unlock();
-        }
-    }
-
     // Visible for testing
     SharePartitionState partitionState() {
         lock.readLock().lock();
@@ -2925,16 +3267,16 @@ public class SharePartition implements AutoCloseable {
                 log.debug("Request failed for updating state, rollback any changed state"
                     + " for the share partition: {}-{}", groupId, topicIdPartition);
                 persisterBatches.forEach(persisterBatch -> {
-                    persisterBatch.updatedState().completeStateTransition(false);
-                    if (persisterBatch.updatedState().state() == RecordState.AVAILABLE) {
+                    persisterBatch.updatedState.completeStateTransition(false);
+                    if (persisterBatch.updatedState.state() == RecordState.AVAILABLE) {
                         updateFindNextFetchOffset(true);
                     }
                     // If there is a failure, then update the deliveryCompleteCount only in case there are some records
                     // which were in a Terminal state, but after rolling back they are in a non-Terminal state. We also
                     // need to consider only those records that lie after the start offset, because LSO movement can happen
                     // after local state transition begins but before writeState result is obtained.
-                    if (isStateTerminal(RecordState.forId(persisterBatch.stateBatch().deliveryState())) && !isStateTerminal(persisterBatch.updatedState().state())) {
-                        deliveryCompleteCount.addAndGet(-numInFlightRecordsInBatch(persisterBatch.stateBatch().firstOffset(), persisterBatch.stateBatch().lastOffset()));
+                    if (isStateTerminal(RecordState.forId(persisterBatch.stateBatch.deliveryState())) && !isStateTerminal(persisterBatch.updatedState.state())) {
+                        deliveryCompleteCount.addAndGet(-numInFlightRecordsInBatch(persisterBatch.stateBatch.firstOffset(), persisterBatch.stateBatch.lastOffset()));
                     }
                 });
             } finally {
@@ -2972,8 +3314,8 @@ public class SharePartition implements AutoCloseable {
                             // which were in a Terminal state, but after rolling back they are in a non-Terminal state. We also
                             // need to consider only those records that lie after the start offset, because LSO movement can happen
                             // after local state transition begins but before writeState result is obtained.
-                            if (isStateTerminal(RecordState.forId(persisterBatch.stateBatch().deliveryState())) && !isStateTerminal(persisterBatch.updatedState().state())) {
-                                deliveryCompleteCount.addAndGet(-numInFlightRecordsInBatch(persisterBatch.stateBatch().firstOffset(), persisterBatch.stateBatch().lastOffset()));
+                            if (isStateTerminal(RecordState.forId(persisterBatch.stateBatch.deliveryState())) && !isStateTerminal(persisterBatch.updatedState.state())) {
+                                deliveryCompleteCount.addAndGet(-numInFlightRecordsInBatch(persisterBatch.stateBatch.firstOffset(), persisterBatch.stateBatch.lastOffset()));
                             }
                         });
                         return;
@@ -2984,10 +3326,10 @@ public class SharePartition implements AutoCloseable {
 
                     for (PersisterBatch persisterBatch : persisterBatches) {
                         persisterBatch.updatedState().completeStateTransition(true);
-                        if (persisterBatch.updatedState().state() == RecordState.AVAILABLE) {
+                        if (persisterBatch.updatedState.state() == RecordState.AVAILABLE) {
                             updateFindNextFetchOffset(true);
                         }
-                        if (persisterBatch.updatedState().state() == RecordState.ARCHIVING) {
+                        if (persisterBatch.updatedState.state() == RecordState.ARCHIVING) {
                             dlqBatches.add(persisterBatch);
                         }
                     }
@@ -3011,10 +3353,10 @@ public class SharePartition implements AutoCloseable {
                 dlqBatches.forEach(persisterBatch -> {
                     initiateDLQAndArchive(
                         persisterBatch.updatedState()::archive,
-                        persisterBatch.stateBatch().firstOffset(),
-                        persisterBatch.stateBatch().lastOffset(),
-                        persisterBatch.stateBatch().deliveryCount(),
-                        persisterBatch.dlqCause()
+                        persisterBatch.stateBatch.firstOffset(),
+                        persisterBatch.stateBatch.lastOffset(),
+                        persisterBatch.stateBatch.deliveryCount(),
+                        persisterBatch.dlqCause
                     );
                 });
             });
@@ -3048,8 +3390,10 @@ public class SharePartition implements AutoCloseable {
             // The resulting action should be to empty the cachedState altogether
             long lastCachedOffset = cachedState.lastEntry().getValue().lastOffset();
             if (lastOffsetAcknowledged == lastCachedOffset) {
-                startOffset = lastCachedOffset + 1; // The next offset that will be fetched and acquired in the share partition
-                endOffset = lastCachedOffset + 1;
+                // The next offset that will be fetched and acquired in the share partition. The log start offset can
+                // already be ahead of all cached records.
+                startOffset = Math.max(startOffset, lastCachedOffset + 1);
+                endOffset = startOffset;
                 cachedState.clear();
                 deliveryCompleteCount.set(0);
                 // Nothing further to do.
@@ -3139,16 +3483,18 @@ public class SharePartition implements AutoCloseable {
             return false;
         }
         boolean isBatchState = entry.getValue().offsetState() == null;
+        // The start offset is past the batch when the log start offset moved ahead of the records in it.
+        long offset = Math.min(startOffset, entry.getValue().lastOffset());
         boolean isOngoingTransition = isBatchState ?
             entry.getValue().batchHasOngoingStateTransition() :
-            entry.getValue().offsetState().get(startOffset).hasOngoingStateTransition();
+            entry.getValue().offsetState().get(offset).hasOngoingStateTransition();
         if (isOngoingTransition) {
             return false;
         }
 
         RecordState startOffsetState = isBatchState ?
             entry.getValue().batchState() :
-            entry.getValue().offsetState().get(startOffset).state();
+            entry.getValue().offsetState().get(offset).state();
         return isStateTerminal(startOffsetState);
     }
 
@@ -3244,6 +3590,10 @@ public class SharePartition implements AutoCloseable {
 
     // Visible for testing
     CompletableFuture<Void> writeShareGroupState(List<PersisterStateBatch> stateBatches) {
+        if (!writerGeneration.equals(Uuid.ZERO_UUID)) {
+            return mapPersisterError("write",
+                persister.writeFencedState(sharePartitionKey(), fencedWriteData(stateBatches), null, -1L, (short) -1));
+        }
         CompletableFuture<Void> future = new CompletableFuture<>();
         persister.writeState(new WriteShareGroupStateParameters.Builder()
             .setGroupTopicPartitionData(new GroupTopicPartitionData.Builder<PartitionStateBatchData>()
@@ -3393,24 +3743,7 @@ public class SharePartition implements AutoCloseable {
             }
 
             if (!stateBatches.isEmpty()) {
-                writeShareGroupState(stateBatches).whenComplete((result, exception) -> {
-                    if (exception != null) {
-                        log.debug("Failed to write the share group state on acquisition lock timeout for share partition: {}-{} memberId: {}",
-                            groupId, topicIdPartition, memberId, exception);
-                    }
-                    // Even if write share group state RPC call fails, we will still go ahead with the state transition.
-                    // Update the cached state and start and end offsets after releasing the acquisition lock on timeout.
-                    maybeUpdateCachedStateAndOffsets();
-
-                    // Persister batch state has been moved to ARCHIVING, we must now start the DLQ flow and transition to ARCHIVED.
-                    dlqBatches.forEach(dlqBatch -> initiateDLQAndArchive(
-                        dlqBatch.archiveAction(),
-                        dlqBatch.firstOffset(),
-                        dlqBatch.lastOffset(),
-                        dlqBatch.deliveryCount(),
-                        ShareGroupDLQManager.DELIVERY_COUNT_EXCEEDED
-                    ));
-                });
+                persistReleasedBatches(stateBatches, dlqBatches, memberId);
             }
 
             // If we have an acquisition lock timeout for a share-partition, then we should check if
@@ -3418,6 +3751,27 @@ public class SharePartition implements AutoCloseable {
             // Skip null check for stateBatches, it should always be initialized if reached here.
             maybeCompleteDelayedShareFetchRequest(!stateBatches.isEmpty());
         };
+    }
+
+    private void persistReleasedBatches(List<PersisterStateBatch> stateBatches, List<DlqBatch> dlqBatches, String memberId) {
+        writeShareGroupState(stateBatches).whenComplete((result, exception) -> {
+            if (exception != null) {
+                log.debug("Failed to write the share group state after releasing records for share partition: {}-{} memberId: {}",
+                    groupId, topicIdPartition, memberId, exception);
+            }
+            // Even if write share group state RPC call fails, we will still go ahead with the state transition.
+            // Update the cached state and start and end offsets after releasing the records.
+            maybeUpdateCachedStateAndOffsets();
+
+            // Persister batch state has been moved to ARCHIVING, we must now start the DLQ flow and transition to ARCHIVED.
+            dlqBatches.forEach(dlqBatch -> initiateDLQAndArchive(
+                dlqBatch.archiveAction(),
+                dlqBatch.firstOffset(),
+                dlqBatch.lastOffset(),
+                dlqBatch.deliveryCount(),
+                ShareGroupDLQManager.DELIVERY_COUNT_EXCEEDED
+            ));
+        });
     }
 
     private void releaseAcquisitionLockOnTimeoutForCompleteBatch(InFlightBatch inFlightBatch,
@@ -3621,6 +3975,7 @@ public class SharePartition implements AutoCloseable {
             long unresolvedFirstOffset = unresolvedAcquiredRecords.firstOffset();
             long unresolvedLastOffset = unresolvedAcquiredRecords.lastOffset();
             short unresolvedDeliveryCount = unresolvedAcquiredRecords.deliveryCount();
+            Uuid unresolvedAcquisitionId = unresolvedAcquiredRecords.acquisitionId();
 
             if (batchToArchive == null) {
                 result.add(unresolvedAcquiredRecords);
@@ -3646,7 +4001,8 @@ public class SharePartition implements AutoCloseable {
                     result.add(new AcquiredRecords()
                         .setFirstOffset(unresolvedFirstOffset)
                         .setLastOffset(batchToArchive.baseOffset() - 1)
-                        .setDeliveryCount(unresolvedDeliveryCount));
+                        .setDeliveryCount(unresolvedDeliveryCount)
+                        .setAcquisitionId(unresolvedAcquisitionId));
                 }
                 if (unresolvedLastOffset > batchToArchive.lastOffset()) {
                     // The offsets in unresolvedAcquiredRecords that are present after batchToArchive's lastOffset should not get filtered out
@@ -3654,7 +4010,8 @@ public class SharePartition implements AutoCloseable {
                     unresolvedAcquiredRecords = new AcquiredRecords()
                         .setFirstOffset(batchToArchive.lastOffset() + 1)
                         .setLastOffset(unresolvedLastOffset)
-                        .setDeliveryCount(unresolvedDeliveryCount);
+                        .setDeliveryCount(unresolvedDeliveryCount)
+                        .setAcquisitionId(unresolvedAcquisitionId);
                 }
             }
 
@@ -3825,12 +4182,13 @@ public class SharePartition implements AutoCloseable {
         if (!batch.isControlBatch())
             return false;
 
-        Iterator<Record> batchIterator = batch.iterator();
-        if (!batchIterator.hasNext())
-            return false;
+        try (var batchIterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+            if (!batchIterator.hasNext())
+                return false;
 
-        Record firstRecord = batchIterator.next();
-        return ControlRecordType.ABORT == ControlRecordType.parse(firstRecord.key());
+            Record firstRecord = batchIterator.next();
+            return ControlRecordType.ABORT == ControlRecordType.parse(firstRecord.key());
+        }
     }
 
     // Visible for testing. Should only be used for testing purposes.
@@ -3959,6 +4317,47 @@ public class SharePartition implements AutoCloseable {
             this.gapStartOffset = gapStartOffset;
         }
     }
+
+    private record TransactionalOwner(String transactionalId, long producerId, short producerEpoch) { }
+
+    private record TransactionalCandidate(long firstOffset, long lastOffset, InFlightBatch batch,
+                                          InFlightState state, Uuid acquisitionId, RecordState target) { }
+
+    private record RestoredTransactionalRange(long firstOffset, long lastOffset, RecordState state,
+                                               short deliveryCount, TransactionalOwner owner) { }
+
+    private static final class TransactionalReservation {
+        private final long firstOffset;
+        private final long lastOffset;
+        private final TransactionalOwner owner;
+        private final Uuid acquisitionId;
+        private final RecordState target;
+        private final InFlightState state;
+        private final CompletableFuture<Void> persistence;
+        private boolean durable;
+
+        private TransactionalReservation(long firstOffset, long lastOffset, TransactionalOwner owner, Uuid acquisitionId,
+                                         RecordState target, InFlightState state, CompletableFuture<Void> persistence, boolean durable) {
+            this.firstOffset = firstOffset;
+            this.lastOffset = lastOffset;
+            this.owner = owner;
+            this.acquisitionId = acquisitionId;
+            this.target = target;
+            this.state = state;
+            this.persistence = persistence;
+            this.durable = durable;
+        }
+    }
+
+    /**
+     * PersisterBatch class is used to record the state updates for a batch or an offset.
+     * It contains the updated in-flight state and the persister state batch to be sent to persister.
+     */
+    private record PersisterBatch(
+        InFlightState updatedState,
+        PersisterStateBatch stateBatch,
+        Throwable dlqCause
+    ) { }
 
     /**
      * OffsetAndMetadata class is used to record the last acknowledged offset post which the startOffset can be moved,

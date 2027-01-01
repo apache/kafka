@@ -18,8 +18,6 @@ package org.apache.kafka.clients.producer;
 
 import org.apache.kafka.clients.consumer.ConsumerGroupMetadata;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
-import org.apache.kafka.clients.consumer.ShareAcknowledgements;
-import org.apache.kafka.clients.consumer.ShareGroupMetadata;
 import org.apache.kafka.common.Metric;
 import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.PartitionInfo;
@@ -65,12 +63,6 @@ public interface Producer<K, V> extends Closeable {
      */
     void sendOffsetsToTransaction(Map<TopicPartition, OffsetAndMetadata> offsets,
                                   ConsumerGroupMetadata groupMetadata) throws ProducerFencedException;
-
-    /**
-     * See {@link KafkaProducer#sendShareAcknowledgementsToTransaction(ShareAcknowledgements, ShareGroupMetadata)}
-     */
-    void sendShareAcknowledgementsToTransaction(ShareAcknowledgements acknowledgements,
-                                               ShareGroupMetadata groupMetadata) throws ProducerFencedException;
 
     /**
      * See {@link KafkaProducer#prepareTransaction()}
@@ -129,8 +121,16 @@ public interface Producer<K, V> extends Closeable {
 
     /**
      * See {@link KafkaProducer#clientInstanceId(Duration)}
+     * @deprecated Since 4.5, to be removed in Kafka 5.0. Use {@link #clientInstanceId()} instead.
      */
+    @Deprecated(since = "4.5", forRemoval = true)
+    @SuppressWarnings("removal")
     Uuid clientInstanceId(Duration timeout);
+
+    /**
+     * See {@link KafkaProducer#clientInstanceId()}
+     */
+    Uuid clientInstanceId();
 
     /**
      * See {@link KafkaProducer#close()}

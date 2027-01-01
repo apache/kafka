@@ -28,8 +28,34 @@ import java.util.Objects;
  * partition number, and an optional key and value.
  * <p>
  * If a valid partition number is specified that partition will be used when sending the record. If no partition is
- * specified but a key is present a partition will be chosen using a hash of the key. If neither key nor partition is
- * present a partition will be assigned in a round-robin fashion. Note that partition numbers are 0-indexed.
+ * specified, the producer selects one as follows:
+ * <ul>
+ * <li>
+ * If a partitioner is configured via {@link ProducerConfig#PARTITIONER_CLASS_CONFIG partitioner.class}, that
+ * partitioner chooses the partition, whether or not the record has a key.
+ * </li>
+ * <li>
+ * Otherwise, the built-in partitioner is used:
+ * <ul>
+ * <li>
+ * If the record has a key, the partition is chosen using a hash of the key, unless
+ * {@link ProducerConfig#PARTITIONER_IGNORE_KEYS_CONFIG partitioner.ignore.keys} is set to {@code true}.
+ * </li>
+ * <li>
+ * If the record has no key, or keys are ignored, a sticky partitioning strategy is used. The producer keeps
+ * sending to the same partition until at least {@link ProducerConfig#BATCH_SIZE_CONFIG batch.size} bytes have been
+ * produced to it, and then chooses a partition for subsequent records. The choice is random, and is weighted by
+ * broker load when
+ * {@link ProducerConfig#PARTITIONER_ADAPTIVE_PARTITIONING_ENABLE_CONFIG partitioner.adaptive.partitioning.enable}
+ * is {@code true} (the default). When keys are ignored, records with the same key may be sent to different
+ * partitions. If {@link ProducerConfig#PARTITIONER_RACK_AWARE_CONFIG partitioner.rack.aware} is enabled and
+ * {@link ProducerConfig#CLIENT_RACK_CONFIG client.rack} is set, the producer prefers partitions whose leaders are
+ * in the client's rack.
+ * </li>
+ * </ul>
+ * </li>
+ * </ul>
+ * Note that partition numbers are zero-based.
  * <p>
  * The record also has an associated timestamp. If the user did not provide a timestamp, the producer will stamp the
  * record with its current time. The timestamp eventually used by Kafka depends on the timestamp type configured for

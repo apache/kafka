@@ -95,9 +95,6 @@ public abstract class AbstractRequest implements AbstractRequestResponse {
         this.apiKey = apiKey;
     }
 
-    /**
-     * Get the version of this AbstractRequest object.
-     */
     public short version() {
         return version;
     }
@@ -330,8 +327,8 @@ public abstract class AbstractRequest implements AbstractRequestResponse {
                 return ShareAcknowledgeRequest.parse(readable, apiVersion);
             case TXN_SHARE_ACKNOWLEDGE:
                 return TxnShareAcknowledgeRequest.parse(readable, apiVersion);
-            case VALIDATE_SHARE_GROUP_MEMBER:
-                return ValidateShareGroupMemberRequest.parse(readable, apiVersion);
+            case TXN_COMPLETE:
+                return TxnCompleteRequest.parse(readable, apiVersion);
             case ADD_RAFT_VOTER:
                 return AddRaftVoterRequest.parse(readable, apiVersion);
             case REMOVE_RAFT_VOTER:

@@ -21,7 +21,6 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.config.TopicConfig;
-import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.internals.Topic;
 import org.apache.kafka.common.message.DeleteShareGroupStateRequestData;
 import org.apache.kafka.common.message.DeleteShareGroupStateResponseData;
@@ -58,7 +57,6 @@ import org.apache.kafka.coordinator.share.metrics.ShareCoordinatorMetrics;
 import org.apache.kafka.image.MetadataDelta;
 import org.apache.kafka.image.MetadataImage;
 import org.apache.kafka.server.common.ShareVersion;
-import org.apache.kafka.server.common.TransactionVersion;
 import org.apache.kafka.server.record.BrokerCompressionType;
 import org.apache.kafka.server.share.SharePartitionKey;
 import org.apache.kafka.server.util.FutureUtils;
@@ -73,6 +71,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -80,6 +79,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 
 import static org.apache.kafka.coordinator.common.runtime.CoordinatorOperationExceptionHelper.handleOperationException;
@@ -133,6 +134,7 @@ public class ShareCoordinatorService implements ShareCoordinator {
      * and utilized in the periodic snapshot job.
      */
     private final PartitionWriter writer;
+    private final BiConsumer<ShareCoordinatorShard.TransactionCompletion, TransactionResult> transactionCompletionListener;
 
     /**
      * Cache used to optimize calls to clean up __share_group_state. Presence of same entry in the cache helps prevent
@@ -151,15 +153,29 @@ public class ShareCoordinatorService implements ShareCoordinator {
         private final int nodeId;
         private final ShareCoordinatorConfig config;
         private PartitionWriter writer;
+        private BiConsumer<ShareCoordinatorShard.TransactionCompletion, TransactionResult> transactionCompletionListener;
         private CoordinatorLoader<CoordinatorRecord> loader;
         private Time time;
         private Timer timer;
         private ShareCoordinatorMetrics coordinatorMetrics;
         private CoordinatorRuntimeMetrics coordinatorRuntimeMetrics;
+        private BooleanSupplier transactionalAcksEnabled;
 
         public Builder(int nodeId, ShareCoordinatorConfig config) {
             this.nodeId = nodeId;
             this.config = config;
+        }
+
+        public Builder withTransactionCompletionListener(
+            BiConsumer<ShareCoordinatorShard.TransactionCompletion, TransactionResult> listener
+        ) {
+            this.transactionCompletionListener = listener;
+            return this;
+        }
+
+        public Builder withTransactionalAcksEnabled(BooleanSupplier transactionalAcksEnabled) {
+            this.transactionalAcksEnabled = transactionalAcksEnabled;
+            return this;
         }
 
         public Builder withWriter(PartitionWriter writer) {
@@ -214,12 +230,15 @@ public class ShareCoordinatorService implements ShareCoordinator {
             if (coordinatorRuntimeMetrics == null) {
                 throw new IllegalArgumentException("Coordinator runtime metrics must be set.");
             }
+            if (transactionalAcksEnabled == null) {
+                throw new IllegalArgumentException("Transactional acks supplier must be set.");
+            }
 
             String logPrefix = String.format("ShareCoordinator id=%d", nodeId);
             LogContext logContext = new LogContext(String.format("[%s] ", logPrefix));
 
             CoordinatorShardBuilderSupplier<ShareCoordinatorShard, CoordinatorRecord> supplier = () ->
-                new ShareCoordinatorShard.Builder(config);
+                new ShareCoordinatorShard.Builder(config, transactionalAcksEnabled);
 
             CoordinatorEventProcessor processor = new MultiThreadedEventProcessor(
                 logContext,
@@ -257,7 +276,8 @@ public class ShareCoordinatorService implements ShareCoordinator {
                 coordinatorMetrics,
                 time,
                 timer,
-                writer
+                writer,
+                transactionCompletionListener
             );
         }
     }
@@ -271,6 +291,19 @@ public class ShareCoordinatorService implements ShareCoordinator {
         Timer timer,
         PartitionWriter writer
     ) {
+        this(logContext, config, runtime, shareCoordinatorMetrics, time, timer, writer, null);
+    }
+
+    public ShareCoordinatorService(
+        LogContext logContext,
+        ShareCoordinatorConfig config,
+        CoordinatorRuntime<ShareCoordinatorShard, CoordinatorRecord> runtime,
+        ShareCoordinatorMetrics shareCoordinatorMetrics,
+        Time time,
+        Timer timer,
+        PartitionWriter writer,
+        BiConsumer<ShareCoordinatorShard.TransactionCompletion, TransactionResult> transactionCompletionListener
+    ) {
         this.log = logContext.logger(ShareCoordinatorService.class);
         this.config = config;
         this.runtime = runtime;
@@ -278,6 +311,7 @@ public class ShareCoordinatorService implements ShareCoordinator {
         this.time = time;
         this.timer = timer;
         this.writer = writer;
+        this.transactionCompletionListener = transactionCompletionListener;
         this.lastPrunedOffsets = new ConcurrentHashMap<>();
     }
 
@@ -295,6 +329,7 @@ public class ShareCoordinatorService implements ShareCoordinator {
         // As defined in KIP-932.
         return Map.of(
             TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_DELETE,
+            TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG, "false",
             TopicConfig.COMPRESSION_TYPE_CONFIG, BrokerCompressionType.PRODUCER.name,
             TopicConfig.SEGMENT_BYTES_CONFIG, String.valueOf(config.shareCoordinatorStateTopicSegmentBytes()),
             TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, String.valueOf(config.shareCoordinatorStateTopicMinIsr()),
@@ -511,32 +546,30 @@ public class ShareCoordinatorService implements ShareCoordinator {
             );
         }
 
+        Optional<WriteShareGroupStateResponseData> transactionError = validateWriteTransaction(context, request);
+        if (transactionError.isPresent()) return CompletableFuture.completedFuture(transactionError.get());
+
         // The request received here could have multiple keys of structure group:topic:partition. However,
         // the writeState method in ShareCoordinatorShard expects a single key in the request. Hence, we will
         // be looping over the keys below and constructing new WriteShareGroupStateRequestData objects to pass
         // onto the shard method.
-        Map<Uuid, Map<Integer, CompletableFuture<WriteShareGroupStateResponseData>>> futureMap = new HashMap<>();
+        // A request can hold several writes for the same share partition, each one gets its own result.
+        Map<Uuid, List<CompletableFuture<WriteShareGroupStateResponseData>>> futureMap = new HashMap<>();
         long startTimeMs = time.hiResClockMs();
 
         request.topics().forEach(topicData -> {
-            Map<Integer, CompletableFuture<WriteShareGroupStateResponseData>> partitionFut =
-                futureMap.computeIfAbsent(topicData.topicId(), k -> new HashMap<>());
+            List<CompletableFuture<WriteShareGroupStateResponseData>> partitionFut =
+                futureMap.computeIfAbsent(topicData.topicId(), k -> new ArrayList<>());
             topicData.partitions().forEach(
                 partitionData -> {
-                    CompletableFuture<WriteShareGroupStateResponseData> future = runtime.scheduleWriteOperation(
-                            "write-share-group-state",
-                            topicPartitionFor(SharePartitionKey.getInstance(groupId, topicData.topicId(), partitionData.partition())),
-                            coordinator -> coordinator.writeState(new WriteShareGroupStateRequestData()
-                                .setGroupId(groupId)
-                                .setTopics(List.of(new WriteShareGroupStateRequestData.WriteStateData()
-                                    .setTopicId(topicData.topicId())
-                                    .setPartitions(List.of(new WriteShareGroupStateRequestData.PartitionData()
-                                        .setPartition(partitionData.partition())
-                                        .setStartOffset(partitionData.startOffset())
-                                        .setDeliveryCompleteCount(partitionData.deliveryCompleteCount())
-                                        .setLeaderEpoch(partitionData.leaderEpoch())
-                                        .setStateEpoch(partitionData.stateEpoch())
-                                        .setStateBatches(partitionData.stateBatches())))))))
+                    WriteShareGroupStateRequestData partitionRequest = new WriteShareGroupStateRequestData()
+                        .setGroupId(groupId).setTransactionalId(request.transactionalId())
+                        .setProducerId(request.producerId()).setProducerEpoch(request.producerEpoch())
+                        .setTopics(List.of(new WriteShareGroupStateRequestData.WriteStateData()
+                            .setTopicId(topicData.topicId()).setPartitions(List.of(partitionData.duplicate()))));
+                    CompletableFuture<WriteShareGroupStateResponseData> writeFuture = scheduleStateWrite(
+                        partitionRequest, topicData.topicId(), partitionData.partition());
+                    CompletableFuture<WriteShareGroupStateResponseData> future = writeFuture
                         .exceptionally(exception -> handleOperationException(
                             "write-share-group-state",
                             request,
@@ -549,23 +582,22 @@ public class ShareCoordinatorService implements ShareCoordinator {
                             ),
                             log
                         ));
-                    partitionFut.put(partitionData.partition(), future);
+                    partitionFut.add(future);
                 });
         });
 
         // Combine all futures into a single CompletableFuture<Void>.
         CompletableFuture<Void> combinedFuture = CompletableFuture.allOf(futureMap.values().stream()
-            .flatMap(partMap -> partMap.values().stream()).toArray(CompletableFuture[]::new));
+            .flatMap(List::stream).toArray(CompletableFuture[]::new));
 
-        // topicId -> {partitionId -> responseFuture}
+        // topicId -> [responseFuture]
         return combinedFuture.thenApply(v -> {
             List<WriteShareGroupStateResponseData.WriteStateResult> writeStateResults = new ArrayList<>(futureMap.size());
             futureMap.forEach(
                 (topicId, topicEntry) -> {
                     List<WriteShareGroupStateResponseData.PartitionResult> partitionResults = new ArrayList<>(topicEntry.size());
                     topicEntry.forEach(
-                        // Map of partition id -> responses from api.
-                        (partitionId, responseFut) -> {
+                        responseFut -> {
                             // This is the future returned by runtime.scheduleWriteOperation which returns when the
                             // operation has completed including error information. When this line executes, the future
                             // should be complete as we used CompletableFuture::allOf to get a combined future from
@@ -586,6 +618,73 @@ public class ShareCoordinatorService implements ShareCoordinator {
             return new WriteShareGroupStateResponseData()
                 .setResults(writeStateResults);
         });
+    }
+
+    private Optional<WriteShareGroupStateResponseData> validateWriteTransaction(
+        RequestContext context,
+        WriteShareGroupStateRequestData request
+    ) {
+        if (invalidTransactionIdentity(request)) {
+            return Optional.of(generateErrorWriteStateResponse(
+                request, Errors.INVALID_REQUEST, "Transaction identity must be complete"));
+        }
+        if (request.transactionalId() != null && context != null && context.requestVersion() < 3) {
+            return Optional.of(generateErrorWriteStateResponse(
+                request, Errors.UNSUPPORTED_VERSION, "Transactional share writes require version 3"));
+        }
+        return Optional.empty();
+    }
+
+    private static boolean invalidTransactionIdentity(WriteShareGroupStateRequestData request) {
+        if (request.transactionalId() == null) return request.producerId() != -1 || request.producerEpoch() != -1;
+        return request.transactionalId().isEmpty() || request.producerId() < 0 ||
+            request.producerEpoch() < 0 || request.producerEpoch() == Short.MAX_VALUE;
+    }
+
+    private CompletableFuture<WriteShareGroupStateResponseData> scheduleStateWrite(
+        WriteShareGroupStateRequestData request,
+        Uuid topicId,
+        int partition
+    ) {
+        TopicPartition statePartition = topicPartitionFor(SharePartitionKey.getInstance(request.groupId(), topicId, partition));
+        if (request.transactionalId() != null) {
+            return runtime.scheduleTransactionalWriteOperation("write-transactional-share-group-state", statePartition,
+                request.transactionalId(), request.producerId(), request.producerEpoch(),
+                coordinator -> coordinator.writeState(request), PartitionWriter.TransactionVerificationMode.ADD_PARTITION);
+        }
+        return runtime.scheduleWriteOperation("write-share-group-state", statePartition, coordinator -> coordinator.writeState(request));
+    }
+
+    @Override
+    public CompletableFuture<Void> completeTransaction(
+        TopicPartition tp,
+        long producerId,
+        short markerEpoch,
+        int coordinatorEpoch,
+        TransactionResult result,
+        short transactionVersion
+    ) {
+        if (!isActive.get()) return CompletableFuture.failedFuture(Errors.COORDINATOR_NOT_AVAILABLE.exception());
+        if (!Topic.SHARE_GROUP_STATE_TOPIC_NAME.equals(tp.topic())) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Expected a share-state partition"));
+        }
+        // The marker removes the staged acknowledgements, so look up their share partitions first. Both operations are
+        // queued for the same partition and run in this order, hence the marker does not wait for a response.
+        CompletableFuture<Optional<ShareCoordinatorShard.TransactionCompletion>> completion = transactionCompletionListener == null ?
+            CompletableFuture.completedFuture(Optional.empty()) :
+            runtime.scheduleReadOperation("read-share-transaction-completion", tp,
+                (coordinator, offset) -> coordinator.transactionCompletion(producerId));
+        CompletableFuture<Void> durable = runtime.scheduleTransactionCompletion("complete-share-transaction", tp, producerId,
+            markerEpoch, coordinatorEpoch, result, transactionVersion);
+        durable.thenCombine(completion, (ignored, value) -> value).whenComplete((value, error) -> {
+            if (error != null || value.isEmpty()) return;
+            try {
+                transactionCompletionListener.accept(value.get(), result);
+            } catch (RuntimeException sendError) {
+                log.debug("Unable to send share transaction completion hint", sendError);
+            }
+        });
+        return durable;
     }
 
     @Override
@@ -660,19 +759,30 @@ public class ShareCoordinatorService implements ShareCoordinator {
                     "read-update-leader-epoch-state",
                     topicPartitionFor(coordinatorKey),
                     coordinator -> coordinator.readStateAndMaybeUpdateLeaderEpoch(requestForCurrentPartition)
-                ).exceptionally(readException ->
-                    handleOperationException(
+                ).thenApply(response -> {
+                    ReadShareGroupStateResponseData.PartitionResult partition = response.results().get(0).partitions().get(0);
+                    if (context != null && context.requestVersion() < 2 &&
+                            (!Uuid.ZERO_UUID.equals(partition.stateIncarnationId()) ||
+                                !Uuid.ZERO_UUID.equals(partition.writerGeneration()) || !partition.pendingTransactions().isEmpty())) {
+                        return ReadShareGroupStateResponse.toErrorResponseData(topicId, partitionData.partition(),
+                            Errors.UNSUPPORTED_VERSION, "Transactional share state requires read version 2");
+                    }
+                    return response;
+                }).exceptionally(readException -> {
+                    Throwable cause = Errors.maybeUnwrapException(readException);
+                    return handleOperationException(
                         "read-update-leader-epoch-state",
                         request,
-                        readException,
+                        cause,
                         (error, message) -> ReadShareGroupStateResponse.toErrorResponseData(
                             topicData.topicId(),
                             partitionData.partition(),
                             error,
-                            "Unable to read share group state: " + readException.getMessage()
+                            "Unable to read share group state: " + cause.getMessage()
                         ),
                         log
-                    ));
+                    );
+                });
 
                 futureMap.computeIfAbsent(topicId, k -> new HashMap<>())
                     .put(partitionData.partition(), readFuture);
@@ -1015,38 +1125,6 @@ public class ShareCoordinatorService implements ShareCoordinator {
             return new InitializeShareGroupStateResponseData()
                 .setResults(initializeStateResult);
         });
-    }
-
-    @Override
-    public CompletableFuture<Set<SharePartitionKey>> completeTransaction(
-        TopicPartition tp,
-        long txnOwnerId,
-        short txnOwnerEpoch,
-        int coordinatorEpoch,
-        TransactionResult result,
-        short transactionVersion
-    ) {
-        if (!isActive.get()) {
-            return CompletableFuture.failedFuture(Errors.COORDINATOR_NOT_AVAILABLE.exception());
-        }
-
-        if (!tp.topic().equals(Topic.SHARE_GROUP_STATE_TOPIC_NAME)) {
-            return CompletableFuture.failedFuture(new IllegalStateException(
-                "Completing a transaction for " + tp + " is not expected"
-            ));
-        }
-
-        if (transactionVersion < TransactionVersion.TV_2.featureLevel()) {
-            return CompletableFuture.failedFuture(new UnsupportedVersionException(
-                "Transactional share markers require transaction.version 2 or newer."
-            ));
-        }
-
-        return runtime.scheduleWriteOperation(
-            "complete-share-transaction",
-            tp,
-            coordinator -> coordinator.completeTransaction(txnOwnerId, txnOwnerEpoch, result, transactionVersion)
-        );
     }
 
     private ReadShareGroupStateResponseData generateErrorReadStateResponse(

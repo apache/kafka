@@ -25,13 +25,14 @@ import kafka.server.share.SharePartitionManager
 import kafka.utils.Logging
 import org.apache.kafka.clients.CommonClientConfigs
 import org.apache.kafka.clients.admin.EndpointType
+import org.apache.kafka.clients.consumer.internals.ShareAcquireMode
 import org.apache.kafka.common.acl.AclOperation
 import org.apache.kafka.common.acl.AclOperation._
 import org.apache.kafka.common.config.ConfigResource
 import org.apache.kafka.common.errors._
 import org.apache.kafka.common.internals.Topic.{GROUP_METADATA_TOPIC_NAME, SHARE_GROUP_STATE_TOPIC_NAME, TRANSACTION_STATE_TOPIC_NAME, isInternal}
 import org.apache.kafka.common.internals.{FatalExitError, Plugin, Topic}
-import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.{AddPartitionsToTxnResult, AddPartitionsToTxnResultCollection}
+import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnResult
 import org.apache.kafka.common.message.DeleteRecordsResponseData.{DeleteRecordsPartitionResult, DeleteRecordsTopicResult}
 import org.apache.kafka.common.message.DeleteShareGroupOffsetsRequestData.DeleteShareGroupOffsetsRequestTopic
 import org.apache.kafka.common.message.DeleteShareGroupOffsetsResponseData.DeleteShareGroupOffsetsResponseTopic
@@ -98,7 +99,6 @@ class KafkaApis(val requestChannel: RequestChannel,
                 val groupCoordinator: GroupCoordinator,
                 val txnCoordinator: TransactionCoordinator,
                 val shareCoordinator: ShareCoordinator,
-                val addPartitionsToTxnManager: AddPartitionsToTxnManager,
                 val autoTopicCreationManager: AutoTopicCreationManager,
                 val brokerId: Int,
                 val config: KafkaConfig,
@@ -138,17 +138,17 @@ class KafkaApis(val requestChannel: RequestChannel,
     def responseCallback(responseOpt: Optional[AbstractResponse]): Unit = {
       responseOpt.toScala match {
         case Some(response) => requestHelper.sendForwardedResponse(request, response)
-        case None => handleInvalidVersionsDuringForwarding(request)
+        case None => closeConnectionOnFailedForwarding(request)
       }
     }
 
     forwardingManager.forwardRequest(request, r => responseCallback(r))
   }
 
-  private def handleInvalidVersionsDuringForwarding(request: Request): Unit = {
-    info(s"The client connection will be closed due to controller responded " +
-      s"unsupported version exception during $request forwarding. " +
-      s"This could happen when the controller changed after the connection was established.")
+  private def closeConnectionOnFailedForwarding(request: Request): Unit = {
+    info(s"The client connection will be closed because the forwarded request ${request.header} could not be " +
+      s"completed. This could happen when the controller changed after the connection was established, " +
+      s"or when the error response for the request could not be built.")
     requestChannel.closeConnection(request, Collections.emptyMap())
   }
 
@@ -166,10 +166,11 @@ class KafkaApis(val requestChannel: RequestChannel,
       trace(s"Handling request:${request.requestDesc(true)} from connection ${request.context.connectionId};" +
         s"securityProtocol:${request.context.securityProtocol},principal:${request.context.principal}")
 
-      if (!apiVersionManager.isApiEnabled(request.header.apiKey, request.header.apiVersion)) {
+      val requestVersion = request.context.requestVersion.toShort
+      if (!apiVersionManager.isApiEnabled(request.header.apiKey, requestVersion)) {
         // The socket server will reject APIs which are not exposed in this scope and close the connection
         // before handing them to the request handler, so this path should not be exercised in practice
-        throw new IllegalStateException(s"API ${request.header.apiKey} with version ${request.header.apiVersion} is not enabled")
+        throw new IllegalStateException(s"API ${request.header.apiKey} with version ${requestVersion} is not enabled")
       }
 
       request.header.apiKey match {
@@ -243,8 +244,8 @@ class KafkaApis(val requestChannel: RequestChannel,
         case ApiKeys.SHARE_GROUP_DESCRIBE => handleShareGroupDescribe(request).exceptionally(handleError)
         case ApiKeys.SHARE_FETCH => handleShareFetchRequest(request).exceptionally(handleError)
         case ApiKeys.SHARE_ACKNOWLEDGE => handleShareAcknowledgeRequest(request).exceptionally(handleError)
-        case ApiKeys.TXN_SHARE_ACKNOWLEDGE => handleTxnShareAcknowledgeRequest(request, requestLocal).exceptionally(handleError)
-        case ApiKeys.VALIDATE_SHARE_GROUP_MEMBER => handleValidateShareGroupMemberRequest(request).exceptionally(handleError)
+        case ApiKeys.TXN_SHARE_ACKNOWLEDGE => handleTxnShareAcknowledgeRequest(request).exceptionally(handleError)
+        case ApiKeys.TXN_COMPLETE => handleTxnCompleteRequest(request)
         case ApiKeys.INITIALIZE_SHARE_GROUP_STATE => handleInitializeShareGroupStateRequest(request).exceptionally(handleError)
         case ApiKeys.READ_SHARE_GROUP_STATE => handleReadShareGroupStateRequest(request).exceptionally(handleError)
         case ApiKeys.WRITE_SHARE_GROUP_STATE => handleWriteShareGroupStateRequest(request).exceptionally(handleError)
@@ -291,7 +292,7 @@ class KafkaApis(val requestChannel: RequestChannel,
       requestHelper.sendMaybeThrottle(request, offsetCommitRequest.getErrorResponse(Errors.GROUP_AUTHORIZATION_FAILED.exception))
       CompletableFuture.completedFuture[Unit](())
     } else {
-      val useTopicIds = OffsetCommitResponse.useTopicIds(request.header.apiVersion)
+      val useTopicIds = OffsetCommitResponse.useTopicIds(offsetCommitRequest.version)
 
       if (useTopicIds) {
         offsetCommitRequest.data.topics.forEach { topic =>
@@ -429,7 +430,7 @@ class KafkaApis(val requestChannel: RequestChannel,
 
         val topicPartition = new TopicPartition(topicName, partition.index())
         // To be compatible with the old version, only return UNKNOWN_TOPIC_ID if request version uses topicId, but the corresponding topic name can't be found.
-        if (topicName.isEmpty && request.header.apiVersion > 12)
+        if (topicName.isEmpty && produceRequest.version > 12)
           nonExistingTopicResponses += new TopicIdPartition(topicId, topicPartition) -> new PartitionResponse(Errors.UNKNOWN_TOPIC_ID)
         else
           topicIdToPartitionData += new TopicIdPartition(topicId, topicPartition) -> partition
@@ -449,7 +450,7 @@ class KafkaApis(val requestChannel: RequestChannel,
         nonExistingTopicResponses += topicIdPartition -> new PartitionResponse(Errors.UNKNOWN_TOPIC_OR_PARTITION)
       else
         try {
-          ProduceRequest.validateRecords(request.header.apiVersion, memoryRecords)
+          ProduceRequest.validateRecords(produceRequest.version, memoryRecords)
           authorizedRequestInfo += (topicIdPartition -> memoryRecords)
         } catch {
           case e: ApiException =>
@@ -462,7 +463,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     // KafkaApis#handleProduceRequest should apply auto-generated protocol to avoid extra conversion.
     // https://issues.apache.org/jira/browse/KAFKA-10730
     @nowarn("cat=deprecation")
-    def sendResponseCallback(responseStatus: Map[TopicIdPartition, PartitionResponse]): Unit = {
+    def sendProduceResponse(responseStatus: Map[TopicIdPartition, PartitionResponse]): Unit = {
       val mergedResponseStatus = responseStatus ++ unauthorizedTopicResponses ++ nonExistingTopicResponses ++ invalidRequestResponses
       var errorInResponse = false
 
@@ -476,7 +477,7 @@ class KafkaApis(val requestChannel: RequestChannel,
             topicIdPartition,
             status.error.exceptionName))
 
-          if (request.header.apiVersion >= 10) {
+          if (produceRequest.version >= 10) {
             status.error match {
               case Errors.NOT_LEADER_OR_FOLLOWER =>
                 val leaderNode = getCurrentLeader(topicIdPartition.topicPartition(), request.context.listenerName)
@@ -536,6 +537,9 @@ class KafkaApis(val requestChannel: RequestChannel,
       }
     }
 
+    def sendResponseCallback(responseStatus: Map[TopicIdPartition, PartitionResponse]): Unit =
+      requestHelper.sendOrCloseConnection(request)(sendProduceResponse(responseStatus))
+
     def processingStatsCallback(processingStats: ProduceResponseStats): Unit = {
       processingStats.foreachEntry { (topicIdPartition, info) =>
         updateRecordConversionStats(request, topicIdPartition.topicPartition(), info)
@@ -546,7 +550,7 @@ class KafkaApis(val requestChannel: RequestChannel,
       sendResponseCallback(Map.empty)
     else {
       val internalTopicsAllowed = request.header.clientId == "__admin_client"
-      val transactionSupportedOperation = AddPartitionsToTxnManager.produceRequestVersionToTransactionSupportedOperation(request.header.apiVersion())
+      val transactionSupportedOperation = AddPartitionsToTxnManager.produceRequestVersionToTransactionSupportedOperation(produceRequest.version)
       // call the replica manager to append messages to the replicas
       replicaManager.handleProduceAppend(
         timeout = produceRequest.timeout.toLong,
@@ -569,9 +573,9 @@ class KafkaApis(val requestChannel: RequestChannel,
    * Handle a fetch request
    */
   def handleFetchRequest(request: Request): Unit = {
-    val versionId = request.header.apiVersion
     val clientId = request.header.clientId
     val fetchRequest = request.body(classOf[FetchRequest])
+    val versionId = fetchRequest.version
     val topicNames =
       if (fetchRequest.version() >= 13)
         metadataCache.topicIdsToNames()
@@ -721,7 +725,7 @@ class KafkaApis(val requestChannel: RequestChannel,
             requestHelper.throttle(quotas.request, request, requestThrottleTimeMs)
           }
           // If throttling is required, return an empty response.
-          fetchContext.getThrottledResponse(maxThrottleTimeMs, nodeEndpoints.values.toSeq.asJava)
+          fetchContext.getThrottledResponse(maxThrottleTimeMs, partitions, nodeEndpoints.values.toSeq.asJava)
         } else {
           // Get the actual response. This will update the fetch context.
           val fetchResponse = fetchContext.updateAndGenerateResponseData(partitions, nodeEndpoints.values.toSeq.asJava)
@@ -790,7 +794,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     val correlationId = request.header.correlationId
     val clientId = request.header.clientId
     val offsetRequest = request.body(classOf[ListOffsetsRequest])
-    val version = request.header.apiVersion
+    val version = offsetRequest.version
 
     def buildErrorResponse(e: Errors, partition: ListOffsetsPartition): ListOffsetsPartitionResponse = {
       new ListOffsetsPartitionResponse()
@@ -800,10 +804,17 @@ class KafkaApis(val requestChannel: RequestChannel,
         .setOffset(ListOffsetsResponse.UNKNOWN_OFFSET)
     }
 
-    val partitionResult = authHelper.partitionByAuthorized(request.context,
-        DESCRIBE, TOPIC, offsetRequest.topics, (t: ListOffsetsRequestData.ListOffsetsTopic) => t.name)
-    val authorizedRequestInfo = partitionResult.authorized.asScala
-    val unauthorizedRequestInfo = partitionResult.unauthorized.asScala
+    val (authorizedRequestInfo, unauthorizedRequestInfo) =
+      if (offsetRequest.replicaId != ListOffsetsRequest.CONSUMER_REPLICA_ID) {
+        if (authHelper.authorize(request.context, CLUSTER_ACTION, CLUSTER, CLUSTER_NAME))
+          (offsetRequest.topics.asScala.toSeq, Seq.empty[ListOffsetsRequestData.ListOffsetsTopic])
+        else
+          (Seq.empty[ListOffsetsRequestData.ListOffsetsTopic], offsetRequest.topics.asScala.toSeq)
+      } else {
+        val partitionResult = authHelper.partitionByAuthorized(request.context,
+          DESCRIBE, TOPIC, offsetRequest.topics, (t: ListOffsetsRequestData.ListOffsetsTopic) => t.name)
+        (partitionResult.authorized.asScala.toSeq, partitionResult.unauthorized.asScala.toSeq)
+      }
 
     val unauthorizedResponseStatus = unauthorizedRequestInfo.map(topic =>
       new ListOffsetsTopicResponse()
@@ -863,8 +874,7 @@ class KafkaApis(val requestChannel: RequestChannel,
       val nonExistingTopics = new util.HashSet[String](topics)
       nonExistingTopics.removeAll(existingTopics)
       val nonExistingTopicResponses = if (allowAutoTopicCreation) {
-        val controllerMutationQuota = quotas.controllerMutation.newPermissiveQuotaFor(request.session, request.header.clientId)
-        autoTopicCreationManager.createTopics(nonExistingTopics, controllerMutationQuota, request.context)
+        autoTopicCreationManager.createTopics(nonExistingTopics, request.context)
       } else {
         nonExistingTopics.stream().map(topic => {
           val error = try {
@@ -893,7 +903,7 @@ class KafkaApis(val requestChannel: RequestChannel,
 
   def handleTopicMetadataRequest(request: Request): Unit = {
     val metadataRequest = request.body(classOf[MetadataRequest])
-    val requestVersion = request.header.apiVersion
+    val requestVersion = metadataRequest.version
 
     // Topic IDs are not supported for versions 10 and 11. Topic names can not be null in these versions.
     if (!metadataRequest.isAllTopics) {
@@ -922,7 +932,8 @@ class KafkaApis(val requestChannel: RequestChannel,
     else if (useTopicId)
       knownTopicNames
     else
-      metadataRequest.topics.asScala.toSet
+      // The topics with neither a topic ID nor a name are ignored.
+      metadataRequest.topics.asScala.filter(_ != null).toSet
 
     val authorizedForDescribeTopics = authHelper.filterByAuthorized(request.context, DESCRIBE, TOPIC,
       topics.asJava, true, !metadataRequest.isAllTopics, (t: String) => t)
@@ -1041,7 +1052,7 @@ class KafkaApis(val requestChannel: RequestChannel,
         futures += CompletableFuture.completedFuture(OffsetFetchResponse.groupError(
           groupOffsetFetch,
           Errors.GROUP_AUTHORIZATION_FAILED,
-          request.header.apiVersion()
+          offsetFetchRequest.version
         ))
       } else if (isAllPartitions) {
         futures += fetchAllOffsetsForGroup(
@@ -1061,7 +1072,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     CompletableFuture.allOf(futures.toArray: _*).handle[Unit] { (_, _) =>
       val groupResponses = new ArrayBuffer[OffsetFetchResponseData.OffsetFetchResponseGroup](futures.size)
       futures.foreach(future => groupResponses += future.get())
-      requestHelper.sendMaybeThrottle(request, new OffsetFetchResponse.Builder(groupResponses.asJava).build(request.context.apiVersion))
+      requestHelper.sendMaybeThrottle(request, new OffsetFetchResponse.Builder(groupResponses.asJava).build(offsetFetchRequest.version))
     }
   }
 
@@ -1070,7 +1081,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     groupFetchRequest: OffsetFetchRequestData.OffsetFetchRequestGroup,
     requireStable: Boolean
   ): CompletableFuture[OffsetFetchResponseData.OffsetFetchResponseGroup] = {
-    val useTopicIds = OffsetFetchRequest.useTopicIds(requestContext.apiVersion)
+    val useTopicIds = OffsetFetchRequest.useTopicIds(requestContext.effectiveApiVersion)
 
     groupCoordinator.fetchOffsets(
       requestContext,
@@ -1081,7 +1092,7 @@ class KafkaApis(val requestChannel: RequestChannel,
         OffsetFetchResponse.groupError(
           groupFetchRequest,
           Errors.forException(exception),
-          requestContext.apiVersion()
+          requestContext.effectiveApiVersion()
         )
       } else if (groupFetchResponse.errorCode() != Errors.NONE.code) {
         groupFetchResponse
@@ -1124,7 +1135,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     groupFetchRequest: OffsetFetchRequestData.OffsetFetchRequestGroup,
     requireStable: Boolean
   ): CompletableFuture[OffsetFetchResponseData.OffsetFetchResponseGroup] = {
-    val useTopicIds = OffsetFetchRequest.useTopicIds(requestContext.apiVersion)
+    val useTopicIds = OffsetFetchRequest.useTopicIds(requestContext.effectiveApiVersion)
 
     if (useTopicIds) {
       groupFetchRequest.topics.forEach { topic =>
@@ -1185,7 +1196,7 @@ class KafkaApis(val requestChannel: RequestChannel,
         OffsetFetchResponse.groupError(
           groupFetchRequest,
           Errors.forException(exception),
-          requestContext.apiVersion()
+          requestContext.effectiveApiVersion()
         )
       } else if (groupFetchResponse.errorCode() != Errors.NONE.code) {
         groupFetchResponse
@@ -1201,7 +1212,7 @@ class KafkaApis(val requestChannel: RequestChannel,
   }
 
   def handleFindCoordinatorRequest(request: Request): Unit = {
-    val version = request.header.apiVersion
+    val version = request.body(classOf[FindCoordinatorRequest]).version
     if (version < 4) {
       handleFindCoordinatorRequestLessThanV4(request)
     } else {
@@ -1264,7 +1275,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     else if (keyType == CoordinatorType.TRANSACTION.id &&
         !authHelper.authorize(request.context, DESCRIBE, TRANSACTIONAL_ID, key))
       (Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED, Node.noNode)
-    else if (keyType == CoordinatorType.SHARE.id && request.context.apiVersion < 6)
+    else if (keyType == CoordinatorType.SHARE.id && request.context.effectiveApiVersion < 6)
       (Errors.INVALID_REQUEST, Node.noNode)
     else {
       if (keyType == CoordinatorType.SHARE.id) {
@@ -1293,8 +1304,7 @@ class KafkaApis(val requestChannel: RequestChannel,
       val topicMetadata = metadataCache.getTopicMetadata(internalTopics, request.context.listenerName, false, false).asScala
 
       if (topicMetadata.headOption.isEmpty) {
-        val controllerMutationQuota = quotas.controllerMutation.newPermissiveQuotaFor(request.session, request.header.clientId)
-        autoTopicCreationManager.createTopics(internalTopics, controllerMutationQuota)
+        autoTopicCreationManager.createTopics(internalTopics)
         (Errors.COORDINATOR_NOT_AVAILABLE, Node.noNode)
       } else {
         if (topicMetadata.head.errorCode != Errors.NONE.code) {
@@ -1340,7 +1350,7 @@ class KafkaApis(val requestChannel: RequestChannel,
       if (exception != null) {
         requestHelper.sendMaybeThrottle(request, describeRequest.getErrorResponse(exception))
       } else {
-        if (request.header.apiVersion >= 3 && includeAuthorizedOperations) {
+        if (describeRequest.version >= 3 && includeAuthorizedOperations) {
           results.forEach { groupResult =>
             if (groupResult.errorCode == Errors.NONE.code) {
               groupResult.setAuthorizedOperations(authHelper.authorizedOperations(
@@ -1408,7 +1418,7 @@ class KafkaApis(val requestChannel: RequestChannel,
         if (exception != null) {
           requestHelper.sendMaybeThrottle(request, joinGroupRequest.getErrorResponse(exception))
         } else {
-          requestHelper.sendMaybeThrottle(request, new JoinGroupResponse(response, request.context.apiVersion))
+          requestHelper.sendMaybeThrottle(request, new JoinGroupResponse(response, joinGroupRequest.version))
         }
       }
     }
@@ -1472,7 +1482,7 @@ class KafkaApis(val requestChannel: RequestChannel,
         // clients cannot interpret the new code, so downgrade it to UNKNOWN_SERVER_ERROR.
         // ErrorMessage is "versions": "3+", "ignorable": true and is stripped at the
         // serialization layer for v<3, so only the error code needs gating here.
-        if (request.context.apiVersion < 3) {
+        if (deleteGroupsRequest.version < 3) {
           results.forEach { result =>
             if (result.errorCode == Errors.GROUP_DELETION_FAILED.code) {
               result.setErrorCode(Errors.UNKNOWN_SERVER_ERROR.code)
@@ -1560,7 +1570,7 @@ class KafkaApis(val requestChannel: RequestChannel,
       } else if (clusterIdOrNodeIdIsInvalid(apiVersionRequest)) {
         apiVersionRequest.getErrorResponse(requestThrottleMs, Errors.REBOOTSTRAP_REQUIRED.exception)
       } else {
-        apiVersionManager.apiVersionResponse(requestThrottleMs, request.header.apiVersion() < 4)
+        apiVersionManager.apiVersionResponse(requestThrottleMs, apiVersionRequest.version < 4)
       }
     }
 
@@ -1610,7 +1620,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     }
 
     // the callback for sending a DeleteRecordsResponse
-    def sendResponseCallback(authorizedTopicResponses: Map[TopicPartition, DeleteRecordsPartitionResult]): Unit = {
+    def sendDeleteRecordsResponse(authorizedTopicResponses: Map[TopicPartition, DeleteRecordsPartitionResult]): Unit = {
       val mergedResponseStatus = authorizedTopicResponses ++ unauthorizedTopicResponses ++ nonExistingTopicResponses
       mergedResponseStatus.foreachEntry { (topicPartition, status) =>
         if (status.errorCode != Errors.NONE.code) {
@@ -1635,6 +1645,9 @@ class KafkaApis(val requestChannel: RequestChannel,
               }.toList.asJava))
           }.toList.asJava))))
     }
+
+    def sendResponseCallback(authorizedTopicResponses: Map[TopicPartition, DeleteRecordsPartitionResult]): Unit =
+      requestHelper.sendOrCloseConnection(request)(sendDeleteRecordsResponse(authorizedTopicResponses))
 
     if (authorizedForDeleteTopicOffsets.isEmpty)
       sendResponseCallback(Map.empty)
@@ -1679,10 +1692,10 @@ class KafkaApis(val requestChannel: RequestChannel,
         val responseData = new InitProducerIdResponseData()
           .setProducerId(result.producerId)
           .setProducerEpoch(result.producerEpoch)
-          .setOngoingTxnProducerId(result.ongoingTxnProducerId)
-          .setOngoingTxnProducerEpoch(result.ongoingTxnProducerEpoch)
           .setThrottleTimeMs(requestThrottleMs)
           .setErrorCode(finalError.code)
+          .setOngoingTxnProducerId(result.ongoingTxnProducerId)
+          .setOngoingTxnProducerEpoch(result.ongoingTxnProducerEpoch)
         val responseBody = new InitProducerIdResponse(responseData)
         trace(s"Completed $transactionalId's InitProducerIdRequest with result $result from client ${request.header.clientId}.")
         responseBody
@@ -1842,15 +1855,15 @@ class KafkaApis(val requestChannel: RequestChannel,
         val markerTransactionVersion = marker.transactionVersion
 
         partitionsWithCompatibleMessageFormat.foreach { partition =>
-          if (partition.topic == GROUP_METADATA_TOPIC_NAME) {
-            groupCoordinator.completeTransaction(
-              partition,
-              marker.producerId,
-              marker.producerEpoch,
-              marker.coordinatorEpoch,
-              marker.transactionResult,
-              markerTransactionVersion
-            ).whenComplete { (_, exception) =>
+          if (partition.topic == GROUP_METADATA_TOPIC_NAME || partition.topic == SHARE_GROUP_STATE_TOPIC_NAME) {
+            val completion = if (partition.topic == GROUP_METADATA_TOPIC_NAME) {
+              groupCoordinator.completeTransaction(partition, marker.producerId, marker.producerEpoch,
+                marker.coordinatorEpoch, marker.transactionResult, markerTransactionVersion)
+            } else {
+              shareCoordinator.completeTransaction(partition, marker.producerId, marker.producerEpoch,
+                marker.coordinatorEpoch, marker.transactionResult, markerTransactionVersion)
+            }
+            completion.whenComplete { (_, exception) =>
               val error = if (exception == null) {
                 Errors.NONE
               } else {
@@ -1864,27 +1877,6 @@ class KafkaApis(val requestChannel: RequestChannel,
                 }
               }
               addResultAndMaybeComplete(partition, error)
-            }
-          } else if (partition.topic == SHARE_GROUP_STATE_TOPIC_NAME) {
-            shareCoordinator.completeTransaction(
-              partition,
-              marker.producerId,
-              marker.producerEpoch,
-              marker.coordinatorEpoch,
-              marker.transactionResult,
-              markerTransactionVersion
-            ).whenComplete { (affectedSharePartitions, exception) =>
-              val markerError = if (exception == null) {
-                Errors.NONE
-              } else {
-                Errors.forException(exception) match {
-                  case Errors.COORDINATOR_NOT_AVAILABLE | Errors.COORDINATOR_LOAD_IN_PROGRESS | Errors.NOT_COORDINATOR =>
-                    Errors.NOT_LEADER_OR_FOLLOWER
-                  case error =>
-                    error
-                }
-              }
-              addResultAndMaybeComplete(partition, markerError)
             }
           } else {
             // Otherwise, the regular appendRecords path is used for all the non __consumer_offsets
@@ -1924,13 +1916,16 @@ class KafkaApis(val requestChannel: RequestChannel,
   }
 
   def handleAddPartitionsToTxnRequest(request: Request, requestLocal: RequestLocal): Unit = {
+    implicit val topicPartitionOrdering: Ordering[TopicPartition] = Ordering.by(tp => (tp.topic, tp.partition))
+
+    val originalRequest = request.body(classOf[AddPartitionsToTxnRequest])
     val addPartitionsToTxnRequest =
-      if (request.context.apiVersion() < 4)
-        request.body(classOf[AddPartitionsToTxnRequest]).normalizeRequest()
+      if (originalRequest.version < 4)
+        originalRequest.normalizeRequest()
       else
-        request.body(classOf[AddPartitionsToTxnRequest])
+        originalRequest
     val version = addPartitionsToTxnRequest.version
-    val responses = new AddPartitionsToTxnResultCollection()
+    val responses = new util.ArrayList[AddPartitionsToTxnResult]()
     val partitionsByTransaction = addPartitionsToTxnRequest.partitionsByTransaction()
 
     // Newer versions of the request should only come from other brokers.
@@ -1973,10 +1968,10 @@ class KafkaApis(val requestChannel: RequestChannel,
 
       // Versions < 4 come from clients and must be authorized to write for the given transaction and for the given topics.
       if (version < 4 && !authHelper.authorize(request.context, WRITE, TRANSACTIONAL_ID, transactionalId)) {
-        addResultAndMaybeSendResponse(addPartitionsToTxnRequest.errorResponseForTransaction(transactionalId, Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED))
+        addResultAndMaybeSendResponse(addPartitionsToTxnRequest.errorResponseForTransaction(transaction, Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED))
       } else {
-        val unauthorizedTopicErrors = mutable.Map[TopicPartition, Errors]()
-        val nonExistingTopicErrors = mutable.Map[TopicPartition, Errors]()
+        val unauthorizedTopicErrors = mutable.TreeMap[TopicPartition, Errors]()
+        val nonExistingTopicErrors = mutable.TreeMap[TopicPartition, Errors]()
         val authorizedPartitions = new util.HashSet[TopicPartition]()
 
         // Only request versions less than 4 need write authorization since they come from clients.
@@ -2012,7 +2007,7 @@ class KafkaApis(val requestChannel: RequestChannel,
                 error
               }
             }
-            addResultAndMaybeSendResponse(addPartitionsToTxnRequest.errorResponseForTransaction(transactionalId, finalError))
+            addResultAndMaybeSendResponse(addPartitionsToTxnRequest.errorResponseForTransaction(transaction, finalError))
           }
 
           if (!transaction.verifyOnly) {
@@ -2119,7 +2114,7 @@ class KafkaApis(val requestChannel: RequestChannel,
       sendResponse(txnOffsetCommitRequest.getErrorResponse(Errors.GROUP_AUTHORIZATION_FAILED.exception))
       CompletableFuture.completedFuture[Unit](())
     } else {
-      val useTopicIds = TxnOffsetCommitResponse.useTopicIds(request.header.apiVersion)
+      val useTopicIds = TxnOffsetCommitResponse.useTopicIds(txnOffsetCommitRequest.version)
 
       if (useTopicIds) {
         // For v6+, the request carries topic IDs. Resolve them to topic names via the
@@ -2270,14 +2265,14 @@ class KafkaApis(val requestChannel: RequestChannel,
               original.data(),
               preprocessingResponses,
               result).setThrottleTimeMs(requestThrottleMs)))
-        case _ => handleInvalidVersionsDuringForwarding(request)
+        case _ => closeConnectionOnFailedForwarding(request)
       }
     }
     if (remaining.resources().isEmpty) {
       sendResponse(Optional.of(new AlterConfigsResponseData()))
     } else {
       forwardingManager.forwardRequest(request,
-        new AlterConfigsRequest(remaining, request.header.apiVersion()),
+        new AlterConfigsRequest(remaining, original.version),
         response => sendResponse(response.map(_.data())))
     }
   }
@@ -2296,7 +2291,7 @@ class KafkaApis(val requestChannel: RequestChannel,
               original.data(),
               preprocessingResponses,
               result).setThrottleTimeMs(requestThrottleMs)))
-        case _ => handleInvalidVersionsDuringForwarding(request)
+        case _ => closeConnectionOnFailedForwarding(request)
       }
     }
 
@@ -2304,7 +2299,7 @@ class KafkaApis(val requestChannel: RequestChannel,
       sendResponse(Optional.of(new IncrementalAlterConfigsResponseData()))
     } else {
       forwardingManager.forwardRequest(request,
-        new IncrementalAlterConfigsRequest(remaining, request.header.apiVersion()),
+        new IncrementalAlterConfigsRequest(remaining, original.version),
         response => sendResponse(response.map(_.data())))
     }
   }
@@ -2375,15 +2370,15 @@ class KafkaApis(val requestChannel: RequestChannel,
 
     if (!allowTokenRequests(request)) {
       requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
-        CreateDelegationTokenResponse.prepareResponse(request.context.requestVersion, requestThrottleMs,
+        CreateDelegationTokenResponse.prepareResponse(createTokenRequest.version, requestThrottleMs,
           Errors.DELEGATION_TOKEN_REQUEST_NOT_ALLOWED, owner, requester))
     } else if (!owner.equals(requester) && !authHelper.authorize(request.context, CREATE_TOKENS, USER, owner.toString)) {
       requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
-        CreateDelegationTokenResponse.prepareResponse(request.context.requestVersion, requestThrottleMs,
+        CreateDelegationTokenResponse.prepareResponse(createTokenRequest.version, requestThrottleMs,
           Errors.DELEGATION_TOKEN_AUTHORIZATION_FAILED, owner, requester))
     } else if (renewerList.exists(principal => principal.getPrincipalType != KafkaPrincipal.USER_TYPE)) {
       requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
-        CreateDelegationTokenResponse.prepareResponse(request.context.requestVersion, requestThrottleMs,
+        CreateDelegationTokenResponse.prepareResponse(createTokenRequest.version, requestThrottleMs,
           Errors.INVALID_PRINCIPAL_TYPE, owner, requester))
     } else {
       forwardToController(request)
@@ -2422,7 +2417,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     // the callback for sending a describe token response
     def sendResponseCallback(error: Errors, tokenDetails: util.List[DelegationToken]): Unit = {
       requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
-        new DescribeDelegationTokenResponse(request.context.requestVersion(), requestThrottleMs, error, tokenDetails))
+        new DescribeDelegationTokenResponse(describeTokenRequest.version, requestThrottleMs, error, tokenDetails))
       trace("Sending describe token response for correlation id %d to client %s."
         .format(request.header.correlationId, request.header.clientId))
     }
@@ -3048,6 +3043,10 @@ class KafkaApis(val requestChannel: RequestChannel,
           }
 
           // Clients are not allowed to see topics that are not authorized for Describe.
+          //
+          // Only the structured topology is checked: its topics are resolved against broker metadata, so
+          // returning them could reveal whether a topic exists. The topology description holds client-pushed
+          // strings that the broker returns as-is, so it needs only DESCRIBE on the group.
           if (authorizerPlugin.isDefined) {
             val topicsToCheck = response.groups.stream()
               .filter(group => group.topology != null)
@@ -3100,6 +3099,10 @@ class KafkaApis(val requestChannel: RequestChannel,
 
   def handleGetTelemetrySubscriptionsRequest(request: Request): Unit = {
     val subscriptionRequest = request.body(classOf[GetTelemetrySubscriptionsRequest])
+    if (!clientMetricsManager.isTelemetryExporterConfigured) {
+      requestHelper.sendMaybeThrottle(request, subscriptionRequest.getErrorResponse(Errors.UNSUPPORTED_VERSION.exception))
+      return
+    }
     try {
       requestHelper.sendMaybeThrottle(request, clientMetricsManager.processGetTelemetrySubscriptionRequest(subscriptionRequest, request.context))
     } catch {
@@ -3110,6 +3113,10 @@ class KafkaApis(val requestChannel: RequestChannel,
 
   private def handlePushTelemetryRequest(request: Request): Unit = {
     val pushTelemetryRequest = request.body(classOf[PushTelemetryRequest])
+    if (!clientMetricsManager.isTelemetryExporterConfigured) {
+      requestHelper.sendMaybeThrottle(request, pushTelemetryRequest.getErrorResponse(Errors.UNSUPPORTED_VERSION.exception))
+      return
+    }
     try {
       requestHelper.sendMaybeThrottle(request, clientMetricsManager.processPushTelemetryRequest(pushTelemetryRequest, request.context))
     } catch {
@@ -3347,6 +3354,25 @@ class KafkaApis(val requestChannel: RequestChannel,
     val forgottenTopics = shareFetchRequest.forgottenTopics(topicIdNames)
     var shareFetchContext: ShareFetchContext = null
 
+    // The maxRecords is available from version 1 and cannot be negative. A value of 0 is valid, for example
+    // clients send it in record-limit mode to the nodes not being fetched from, when the request carries only
+    // acknowledgements or share session changes.
+    if (shareFetchRequest.version >= 1 && shareFetchRequest.data.maxRecords < 0) {
+      val errorMsg = s"maxRecords must not be negative, but found ${shareFetchRequest.data.maxRecords}."
+      error(errorMsg)
+      requestHelper.sendMaybeThrottle(request, shareFetchRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, Errors.INVALID_REQUEST.exception(errorMsg)))
+      return CompletableFuture.completedFuture[Unit](())
+    }
+
+    // The shareAcquireMode is available from version 2 and must be the id of a known ShareAcquireMode.
+    val shareAcquireMode = shareFetchRequest.data.shareAcquireMode
+    if (!ShareAcquireMode.values.exists(_.id == shareAcquireMode)) {
+      val errorMsg = s"Unknown share acquire mode $shareAcquireMode."
+      error(errorMsg)
+      requestHelper.sendMaybeThrottle(request, shareFetchRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, Errors.INVALID_REQUEST.exception(errorMsg)))
+      return CompletableFuture.completedFuture[Unit](())
+    }
+
     // KIP-1222 enforces setting the maxBytes, minBytes, maxRecords, maxWaitMs
     // values to 0, in case isRenewAck is true.
     if (shareFetchRequest.version >= 2 && shareFetchRequest.data.isRenewAck) {
@@ -3405,11 +3431,15 @@ class KafkaApis(val requestChannel: RequestChannel,
     shareFetchData.forEach { tp => if (!topicIdPartitionSeq.contains(tp)) topicIdPartitionSeq += tp}
 
     // Kafka share consumers need READ permission on each topic they are fetching.
+    // The authorizer checks by topic name so filter out topics whose name is unknown.
+    // They have already been given UNKNOWN_TOPIC_ID errors, in the erroneous partitions
+    // of the share fetch context for fetching, and in getAcknowledgeBatchesFromShareFetchRequest
+    // for piggybacked acknowledgements.
     val authorizedTopics = authHelper.filterByAuthorized(
       request.context,
       READ,
       TOPIC,
-      topicIdPartitionSeq.asJava,
+      topicIdPartitionSeq.filter(_.topicPartition.topic != null).asJava,
       (tp: TopicIdPartition) => tp.topicPartition.topic
     ).asScala
 
@@ -3429,7 +3459,7 @@ class KafkaApis(val requestChannel: RequestChannel,
         authorizedTopics,
         groupId,
         memberId,
-        shareFetchRequest.version == 2,
+        shareFetchRequest.version >= 2,
         shareFetchRequest.data.isRenewAck
       )
     }
@@ -3446,7 +3476,7 @@ class KafkaApis(val requestChannel: RequestChannel,
       if (shareFetchRequest.version() >= 2 && shareFetchRequest.data.isRenewAck)
         CompletableFuture.completedFuture(mutable.Map.empty[TopicIdPartition, ShareFetchResponseData.PartitionData])
       else
-        handleFetchFromShareFetchRequest(request, shareSessionEpoch, erroneousAndValidPartitionData, sharePartitionManager, authorizedTopics)
+        handleFetchFromShareFetchRequest(request, erroneousAndValidPartitionData, sharePartitionManager, authorizedTopics)
 
     def combineShareFetchAndShareAcknowledgeResponses(fetchResult: CompletableFuture[Map[TopicIdPartition, ShareFetchResponseData.PartitionData]],
                                                       acknowledgeResult: CompletableFuture[Map[TopicIdPartition, ShareAcknowledgeResponseData.PartitionData]],
@@ -3516,7 +3546,7 @@ class KafkaApis(val requestChannel: RequestChannel,
           }
 
           if (shareSessionEpoch == ShareRequestMetadata.FINAL_EPOCH) {
-            sharePartitionManager.releaseSession(groupId, memberId).
+            sharePartitionManager.releaseSession(groupId, memberId, request.context.connectionId).
               whenComplete((releaseAcquiredRecordsData, throwable) =>
                 if (throwable != null) {
                   error(s"Releasing share session close with correlation from client ${request.header.clientId}  " +
@@ -3542,7 +3572,6 @@ class KafkaApis(val requestChannel: RequestChannel,
 
   // Visible for Testing
   def handleFetchFromShareFetchRequest(request: Request,
-                                       shareSessionEpoch: Int,
                                        erroneousAndValidPartitionData: ErroneousAndValidPartitionData,
                                        sharePartitionManagerInstance: SharePartitionManager,
                                        authorizedTopics: Set[String]
@@ -3603,19 +3632,20 @@ class KafkaApis(val requestChannel: RequestChannel,
         shareFetchRequest.data.memberId,
         params,
         shareFetchRequest.data.shareAcquireMode,
-        shareSessionEpoch,
         shareFetchRequest.data.maxRecords,
         shareFetchRequest.data.batchSize,
         interestedTopicPartitions
       ).thenApply{ result =>
-        val combinedResult = mutable.Map.empty[TopicIdPartition, ShareFetchResponseData.PartitionData]
+        // Preserve the fetch order of the partitions, the share session uses it to re-order the partitions
+        // for the subsequent fetch.
+        val combinedResult = mutable.LinkedHashMap.empty[TopicIdPartition, ShareFetchResponseData.PartitionData]
         result.asScala.foreach { case (tp, data) =>
           combinedResult += (tp -> data)
         }
         erroneous.foreach { case (tp, data) =>
           combinedResult += (tp -> data)
         }
-        combinedResult.toMap
+        combinedResult
       }
     }
   }
@@ -3711,7 +3741,7 @@ class KafkaApis(val requestChannel: RequestChannel,
 
     try {
       // Updating the cache for Share Session Handling
-      sharePartitionManager.acknowledgeSessionUpdate(groupId, memberId, shareSessionEpoch)
+      sharePartitionManager.acknowledgeSessionUpdate(groupId, memberId, shareSessionEpoch, request.context.connectionId)
     } catch {
       case e: Exception =>
         requestHelper.sendMaybeThrottle(request, shareAcknowledgeRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, e))
@@ -3731,23 +3761,26 @@ class KafkaApis(val requestChannel: RequestChannel,
       }
     }
 
+    // Kafka share consumers need READ permission on each topic they are acknowledging.
+    // The authorizer checks by topic name so filter out topics whose name is unknown.
+    // They are given UNKNOWN_TOPIC_ID errors by getAcknowledgeBatchesFromShareAcknowledgeRequest.
     val authorizedTopics = authHelper.filterByAuthorized(
       request.context,
       READ,
       TOPIC,
-      topicIdPartitionSeq.asJava,
+      topicIdPartitionSeq.filter(_.topicPartition.topic != null).asJava,
       (tp: TopicIdPartition) => tp.topicPartition.topic
     ).asScala
 
     val erroneous = mutable.Map[TopicIdPartition, ShareAcknowledgeResponseData.PartitionData]()
     val acknowledgementDataFromRequest = getAcknowledgeBatchesFromShareAcknowledgeRequest(shareAcknowledgeRequest, topicIdNames, erroneous)
-    handleAcknowledgements(acknowledgementDataFromRequest, erroneous, sharePartitionManager, authorizedTopics, groupId, memberId, shareAcknowledgeRequest.version == 2, shareAcknowledgeRequest.data.isRenewAck)
+    handleAcknowledgements(acknowledgementDataFromRequest, erroneous, sharePartitionManager, authorizedTopics, groupId, memberId, shareAcknowledgeRequest.version >= 2, shareAcknowledgeRequest.data.isRenewAck)
       .handle[Unit] {(result, exception) =>
         if (exception != null) {
           requestHelper.sendMaybeThrottle(request, shareAcknowledgeRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, exception))
         } else {
           if (shareSessionEpoch == ShareRequestMetadata.FINAL_EPOCH) {
-            sharePartitionManager.releaseSession(groupId, memberId).
+            sharePartitionManager.releaseSession(groupId, memberId, request.context.connectionId).
               whenComplete{ (releaseAcquiredRecordsData, throwable) =>
                 if (throwable != null) {
                   debug(s"Releasing share session close with correlation from client ${request.header.clientId}  " +
@@ -3762,180 +3795,93 @@ class KafkaApis(val requestChannel: RequestChannel,
       }
   }
 
-  def handleTxnShareAcknowledgeRequest(request: Request, requestLocal: RequestLocal): CompletableFuture[Unit] = {
-    val txnShareAcknowledgeRequest = request.body(classOf[TxnShareAcknowledgeRequest])
+  def handleTxnShareAcknowledgeRequest(request: Request): CompletableFuture[Unit] = {
+    val txnRequest = request.body(classOf[TxnShareAcknowledgeRequest])
+    val data = txnRequest.data
 
-    if (!isTransactionalShareAcknowledgeEnabled) {
-      requestHelper.sendMaybeThrottle(request,
-        txnShareAcknowledgeRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, Errors.UNSUPPORTED_VERSION.exception))
-      return CompletableFuture.completedFuture[Unit](())
+    def respondWithError(error: Throwable): CompletableFuture[Unit] = {
+      requestHelper.sendMaybeThrottle(request, txnRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, error))
+      CompletableFuture.completedFuture[Unit](())
     }
 
-    val data = txnShareAcknowledgeRequest.data
-    val groupId = data.groupId
-    val memberId = data.memberId
-    val memberEpoch = data.memberEpoch
-    val transactionalId = data.transactionalId
-    val producerId = data.producerId
-    val producerEpoch = data.producerEpoch
-
-    if (groupId == null || transactionalId == null || !isMemberIdValid(memberId)) {
-      requestHelper.sendMaybeThrottle(request,
-        txnShareAcknowledgeRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, Errors.INVALID_REQUEST.exception))
-      return CompletableFuture.completedFuture[Unit](())
+    if (!shareVersion().supportsTransactionalAcknowledgements) {
+      return respondWithError(Errors.UNSUPPORTED_VERSION.exception)
+    }
+    if (data.groupId == null || data.groupId.isEmpty || data.transactionalId == null || data.transactionalId.isEmpty ||
+      data.producerId < 0 || data.producerEpoch < 0 || data.producerEpoch == Short.MaxValue ||
+      !isMemberIdValid(data.memberId) || data.shareSessionEpoch <= 0 || data.topics.isEmpty) {
+      return respondWithError(Errors.INVALID_REQUEST.exception)
+    }
+    if (!authHelper.authorize(request.context, READ, GROUP, data.groupId)) {
+      return respondWithError(Errors.GROUP_AUTHORIZATION_FAILED.exception)
+    }
+    if (!authHelper.authorize(request.context, WRITE, TRANSACTIONAL_ID, data.transactionalId)) {
+      return respondWithError(Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED.exception)
     }
 
-    if (!authHelper.authorize(request.context, WRITE, TRANSACTIONAL_ID, transactionalId)) {
-      requestHelper.sendMaybeThrottle(request,
-        txnShareAcknowledgeRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED.exception))
-      return CompletableFuture.completedFuture[Unit](())
-    }
-    if (!authHelper.authorize(request.context, READ, GROUP, groupId)) {
-      requestHelper.sendMaybeThrottle(request,
-        txnShareAcknowledgeRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, Errors.GROUP_AUTHORIZATION_FAILED.exception))
-      return CompletableFuture.completedFuture[Unit](())
+    val keys = mutable.Set.empty[(Uuid, Int)]
+    if (data.topics.asScala.exists(topic => topic.partitions.isEmpty || topic.partitions.asScala.exists { partition =>
+      partition.partitionIndex < 0 || partition.acknowledgementBatches.isEmpty ||
+        !keys.add((topic.topicId, partition.partitionIndex))
+    })) {
+      return respondWithError(Errors.INVALID_REQUEST.exception)
     }
 
-    def sendPartitionResponse(partitions: Map[TopicIdPartition, ShareAcknowledgeResponseData.PartitionData]): Unit = {
-      val responseData = new TxnShareAcknowledgeResponseData()
-      val topicsByUuid = mutable.Map[Uuid, TxnShareAcknowledgeResponseData.TxnShareAcknowledgeTopicResponse]()
-      partitions.foreach { case (tip, pd) =>
-        val topicResp = topicsByUuid.getOrElseUpdate(tip.topicId,
-          new TxnShareAcknowledgeResponseData.TxnShareAcknowledgeTopicResponse().setTopicId(tip.topicId))
-        topicResp.partitions.add(new TxnShareAcknowledgeResponseData.TxnShareAcknowledgePartitionResponse()
-          .setPartitionIndex(tip.partition).setErrorCode(pd.errorCode).setErrorMessage(pd.errorMessage))
-      }
-      topicsByUuid.values.foreach(responseData.responses.add)
-      requestHelper.sendMaybeThrottle(request, new TxnShareAcknowledgeResponse(responseData))
+    try {
+      sharePartitionManager.acknowledgeSessionUpdate(data.groupId, data.memberId, data.shareSessionEpoch, request.context.connectionId)
+    } catch {
+      case e: Exception => return respondWithError(e)
     }
 
-    val topicIdNames = metadataCache.topicIdsToNames()
-    val acknowledgeBatchesMap = mutable.Map[TopicIdPartition, util.List[ShareAcknowledgementBatch]]()
-    val erroneous = mutable.Map[TopicIdPartition, ShareAcknowledgeResponseData.PartitionData]()
+    val topicNames = metadataCache.topicIdsToNames()
+    val topicErrors = mutable.Map.empty[Uuid, Errors]
+    val acknowledgeTopics = new util.HashMap[TopicIdPartition, util.List[TxnShareAcknowledgeRequestData.AcknowledgementBatch]]()
+    def topicIdPartition(topicId: Uuid, partition: Int) =
+      new TopicIdPartition(topicId, new TopicPartition(topicNames.get(topicId), partition))
+
     data.topics.forEach { topic =>
-      val topicName = topicIdNames.get(topic.topicId)
-      topic.partitions.forEach { partition =>
-        val tip = new TopicIdPartition(topic.topicId, new TopicPartition(topicName, partition.partitionIndex))
-        if (topicName == null) {
-          erroneous += tip -> ShareAcknowledgeResponse.partitionResponse(tip, Errors.UNKNOWN_TOPIC_ID)
-        } else {
-          val batches = new util.ArrayList[ShareAcknowledgementBatch]()
-          partition.acknowledgementBatches.forEach { b =>
-            batches.add(new ShareAcknowledgementBatch(b.firstOffset, b.lastOffset, b.acknowledgeTypes))
+      val topicName = topicNames.get(topic.topicId)
+      if (topicName == null) {
+        topicErrors += topic.topicId -> Errors.UNKNOWN_TOPIC_ID
+      } else if (!authHelper.authorize(request.context, READ, TOPIC, topicName)) {
+        topicErrors += topic.topicId -> Errors.TOPIC_AUTHORIZATION_FAILED
+      } else {
+        topic.partitions.forEach { partition =>
+          acknowledgeTopics.put(topicIdPartition(topic.topicId, partition.partitionIndex), partition.acknowledgementBatches)
+        }
+      }
+    }
+
+    sharePartitionManager.acknowledgeTransactional(data.groupId, data.memberId, data.transactionalId, data.producerId,
+      data.producerEpoch, acknowledgeTopics).thenApply[Unit] { results =>
+      val response = new TxnShareAcknowledgeResponseData()
+      data.topics.forEach { topic =>
+        val partitions = topic.partitions.asScala.map { partition =>
+          val partitionResponse = new TxnShareAcknowledgeResponseData.TxnShareAcknowledgePartitionResponse()
+            .setPartitionIndex(partition.partitionIndex)
+          topicErrors.get(topic.topicId) match {
+            case Some(error) => partitionResponse.setErrorCode(error.code)
+            case None =>
+              val result = results.get(topicIdPartition(topic.topicId, partition.partitionIndex))
+              partitionResponse.setErrorCode(result.errorCode).setErrorMessage(result.errorMessage)
           }
-          acknowledgeBatchesMap += tip -> batches
         }
+        response.responses.add(new TxnShareAcknowledgeResponseData.TxnShareAcknowledgeTopicResponse()
+          .setTopicId(topic.topicId).setPartitions(partitions.toList.asJava))
       }
+      requestHelper.sendMaybeThrottle(request, new TxnShareAcknowledgeResponse(response))
     }
-
-    val authorizedTopics = authHelper.filterByAuthorized(
-      request.context,
-      READ,
-      TOPIC,
-      acknowledgeBatchesMap.keySet.asJava,
-      (tip: TopicIdPartition) => tip.topicPartition.topic
-    )
-
-    // Reject malformed batches before staging, exactly as the non-transactional path does. Without
-    // this an acknowledgeTypes list shorter than the offset range produces a partially populated
-    // ack-type map, and the per-offset staging path then unboxes a null Byte inside the
-    // SharePartition write lock.
-    val erroneousTopicIdPartitions = validateAcknowledgementBatches(
-      acknowledgeBatchesMap, erroneous, supportsRenewAcknowledgements = false, isRenewAck = false)
-    erroneousTopicIdPartitions.foreach(tip => acknowledgeBatchesMap.remove(tip))
-
-    val validAcknowledgeBatches = mutable.Map[TopicIdPartition, util.List[ShareAcknowledgementBatch]]()
-    acknowledgeBatchesMap.foreach { case (tip, batches) =>
-      if (!authorizedTopics.contains(tip.topicPartition.topic)) {
-        erroneous += tip -> ShareAcknowledgeResponse.partitionResponse(tip, Errors.TOPIC_AUTHORIZATION_FAILED)
-      } else if (!metadataCache.contains(tip.topicPartition)) {
-        erroneous += tip -> ShareAcknowledgeResponse.partitionResponse(tip, Errors.UNKNOWN_TOPIC_OR_PARTITION)
-      } else {
-        validAcknowledgeBatches += tip -> batches
-      }
-    }
-
-    if (validAcknowledgeBatches.isEmpty) {
-      sendPartitionResponse(erroneous.toMap)
-      return CompletableFuture.completedFuture[Unit](())
-    }
-
-    val shareStatePartitions = new util.HashSet[TopicPartition]()
-    validAcknowledgeBatches.keys.foreach { tip =>
-      shareStatePartitions.add(new TopicPartition(
-        SHARE_GROUP_STATE_TOPIC_NAME,
-        shareCoordinator.partitionFor(SharePartitionKey.getInstance(groupId, tip))))
-    }
-
-    groupCoordinator.validateShareGroupMember(request.context, groupId, memberId, memberEpoch)
-      .thenCompose[Errors] { localError =>
-        if (localError == Errors.NOT_COORDINATOR) {
-          addPartitionsToTxnManager.validateShareGroupMember(groupId, memberId, memberEpoch, groupCoordinator.partitionFor(groupId))
-        } else {
-          CompletableFuture.completedFuture(localError)
-        }
-      }.thenCompose[Unit] { memberError =>
-      if (memberError != Errors.NONE) {
-        requestHelper.sendMaybeThrottle(request, txnShareAcknowledgeRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, memberError.exception))
-        CompletableFuture.completedFuture[Unit](())
-      } else {
-        val registrationDone = new CompletableFuture[Errors]()
-        addPartitionsToTxnManager.addOrVerifyTransaction(
-          transactionalId,
-          producerId,
-          producerEpoch,
-          shareStatePartitions,
-          errors => {
-            val firstError = errors.values().asScala.find(_ != Errors.NONE).getOrElse(Errors.NONE)
-            registrationDone.complete(firstError)
-          },
-          AddPartitionsToTxnManager.TransactionSupportedOperation.ADD_PARTITION)
-
-        registrationDone.thenCompose[Unit] { error =>
-          if (error != Errors.NONE) {
-            requestHelper.sendMaybeThrottle(request, txnShareAcknowledgeRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, error.exception))
-            CompletableFuture.completedFuture[Unit](())
-          } else {
-            sharePartitionManager.acknowledgeTransactional(
-                memberId,
-                groupId,
-                producerId,
-                producerEpoch,
-                validAcknowledgeBatches.asJava)
-              .handle[Unit] { (result, exception) =>
-                if (exception != null) {
-                  requestHelper.sendMaybeThrottle(request, txnShareAcknowledgeRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, exception))
-                } else {
-                  sendPartitionResponse(result.asScala.toMap ++ erroneous)
-                }
-              }
-            }
-        }
-      }
-    }
-      .exceptionally { exception =>
-        requestHelper.sendMaybeThrottle(request, txnShareAcknowledgeRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, exception))
-        null.asInstanceOf[Unit]
-      }
   }
 
-  def handleValidateShareGroupMemberRequest(request: Request): CompletableFuture[Unit] = {
-    val validationRequest = request.body(classOf[ValidateShareGroupMemberRequest])
-    if (!authorizeClusterOperation(request, CLUSTER_ACTION)) {
-      requestHelper.sendMaybeThrottle(request, validationRequest.getErrorResponse(0, Errors.CLUSTER_AUTHORIZATION_FAILED.exception))
-      return CompletableFuture.completedFuture[Unit](())
-    }
-    if (!isTransactionalShareAcknowledgeEnabled) {
-      requestHelper.sendMaybeThrottle(request, validationRequest.getErrorResponse(0, Errors.UNSUPPORTED_VERSION.exception))
-      return CompletableFuture.completedFuture[Unit](())
-    }
-    val data = validationRequest.data
-    groupCoordinator.validateShareGroupMember(request.context, data.groupId, data.memberId, data.memberEpoch)
-      .handle[Unit] { (result, exception) =>
-        val error = if (exception == null) result else Errors.forException(exception)
-        requestHelper.sendMaybeThrottle(request,
-          new ValidateShareGroupMemberResponse(new ValidateShareGroupMemberResponseData().setErrorCode(error.code)))
-      }
+  def handleTxnCompleteRequest(request: Request): Unit = {
+    authHelper.authorizeClusterOperation(request, CLUSTER_ACTION)
+    val transactions = request.body(classOf[TxnCompleteRequest]).data.transactions.asScala
+    sharePartitionManager.reconcileTransactionalAcknowledgements(transactions.map(transaction => Long.box(transaction.producerId)).toSet.asJava)
+    val response = new TxnCompleteResponseData().setTransactions(transactions.map { transaction =>
+      new TxnCompleteResponseData.TxnCompleteTransactionResponse().setTransactionalId(transaction.transactionalId)
+        .setProducerId(transaction.producerId).setProducerEpoch(transaction.producerEpoch)
+    }.asJava)
+    requestHelper.sendResponseExemptThrottle(request, new TxnCompleteResponse(response))
   }
 
   def handleInitializeShareGroupStateRequest(request: Request): CompletableFuture[Unit] = {
@@ -3997,6 +3943,11 @@ class KafkaApis(val requestChannel: RequestChannel,
           writeShareGroupStateRequest.data(),
           Errors.CLUSTER_AUTHORIZATION_FAILED
         )))
+      return CompletableFuture.completedFuture[Unit](())
+    }
+
+    if (writeShareGroupStateRequest.data.transactionalId != null && !shareVersion().supportsTransactionalAcknowledgements) {
+      requestHelper.sendMaybeThrottle(request, writeShareGroupStateRequest.getErrorResponse(Errors.UNSUPPORTED_VERSION.exception))
       return CompletableFuture.completedFuture[Unit](())
     }
 
@@ -4202,7 +4153,7 @@ class KafkaApis(val requestChannel: RequestChannel,
         }
         topicError match {
           case Some(error) =>
-            topic.partitions.forEach(partition => responseBuilder.addPartition(topic.topicName, partition.partitionIndex, metadataCache.topicNamesToIds, error))
+            topic.partitions.forEach(partition => responseBuilder.addPartition(topic.topicName, partition.partitionIndex, util.Map.of[String, Uuid](), error))
           case None =>
             authorizedTopicPartitions.add(topic.duplicate)
         }
@@ -4443,8 +4394,8 @@ class KafkaApis(val requestChannel: RequestChannel,
                                         topicIdNames: util.Map[Uuid, String],
                                         shareFetchContext: ShareFetchContext): ShareFetchResponse = {
     val clientId = request.header.clientId
-    val versionId = request.header.apiVersion
     val shareFetchRequest = request.body(classOf[ShareFetchRequest])
+    val versionId = shareFetchRequest.version
     val groupId = shareFetchRequest.data.groupId
     val memberId = shareFetchRequest.data.memberId
 
@@ -4548,18 +4499,8 @@ class KafkaApis(val requestChannel: RequestChannel,
     ShareVersion.fromFeatureLevel(metadataCache.features.finalizedFeatures.getOrDefault(ShareVersion.FEATURE_NAME, 0.toShort))
   }
 
-  private def isTransactionV2Enabled: Boolean = {
-    TransactionVersion.fromFeatureLevel(
-      metadataCache.features.finalizedFeatures.getOrDefault(TransactionVersion.FEATURE_NAME, 0.toShort)
-    ).supportsEpochBump
-  }
-
   private def isShareGroupProtocolEnabled: Boolean = {
     shareVersion().supportsShareGroups
-  }
-
-  private def isTransactionalShareAcknowledgeEnabled: Boolean = {
-    shareVersion().supportsTransactionalShareAcknowledge && isTransactionV2Enabled
   }
 
   /**

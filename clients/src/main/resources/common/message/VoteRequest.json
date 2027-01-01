@@ -20,10 +20,13 @@
   "name": "VoteRequest",
   // Version 1 adds voter key and directory id (KIP-853)
   // Version 2 adds PreVote field and renames candidate to replica
-  "validVersions": "0-2",
+  // Version 3 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-3",
   "flexibleVersions": "0+",
   "headerVersions": {
-    "0+": "2"
+    "0-2": "2",
+    "3+": "3"
   },
   "fields": [
     { "name": "ClusterId", "type": "string", "versions": "0+",

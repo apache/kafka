@@ -35,7 +35,7 @@ import java.util.Set;
 
 /**
  * A restricted view of a {@link Consumer} that delegates permitted operations and enforces
- * lifecycle constraints. Instances are created by {@link SubscriptionState} for
+ * lifecycle constraints. Instances are created by {@link ConsumerSubscriptionState} for
  * each callback invocation and closed automatically when the callback returns.
  */
 class DelegatingRebalanceConsumer implements RebalanceConsumer, AutoCloseable {
@@ -161,9 +161,16 @@ class DelegatingRebalanceConsumer implements RebalanceConsumer, AutoCloseable {
     }
 
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(Duration timeout) {
         ensureOpen();
         return delegate.clientInstanceId(timeout);
+    }
+
+    @Override
+    public Uuid clientInstanceId() {
+        ensureOpen();
+        return delegate.clientInstanceId();
     }
 
     @Override

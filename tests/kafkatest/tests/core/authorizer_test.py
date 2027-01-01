@@ -41,7 +41,7 @@ class AuthorizerTest(Test):
     def setUp(self):
         self.acls = ACLs(self.test_context)
 
-    @cluster(num_nodes=4)
+    @cluster(num_nodes=3)
     @parametrize(metadata_quorum=quorum.isolated_kraft, authorizer_class=KafkaService.KRAFT_ACL_AUTHORIZER)
     def test_authorizer(self, metadata_quorum, authorizer_class):
         topics = {"test_topic": {"partitions": 1, "replication-factor": 1}}

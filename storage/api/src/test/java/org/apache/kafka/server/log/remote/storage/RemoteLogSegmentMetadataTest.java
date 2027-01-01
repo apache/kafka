@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class RemoteLogSegmentMetadataTest {
     private static final TopicIdPartition TP0 = new TopicIdPartition(Uuid.randomUuid(),
@@ -74,5 +75,14 @@ class RemoteLogSegmentMetadataTest {
         assertEquals(eventTimestamp, segmentMetadata.eventTimestampMs());
         assertEquals(segmentSize, segmentMetadata.segmentSizeInBytes());
         assertEquals(segmentLeaderEpochs, segmentMetadata.segmentLeaderEpochs());
+    }
+
+    @Test
+    void negativeSegmentSizeIsRejected() {
+        RemoteLogSegmentId segmentId = new RemoteLogSegmentId(TP0, Uuid.randomUuid());
+        assertThrows(IllegalArgumentException.class, () -> new RemoteLogSegmentMetadata(segmentId, 0L, 100L,
+                -1L, 0, 0, -1, Map.of(0, 0L)));
+        assertEquals(0, new RemoteLogSegmentMetadata(segmentId, 0L, 100L,
+                -1L, 0, 0, 0, Map.of(0, 0L)).segmentSizeInBytes());
     }
 }

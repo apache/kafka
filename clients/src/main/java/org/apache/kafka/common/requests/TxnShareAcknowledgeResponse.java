@@ -21,10 +21,10 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
 
+import java.util.EnumMap;
 import java.util.Map;
 
 public class TxnShareAcknowledgeResponse extends AbstractResponse {
-
     private final TxnShareAcknowledgeResponseData data;
 
     public TxnShareAcknowledgeResponse(TxnShareAcknowledgeResponseData data) {
@@ -37,6 +37,19 @@ public class TxnShareAcknowledgeResponse extends AbstractResponse {
         return data;
     }
 
+    public Errors error() {
+        return Errors.forCode(data.errorCode());
+    }
+
+    @Override
+    public Map<Errors, Integer> errorCounts() {
+        Map<Errors, Integer> counts = new EnumMap<>(Errors.class);
+        updateErrorCounts(counts, error());
+        data.responses().forEach(topic -> topic.partitions().forEach(partition ->
+            updateErrorCounts(counts, Errors.forCode(partition.errorCode()))));
+        return counts;
+    }
+
     @Override
     public int throttleTimeMs() {
         return data.throttleTimeMs();
@@ -47,13 +60,8 @@ public class TxnShareAcknowledgeResponse extends AbstractResponse {
         data.setThrottleTimeMs(throttleTimeMs);
     }
 
-    @Override
-    public Map<Errors, Integer> errorCounts() {
-        return errorCounts(Errors.forCode(data.errorCode()));
-    }
 
-    public static TxnShareAcknowledgeResponse parse(Readable buffer, short version) {
-        return new TxnShareAcknowledgeResponse(
-            new TxnShareAcknowledgeResponseData(buffer, version));
+    public static TxnShareAcknowledgeResponse parse(Readable readable, short version) {
+        return new TxnShareAcknowledgeResponse(new TxnShareAcknowledgeResponseData(readable, version));
     }
 }
