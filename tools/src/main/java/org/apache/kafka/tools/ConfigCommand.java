@@ -478,12 +478,11 @@ public class ConfigCommand {
     static void describeConfig(Admin adminClient, ConfigCommandOptions opts) throws Exception {
         List<String> entityTypes = opts.entityTypes();
         List<String> entityNames = opts.entityNames();
-        boolean describeAll = opts.options.has(opts.allOpt);
 
         String entityType = entityTypes.get(0);
         if (TOPIC_TYPE.equals(entityType) || BROKER_TYPE.equals(entityType) || BROKER_LOGGER_CONFIG_TYPE.equals(entityType) ||
                 CLIENT_METRICS_TYPE.equals(entityType) || GROUP_TYPE.equals(entityType) || CLUSTER_MIRROR_TYPE.equals(entityType)) {
-            describeResourceConfig(adminClient, entityType, entityNames.isEmpty() ? Optional.empty() : Optional.of(entityNames.get(0)), describeAll);
+            describeResourceConfig(adminClient, entityType, entityNames.isEmpty() ? Optional.empty() : Optional.of(entityNames.get(0)), opts);
         } else if (USER_TYPE.equals(entityType) || CLIENT_TYPE.equals(entityType)) {
             describeClientQuotaAndUserScramCredentialConfigs(adminClient, entityTypes, entityNames);
         } else if (IP_TYPE.equals(entityType)) {
@@ -493,11 +492,13 @@ public class ConfigCommand {
         }
     }
 
-    private static void describeResourceConfig(Admin adminClient, String entityType, Optional<String> entityName, boolean describeAll) throws Exception {
+    private static void describeResourceConfig(Admin adminClient, String entityType, Optional<String> entityName, ConfigCommandOptions opts) throws Exception {
+        boolean describeAll = opts.options.has(opts.allOpt);
+        String entityTypeSingular = BROKER_TYPE.equals(entityType) && opts.options.has(opts.bootstrapControllerOpt)
+            ? "controller" : entityType.substring(0, entityType.length() - 1);
         if (!describeAll) {
             if (entityName.isPresent()) {
                 String name = entityName.get();
-                String entityTypeSingular = entityType.substring(0, entityType.length() - 1);
                 if (TOPIC_TYPE.equals(entityType)) {
                     Topic.validate(name);
                     if (!adminClient.listTopics(new ListTopicsOptions().listInternal(true)).names().get().contains(name)) {
@@ -594,7 +595,6 @@ public class ConfigCommand {
                 System.out.println("Default configs for " + entityType + " in the cluster are:");
             } else {
                 String configSourceStr = describeAll ? "All" : "Dynamic";
-                String entityTypeSingular = entityType.substring(0, entityType.length() - 1);
                 System.out.println(configSourceStr + " configs for " + entityTypeSingular + " " + entity + " are:");
             }
 
@@ -847,7 +847,8 @@ public class ConfigCommand {
                     .withRequiredArg()
                     .describedAs("server to connect to")
                     .ofType(String.class);
-            bootstrapControllerOpt = parser.accepts("bootstrap-controller", "The Kafka controllers to connect to.")
+            bootstrapControllerOpt = parser.accepts("bootstrap-controller", "The Kafka controllers to connect to. " +
+                    "Use --entity-type brokers to describe controller configurations by node ID.")
                     .withRequiredArg()
                     .describedAs("controller to connect to")
                     .ofType(String.class);
