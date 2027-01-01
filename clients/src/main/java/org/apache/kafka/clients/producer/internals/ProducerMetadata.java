@@ -72,6 +72,12 @@ public class ProducerMetadata extends Metadata {
     public void add(String topic, long nowMs) {
         Objects.requireNonNull(topic, "topic cannot be null");
         long expiryTime = nowMs + metadataIdleMs;
+        // This runs for every record sent. Records sent within the same millisecond would store the same expiry
+        // again, so skip the write, which also avoids boxing a new Long.
+        Long currentExpiryTime = topics.get(topic);
+        if (currentExpiryTime != null && currentExpiryTime == expiryTime) {
+            return;
+        }
         // replace() only writes if the topic is still present, so there's no window in which a topic
         // concurrently evicted by retainTopic() could get silently re-inserted without newTopics bookkeeping.
         if (topics.replace(topic, expiryTime) != null) {
