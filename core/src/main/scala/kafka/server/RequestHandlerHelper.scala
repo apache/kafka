@@ -151,13 +151,17 @@ class RequestHandlerHelper(
     val controllerThrottleTimeMs = controllerMutationQuota.throttleTime
     val requestThrottleTimeMs = quotas.request.maybeRecordAndGetThrottleTimeMs(request, timeMs)
     val maxThrottleTimeMs = Math.max(controllerThrottleTimeMs, requestThrottleTimeMs)
-    // Only throttle non-forwarded requests
-    if (maxThrottleTimeMs > 0 && !request.isForwarded) {
+    if (maxThrottleTimeMs > 0) {
       request.apiThrottleTimeMs(maxThrottleTimeMs)
-      if (controllerThrottleTimeMs > requestThrottleTimeMs) {
-        throttle(quotas.controllerMutation, request, controllerThrottleTimeMs)
-      } else {
-        throttle(quotas.request, request, requestThrottleTimeMs)
+      val isMutationThrottle = controllerThrottleTimeMs > requestThrottleTimeMs
+      // Only throttle non-forwarded requests
+      if (!request.isForwarded) {
+        if (isMutationThrottle)
+          throttle(quotas.controllerMutation, request, controllerThrottleTimeMs)
+        else
+          throttle(quotas.request, request, requestThrottleTimeMs)
+      } else if (isMutationThrottle) {
+        quotas.controllerMutation.recordThrottleTime(request.session, request.header.clientId(), controllerThrottleTimeMs)
       }
     }
 
