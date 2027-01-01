@@ -1436,26 +1436,13 @@ class ReplicaManager(val config: KafkaConfig,
     val statusByPartition = mutable.Map[TopicIdPartition, ListOffsetsPartitionStatus]()
     topics.foreach { topic =>
       topic.partitions.asScala.foreach { partition =>
-        var topicId = topic.topicId()
-        if (topicId == null) {
-          topicId = Uuid.ZERO_UUID
-        }
-
-        val topicIdPartition = new TopicIdPartition(topicId, partition.partitionIndex, topic.name)
-        val requestTopicIdOpt = if (topicIdPartition.topicId == Uuid.ZERO_UUID) None else Some(topicIdPartition.topicId)
-        val metadataTopicId = metadataCache.getTopicId(topic.name)
-        val cachedTopicIdOpt = Option(metadataTopicId).filterNot(_ == Uuid.ZERO_UUID)
+        val topicIdPartition = new TopicIdPartition(topic.topicId, partition.partitionIndex, topic.name)
 
         if (duplicatePartitions.contains(topicIdPartition.topicPartition())) {
           debug(s"OffsetRequest with correlation id $correlationId from client $clientId on partition ${topicIdPartition} " +
             s"failed because the partition is duplicated in the request.")
           statusByPartition += topicIdPartition ->
             ListOffsetsPartitionStatus.builder().responseOpt(Optional.of(buildErrorResponse(Errors.INVALID_REQUEST, partition))).build()
-        } else if (requestTopicIdOpt.isDefined && !cachedTopicIdOpt.contains(requestTopicIdOpt.get)) {
-          debug(s"OffsetRequest with correlation id $correlationId from client $clientId on partition ${topicIdPartition} " +
-            s"failed because the provided topic ID ${requestTopicIdOpt.get} does not match the current topic ID $cachedTopicIdOpt.")
-          statusByPartition += topicIdPartition ->
-            ListOffsetsPartitionStatus.builder().responseOpt(Optional.of(buildErrorResponse(Errors.INCONSISTENT_TOPIC_ID, partition))).build()
         } else if (isListOffsetsTimestampUnsupported(partition.timestamp(), version)) {
           statusByPartition += topicIdPartition ->
             ListOffsetsPartitionStatus.builder().responseOpt(Optional.of(buildErrorResponse(Errors.UNSUPPORTED_VERSION, partition))).build()
@@ -1467,6 +1454,11 @@ class ReplicaManager(val config: KafkaConfig,
               Some(isolationLevel)
             else
               None
+
+            // Check if the topic ID of the request matches the ID in the log
+            val requestTopicIdOpt = if (topicIdPartition.topicId == Uuid.ZERO_UUID) None else Some(topicIdPartition.topicId)
+            if (!hasConsistentTopicId(requestTopicIdOpt, getPartitionOrException(topicIdPartition.topicPartition).topicId))
+              throw new InconsistentTopicIdException("Topic ID in the request did not match the topic ID in the log.")
 
             val resultHolder = fetchOffsetForTimestamp(topicIdPartition.topicPartition(),
               partition.timestamp,
@@ -1514,6 +1506,7 @@ class ReplicaManager(val config: KafkaConfig,
             // would have received a clear exception and there is no value in logging the entire stack trace for the same
             case e @ (_ : UnknownTopicOrPartitionException |
                       _ : UnknownTopicIdException |
+                      _ : InconsistentTopicIdException |
                       _ : NotLeaderOrFollowerException |
                       _ : UnknownLeaderEpochException |
                       _ : FencedLeaderEpochException |

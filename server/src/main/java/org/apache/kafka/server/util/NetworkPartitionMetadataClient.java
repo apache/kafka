@@ -151,7 +151,7 @@ public class NetworkPartitionMetadataClient implements PartitionMetadataClient {
             }
 
             // The request identifies the topics by ID only if every topic has one.
-            Map<String, Uuid> topicIds = topicIdsIfAllKnown(partitionsByLeader);
+            Map<String, Uuid> topicIds = ListOffsetsRequest.topicIdsIfAllKnown(partitionsByLeader, metadataCache::getTopicId);
             Map<Uuid, String> topicNamesById = new HashMap<>();
             topicIds.forEach((name, id) -> topicNamesById.put(id, name));
             // Create ListOffsetsRequest for this node
@@ -199,18 +199,6 @@ public class NetworkPartitionMetadataClient implements PartitionMetadataClient {
             sendThread.start();
             log.info("NetworkPartitionMetadataClient sendThread initialized and started");
         }
-    }
-
-    private Map<String, Uuid> topicIdsIfAllKnown(List<TopicPartition> partitions) {
-        Map<String, Uuid> topicIds = new HashMap<>();
-        for (TopicPartition tp : partitions) {
-            Uuid topicId = metadataCache.getTopicId(tp.topic());
-            if (topicId == null || Uuid.ZERO_UUID.equals(topicId)) {
-                return Map.of();
-            }
-            topicIds.put(tp.topic(), topicId);
-        }
-        return topicIds;
     }
 
     /**
@@ -349,19 +337,6 @@ public class NetworkPartitionMetadataClient implements PartitionMetadataClient {
                           ListOffsetsRequest.Builder requestBuilder,
                           ExponentialBackoffManager backoffManager,
                           Map<Uuid, String> topicNamesById) {
-        PendingRequest(Node node,
-                      Map<TopicPartition, CompletableFuture<OffsetResponse>> futures,
-                      ListOffsetsRequest.Builder requestBuilder) {
-            this(node, futures, requestBuilder, Map.of());
-        }
-
-        PendingRequest(Node node,
-                      Map<TopicPartition, CompletableFuture<OffsetResponse>> futures,
-                      ListOffsetsRequest.Builder requestBuilder,
-                      ExponentialBackoffManager backoffManager) {
-            this(node, futures, requestBuilder, backoffManager, Map.of());
-        }
-
         PendingRequest(Node node,
                       Map<TopicPartition, CompletableFuture<OffsetResponse>> futures,
                       ListOffsetsRequest.Builder requestBuilder,

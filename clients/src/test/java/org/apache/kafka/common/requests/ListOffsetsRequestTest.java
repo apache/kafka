@@ -132,16 +132,16 @@ public class ListOffsetsRequestTest {
             .forConsumer(IsolationLevel.READ_COMMITTED);
 
         ListOffsetsRequest.Builder maxTimestampRequestBuilder = ListOffsetsRequest.Builder
-            .forConsumer(IsolationLevel.READ_UNCOMMITTED, true, false, false, false);
+            .forConsumer(IsolationLevel.READ_UNCOMMITTED, true, false, false, false, false);
 
         ListOffsetsRequest.Builder requireEarliestLocalTimestampRequestBuilder = ListOffsetsRequest.Builder
-            .forConsumer(IsolationLevel.READ_UNCOMMITTED, false, true, false, false);
+            .forConsumer(IsolationLevel.READ_UNCOMMITTED, false, true, false, false, false);
 
         ListOffsetsRequest.Builder requireTieredStorageTimestampRequestBuilder = ListOffsetsRequest.Builder
-            .forConsumer(IsolationLevel.READ_UNCOMMITTED, false, false, true, false);
+            .forConsumer(IsolationLevel.READ_UNCOMMITTED, false, false, true, false, false);
 
         ListOffsetsRequest.Builder requireEarliestPendingUploadTimestampRequestBuilder = ListOffsetsRequest.Builder
-            .forConsumer(IsolationLevel.READ_UNCOMMITTED, false, false, false, true);
+            .forConsumer(IsolationLevel.READ_UNCOMMITTED, false, false, false, true, false);
 
         short requestHeaderVersion = ApiKeys.LIST_OFFSETS.requestHeaderVersion(ApiKeys.LIST_OFFSETS.latestVersion());
         ListOffsetsRequest.Builder requestHeaderVersionRequestBuilder = ListOffsetsRequest.Builder
