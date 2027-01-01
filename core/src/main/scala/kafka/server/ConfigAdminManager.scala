@@ -59,7 +59,7 @@ import scala.jdk.CollectionConverters._
  * KIP-412 added support for changing log4j log levels via IncrementalAlterConfigs, but
  * not via the original AlterConfigs. In retrospect, this would have been better off as a
  * separate RPC, since the semantics are quite different. In particular, KIP-226 configs
- * are stored durably and persist across broker restarts, but KIP-412 log4j levels do not. 
+ * are stored durably and persist across broker restarts, but KIP-412 log4j levels do not.
  * However, we have to handle it here now in order to maintain compatibility.
  *
  * Configuration processing is split into two parts.
@@ -111,51 +111,38 @@ class ConfigAdminManager(nodeId: Int,
     })
     request.resources().forEach(resource => {
       if (!results.containsKey(resource)) {
-        val resourceType = ConfigResource.Type.forId(resource.resourceType())
-        val configResource = new ConfigResource(resourceType, resource.resourceName())
-        try {
-          if (containsDuplicates(resource.configs().asScala.map(_.name()))) {
-            throw new InvalidRequestException("Error due to duplicate config keys")
-          }
-          val nullUpdates = new util.ArrayList[String]()
-          resource.configs().forEach { config =>
-            if (config.configOperation() != AlterConfigOp.OpType.DELETE.id() &&
-              config.value() == null) {
-              nullUpdates.add(config.name())
+        processConfigResource(
+          resource,
+          () => {
+            runtimeLoggerManager.applyChangesForResource(
+              authorize(ResourceType.CLUSTER, Resource.CLUSTER_NAME),
+              request.validateOnly(),
+              resource)
+            results.put(resource, ApiError.NONE)
+          },
+          configResource => {
+            if (!authorize(ResourceType.CLUSTER, Resource.CLUSTER_NAME)) {
+              throw new ClusterAuthorizationException(Errors.CLUSTER_AUTHORIZATION_FAILED.message())
             }
-          }
-          if (!nullUpdates.isEmpty) {
-            throw new InvalidRequestException("Null value not supported for : " +
-              String.join(", ", nullUpdates))
-          }
-          resourceType match {
-            case BROKER_LOGGER =>
-              runtimeLoggerManager.applyChangesForResource(
-                  authorize(ResourceType.CLUSTER, Resource.CLUSTER_NAME),
-                  request.validateOnly(),
-                  resource)
-              results.put(resource, ApiError.NONE)
-            case BROKER =>
-              if (!authorize(ResourceType.CLUSTER, Resource.CLUSTER_NAME)) {
-                throw new ClusterAuthorizationException(Errors.CLUSTER_AUTHORIZATION_FAILED.message())
-              }
-              // The resource name must be either blank (if setting a cluster config) or
-              // the ID of this specific broker.
-              if (configResource.name().nonEmpty) {
-                validateResourceNameIsCurrentNodeId(resource.resourceName())
-              }
-              validateBrokerConfigChange(resource, configResource)
+            // The resource name must be either blank (if setting a cluster config) or
+            // the ID of this specific broker.
+            if (configResource.name().nonEmpty) {
+              validateResourceNameIsCurrentNodeId(resource.resourceName())
+            }
+            validateBrokerConfigChange(resource, configResource)
+          },
+          configResource => configResource.`type`() match {
             case TOPIC | CLIENT_METRICS | GROUP =>
-            // Nothing to do.
+              // Nothing to do. The UNKNOWN type is already handled in validateUnknownConfigTypeError.
             case _ =>
-              throw new InvalidRequestException(s"Unknown resource type ${resource.resourceType().toInt}")
-          }
-        } catch {
-          case t: Throwable =>
+              throw new InvalidRequestException(s"Unknown resource type ${resource.resourceType()}.")
+          },
+          (configResource, t) => {
             val err = ApiError.fromThrowable(t)
             error(s"Error preprocessing incrementalAlterConfigs request on $configResource", t)
             results.put(resource, err)
-        }
+          }
+        )
       }
     })
     results
@@ -459,6 +446,82 @@ object ConfigAdminManager {
           val newValueList = oldValueList.diff(alterConfigOp.configEntry.value.split(",").toList)
           configProps.setProperty(alterConfigOp.configEntry.name, newValueList.mkString(","))
       }
+    }
+  }
+
+  def processConfigResource(
+    resource: IncrementalAlterConfigsRequestData.AlterConfigsResource,
+    onBrokerLogger: () => Unit,
+    onBroker: ConfigResource => Unit,
+    onOtherTypes: ConfigResource => Unit,
+    onError: (ConfigResource, Throwable) => Unit
+  ): Unit = {
+    val resourceType = ConfigResource.Type.forId(resource.resourceType())
+    val configResource = new ConfigResource(resourceType, resource.resourceName())
+    try {
+      if (containsDuplicates(resource.configs().asScala.map(_.name()))) {
+        throw new InvalidRequestException("Error due to duplicate config keys")
+      }
+      validateNullValue(resource)
+      validateUnknownConfigTypeError(configResource, resource)
+      resourceType match {
+        case BROKER_LOGGER => onBrokerLogger()
+        case BROKER => onBroker(configResource)
+        case _ => onOtherTypes(configResource)
+      }
+    } catch {
+      case t: Throwable => onError(configResource, t)
+    }
+  }
+
+  private def validateNullValue(
+    resource: IncrementalAlterConfigsRequestData.AlterConfigsResource,
+  ): Unit = {
+    val nullUpdates = new util.ArrayList[String]()
+    resource.configs.forEach { config =>
+      if (config.configOperation() != AlterConfigOp.OpType.DELETE.id() &&
+        config.value() == null) {
+        nullUpdates.add(config.name())
+      }
+    }
+    if (!nullUpdates.isEmpty) {
+      val exception = new InvalidRequestException("Null value not supported for : " + String.join(", ", nullUpdates))
+      log.error(s"Error on processing incrementalAlterConfigs request on ${resource.resourceName()}", exception)
+      throw exception
+    }
+  }
+
+  private def validateUnknownConfigTypeError(
+    configResource: ConfigResource,
+    resource: IncrementalAlterConfigsRequestData.AlterConfigsResource,
+  ): Unit = {
+    if (configResource.`type`().equals(ConfigResource.Type.UNKNOWN)) {
+      val exception = new InvalidRequestException(s"Unknown resource type ${resource.resourceType()}.")
+      log.error(s"Error on processing request on ${configResource}", exception)
+      throw exception
+    }
+  }
+
+  def validateDynamicControllerConfigChange(
+    resource: IAlterConfigsResource,
+    configResource: ConfigResource
+  ): Unit = {
+    val properties = new Properties()
+    val alterConfigOps = resource.configs().asScala.map {
+      config =>
+        val opType = AlterConfigOp.OpType.forId(config.configOperation())
+        if (opType == null) {
+          throw new InvalidRequestException(s"Unknown operations type ${config.configOperation}")
+        }
+        new AlterConfigOp(new ConfigEntry(config.name(), config.value()), opType)
+    }.toSeq
+    prepareIncrementalConfigs(alterConfigOps, properties, KafkaConfig.configKeys)
+    try {
+      DynamicBrokerConfig.validateConfigTypes(properties)
+    } catch {
+      case t: Exception =>
+        log.error(s"validation of configProps ${toLoggableProps(configResource, properties).mkString(",")} for $configResource failed with exception", t)
+        throw new InvalidRequestException(t.getMessage)
     }
   }
 }

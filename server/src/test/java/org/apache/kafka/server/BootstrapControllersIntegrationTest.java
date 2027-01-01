@@ -76,6 +76,7 @@ import static org.apache.kafka.clients.admin.AdminClientConfig.BOOTSTRAP_SERVERS
 import static org.apache.kafka.clients.admin.ConfigEntry.ConfigSource.DYNAMIC_BROKER_CONFIG;
 import static org.apache.kafka.clients.admin.ConfigEntry.ConfigSource.DYNAMIC_DEFAULT_BROKER_CONFIG;
 import static org.apache.kafka.common.config.ConfigResource.Type.BROKER;
+import static org.apache.kafka.common.config.ConfigResource.Type.UNKNOWN;
 import static org.apache.kafka.server.config.ServerConfigs.AUTHORIZER_CLASS_NAME_CONFIG;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -455,6 +456,140 @@ public class BootstrapControllersIntegrationTest {
                 assertFalse(configEntries.get(QuotaConfig.FOLLOWER_REPLICATION_THROTTLED_RATE_CONFIG).isReadOnly());
                 assertFalse(configEntries.get(QuotaConfig.REPLICA_ALTER_LOG_DIRS_IO_MAX_BYTES_PER_SECOND_CONFIG).isReadOnly());
             });
+        }
+    }
+    
+    @ClusterTest
+    public void testIncrementalAlterNullValueConfigsByControllers(ClusterInstance clusterInstance) {
+        testIncrementalAlterNullValueConfigs(clusterInstance, true);
+    }
+
+    @ClusterTest
+    public void testIncrementalAlterNullValueConfigs(ClusterInstance clusterInstance) {
+        testIncrementalAlterNullValueConfigs(clusterInstance, false);
+    }
+
+    private void testIncrementalAlterNullValueConfigs(ClusterInstance clusterInstance, boolean usingBootstrapControllers) {
+        try (var admin = Admin.create(adminConfig(clusterInstance, usingBootstrapControllers))) {
+            int nodeId = usingBootstrapControllers ?
+                    clusterInstance.controllers().values().iterator().next().config().nodeId() :
+                    clusterInstance.brokers().values().iterator().next().config().nodeId();
+            var nodeResource = new ConfigResource(BROKER, "" + nodeId);
+            Map<ConfigResource, Collection<AlterConfigOp>> alterations = Map.of(
+                nodeResource,
+                List.of(
+                    new AlterConfigOp(new ConfigEntry("my.custom.config", null), AlterConfigOp.OpType.SET),
+                    new AlterConfigOp(new ConfigEntry("my.custom.config1", null), AlterConfigOp.OpType.SET)
+                )
+            );
+            var exception = assertThrows(
+                ExecutionException.class,
+                () -> admin.incrementalAlterConfigs(alterations).all().get(1, TimeUnit.MINUTES)
+            );
+            assertEquals(
+                "org.apache.kafka.common.errors.InvalidRequestException: " +
+                    "Null value not supported for : my.custom.config, my.custom.config1",
+                exception.getMessage()
+            );
+        }
+    }
+
+    @ClusterTest
+    public void testIncrementalAlterDuplicateValueConfigsByControllers(ClusterInstance clusterInstance) {
+        testIncrementalAlterDuplicateValueConfigs(clusterInstance, true);
+    }
+
+    @ClusterTest
+    public void testIncrementalAlterDuplicateValueConfigs(ClusterInstance clusterInstance) {
+        testIncrementalAlterDuplicateValueConfigs(clusterInstance, false);
+    }
+
+    private void testIncrementalAlterDuplicateValueConfigs(ClusterInstance clusterInstance, boolean usingBootstrapControllers) {
+        try (var admin = Admin.create(adminConfig(clusterInstance, usingBootstrapControllers))) {
+            int nodeId = usingBootstrapControllers ?
+                    clusterInstance.controllers().values().iterator().next().config().nodeId() :
+                    clusterInstance.brokers().values().iterator().next().config().nodeId();
+            var nodeResource = new ConfigResource(BROKER, "" + nodeId);
+            Map<ConfigResource, Collection<AlterConfigOp>> alterations = Map.of(
+                nodeResource,
+                List.of(
+                    new AlterConfigOp(new ConfigEntry("my.custom.config", "value"), AlterConfigOp.OpType.SET),
+                    new AlterConfigOp(new ConfigEntry("my.custom.config", "value1"), AlterConfigOp.OpType.SET)
+                )
+            );
+            var exception = assertThrows(
+                ExecutionException.class,
+                () -> admin.incrementalAlterConfigs(alterations).all().get(1, TimeUnit.MINUTES)
+            );
+            assertEquals(
+                "org.apache.kafka.common.errors.InvalidRequestException: Error due to duplicate config keys",
+                exception.getMessage()
+            );
+        }
+    }
+
+    @ClusterTest
+    public void testIncrementalAlterUnknownResourceTypeByControllers(ClusterInstance clusterInstance) {
+        testIncrementalAlterUnknownResourceType(clusterInstance, true);
+    }
+
+    @ClusterTest
+    public void testIncrementalAlterUnknownResourceType(ClusterInstance clusterInstance) {
+        testIncrementalAlterUnknownResourceType(clusterInstance, false);
+    }
+
+    private void testIncrementalAlterUnknownResourceType(ClusterInstance clusterInstance, boolean usingBootstrapControllers) {
+        try (var admin = Admin.create(adminConfig(clusterInstance, usingBootstrapControllers))) {
+            var nodeResource = new ConfigResource(UNKNOWN, "unknown");
+            Map<ConfigResource, Collection<AlterConfigOp>> alterations = Map.of(
+                nodeResource,
+                List.of(
+                    new AlterConfigOp(new ConfigEntry("my.custom.config", "value"), AlterConfigOp.OpType.SET)
+                )
+            );
+            var exception = assertThrows(
+                ExecutionException.class,
+                () -> admin.incrementalAlterConfigs(alterations).all().get(1, TimeUnit.MINUTES)
+            );
+            assertEquals(
+                "org.apache.kafka.common.errors.InvalidRequestException: Unknown resource type 0.",
+                exception.getMessage()
+            );
+        }
+    }
+
+    @ClusterTest
+    public void testIncrementalAlterInvalidDynamicConfigsByControllers(ClusterInstance clusterInstance) {
+        testIncrementalAlterInvalidDynamicConfigs(clusterInstance, true);
+    }
+
+    @ClusterTest
+    public void testIncrementalAlterInvalidDynamicConfigs(ClusterInstance clusterInstance) {
+        testIncrementalAlterInvalidDynamicConfigs(clusterInstance, false);
+    }
+
+    private void testIncrementalAlterInvalidDynamicConfigs(ClusterInstance clusterInstance, boolean usingBootstrapControllers) {
+        try (var admin = Admin.create(adminConfig(clusterInstance, usingBootstrapControllers))) {
+            int nodeId = usingBootstrapControllers ?
+                    clusterInstance.controllers().values().iterator().next().config().nodeId() :
+                    clusterInstance.brokers().values().iterator().next().config().nodeId();
+            var nodeResource = new ConfigResource(BROKER, "" + nodeId);
+            Map<ConfigResource, Collection<AlterConfigOp>> alterations = Map.of(
+                nodeResource,
+                List.of(
+                    new AlterConfigOp(new ConfigEntry("compression.lz4.level", "0"), AlterConfigOp.OpType.SET)
+                )
+            );
+            var exception = assertThrows(
+                    ExecutionException.class,
+                    () -> admin.incrementalAlterConfigs(alterations).all().get(1, TimeUnit.MINUTES)
+            );
+            assertEquals(
+                "org.apache.kafka.common.errors.InvalidRequestException: " +
+                    "Invalid value 0 for configuration compression.lz4.level: " +
+                    "Value must be at least 1",
+                exception.getMessage()
+            );
         }
     }
 }

@@ -48,6 +48,11 @@ type: docs
   * The Cast transformation (`org.apache.kafka.connect.transforms.Cast`) now fails configuration validation with a `ConfigException` when a `spec` entry has an empty field name, such as `:int8`. Previously, such an entry was silently accepted without casting any field. Check the `spec` of any Cast transformation before upgrading.
   * The `Authorizer#aclCount` method is deprecated and will be removed in Kafka 5.0. Custom authorizers should implement `Monitorable` to register their own metrics instead. `StandardAuthorizer` no longer overrides this method, so `StandardAuthorizer#aclCount` now returns `-1`. For further details, please refer to [KIP-1342](https://cwiki.apache.org/confluence/x/i5QmGQ).
   * `kafka-delete-records.sh` now exits with status 1 if it fails to delete records for any partition ([KAFKA-21816](https://issues.apache.org/jira/browse/KAFKA-21816)). Previously, it printed the error but exited with status 0.
+  * Align the behavior of <code>Admin.incrementalAlterConfigs()</code> when using bootstrap servers vs. bootstrap controllers. There are three changes:
+    * Under the bootstrap controller, a null config value is permitted only when used with `AlterConfigOp.OpType.DELETE`. If `null` is provided with any
+    other operation type, the request will fail with an `InvalidRequestException`.
+    * When using a bootstrap controller, specifying duplicate config names within the same resource will fail with an `InvalidRequestException`.
+    * When using a bootstrap controller, specifying an unknown resource type will fail with an `InvalidRequestException`.
 
 ## Upgrading to 4.4.0
 

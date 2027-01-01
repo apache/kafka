@@ -165,6 +165,8 @@ class ControllerApisTest {
     props.put(KRaftConfigs.CONTROLLER_LISTENER_NAMES_CONFIG, "CONTROLLER")
     props.put(SocketServerConfigs.LISTENERS_CONFIG, "CONTROLLER://:9092")
     props.put(QuorumConfig.QUORUM_VOTERS_CONFIG, s"$nodeId@localhost:9092")
+    val config = new KafkaConfig(props)
+    config.dynamicConfig.initialize(Option.empty)
     new ControllerApis(
       requestChannel,
       authorizer,
@@ -172,7 +174,7 @@ class ControllerApisTest {
       time,
       controller,
       raftManager,
-      new KafkaConfig(props),
+      config,
       "JgxuGe9URy-E-ceaL04lEw",
       new ControllerRegistrationsPublisher(),
       new SimpleApiVersionManager(
@@ -567,6 +569,7 @@ class ControllerApisTest {
   @ParameterizedTest
   @ValueSource(ints = Array(-1, 4, 127))
   def testInvalidIncrementalAlterConfigsOperation(invalidOperation: Int): Unit = {
+    // The config names of a resource must be distinct, as duplicate config keys are rejected before the operation types are checked.
     val invalidResource = new ConfigResource(ConfigResource.Type.TOPIC, "invalid")
     val validResource = new ConfigResource(ConfigResource.Type.TOPIC, "valid")
     val requestData = new IncrementalAlterConfigsRequestData().setResources(
@@ -584,11 +587,11 @@ class ControllerApisTest {
               setValue("2000").
               setConfigOperation(invalidOperation.toByte),
             new AlterableConfig().
-              setName(TopicConfig.RETENTION_MS_CONFIG).
+              setName(TopicConfig.RETENTION_BYTES_CONFIG).
               setValue("3000").
               setConfigOperation(AlterConfigOp.OpType.SET.id()),
             new AlterableConfig().
-              setName(TopicConfig.FLUSH_MS_CONFIG).
+              setName(TopicConfig.FLUSH_MESSAGES_INTERVAL_CONFIG).
               setValue("4000").
               setConfigOperation(126.toByte)))),
         new AlterConfigsResource().
@@ -742,7 +745,7 @@ class ControllerApisTest {
         setResourceName("3").
         setResourceType(ConfigResource.Type.BROKER.id()),
       new AlterConfigsResourceResponse().
-        setErrorCode(UNSUPPORTED_VERSION.code()).
+        setErrorCode(INVALID_REQUEST.code()).
         setErrorMessage("Unknown resource type 124.").
         setResourceName("foo").
         setResourceType(124.toByte),
@@ -771,6 +774,37 @@ class ControllerApisTest {
         setErrorMessage("Duplicate resource.").
         setResourceName("group-foo1").
         setResourceType(ConfigResource.Type.GROUP.id())),
+      response.data().responses().asScala.toSet)
+  }
+
+  @Test
+  def testInvalidIncrementalAlterConfigsWithNullResources(): Unit = {
+    val requestData = new IncrementalAlterConfigsRequestData().setResources(
+      new AlterConfigsResourceCollection(util.Arrays.asList(
+        new AlterConfigsResource().
+          setResourceName("3").
+          setResourceType(ConfigResource.Type.BROKER.id()).
+          setConfigs(new AlterableConfigCollection(util.Arrays.asList(new AlterableConfig().
+            setName("my.custom.config").
+            setValue(null).
+            setConfigOperation(AlterConfigOp.OpType.SET.id())).iterator()))
+      ).iterator()))
+    val request = buildRequest(new IncrementalAlterConfigsRequest.Builder(requestData).build(0))
+    controllerApis = createControllerApis(None, new MockController.Builder().build())
+    controllerApis.handleIncrementalAlterConfigs(request)
+    val capturedResponse: ArgumentCaptor[AbstractResponse] =
+      ArgumentCaptor.forClass(classOf[AbstractResponse])
+    verify(requestChannel).sendResponse(
+      ArgumentMatchers.eq(request),
+      capturedResponse.capture())
+    assertNotNull(capturedResponse.getValue)
+    val response = capturedResponse.getValue.asInstanceOf[IncrementalAlterConfigsResponse]
+    assertEquals(Set(
+      new AlterConfigsResourceResponse().
+        setErrorCode(INVALID_REQUEST.code()).
+        setErrorMessage("Null value not supported for : my.custom.config").
+        setResourceName("3").
+        setResourceType(ConfigResource.Type.BROKER.id())),
       response.data().responses().asScala.toSet)
   }
 

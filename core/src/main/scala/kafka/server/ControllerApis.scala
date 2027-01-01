@@ -753,56 +753,36 @@ class ControllerApis(
       util.Map[String, Entry[AlterConfigOp.OpType, String]]]()
     val brokerLoggerResponses = new util.ArrayList[AlterConfigsResourceResponse](1)
     alterConfigsRequest.data.resources.forEach { resource =>
-      val configResource = new ConfigResource(
-        ConfigResource.Type.forId(resource.resourceType), resource.resourceName())
-      if (configResource.`type`().equals(ConfigResource.Type.BROKER_LOGGER)) {
-        val apiError = try {
+      ConfigAdminManager.processConfigResource(
+        resource,
+        () => {
           runtimeLoggerManager.applyChangesForResource(
             authHelper.authorize(request.context, CLUSTER_ACTION, CLUSTER, CLUSTER_NAME),
             alterConfigsRequest.data().validateOnly(),
             resource)
-          ApiError.NONE
-        } catch {
-          case t: Throwable => ApiError.fromThrowable(t)
+          brokerLoggerResponses.add(new AlterConfigsResourceResponse()
+            .setResourceName(resource.resourceName())
+            .setResourceType(resource.resourceType())
+            .setErrorCode(ApiError.NONE.error().code())
+            .setErrorMessage(null))
+        },
+        configResource => {
+          ConfigAdminManager.validateDynamicControllerConfigChange(resource, configResource)
+          addConfigChangesOrHandleDuplicate(configResource, resource, invalidResources, configChanges, response)
+        },
+        configResource => {
+          addConfigChangesOrHandleDuplicate(configResource, resource, invalidResources, configChanges, response)
+        },
+        (_, t) => {
+          val err = ApiError.fromThrowable(t)
+          error(s"Error on processing incrementalAlterConfigs request on ${resource.resourceName()}", t)
+          response.responses().add(new AlterConfigsResourceResponse()
+            .setErrorCode(err.error().code())
+            .setErrorMessage(err.messageWithFallback())
+            .setResourceName(resource.resourceName())
+            .setResourceType(resource.resourceType()))
         }
-        brokerLoggerResponses.add(new AlterConfigsResourceResponse().
-          setResourceName(resource.resourceName()).
-          setResourceType(resource.resourceType()).
-          setErrorCode(apiError.error().code()).
-          setErrorMessage(if (apiError.isFailure) apiError.messageWithFallback() else null))
-      } else if (configResource.`type`().equals(ConfigResource.Type.UNKNOWN)) {
-        response.responses().add(new AlterConfigsResourceResponse().
-          setErrorCode(UNSUPPORTED_VERSION.code()).
-          setErrorMessage("Unknown resource type " + resource.resourceType() + ".").
-          setResourceName(resource.resourceName()).
-          setResourceType(resource.resourceType()))
-      } else if (!invalidResources.contains(configResource)) {
-        val altersByName = new util.HashMap[String, Entry[AlterConfigOp.OpType, String]]()
-        val configs = resource.configs.iterator()
-        var apiError = ApiError.NONE
-        while (configs.hasNext && !apiError.isFailure) {
-          val config = configs.next()
-          val opType = AlterConfigOp.OpType.forId(config.configOperation)
-          if (opType == null) {
-            apiError = new ApiError(INVALID_REQUEST, s"Unknown operation type ${config.configOperation}")
-          } else {
-            altersByName.put(config.name, new util.AbstractMap.SimpleEntry[AlterConfigOp.OpType, String](
-              opType, config.value))
-          }
-        }
-        if (apiError.isSuccess && configChanges.put(configResource, altersByName) != null) {
-          apiError = new ApiError(INVALID_REQUEST, "Duplicate resource.")
-        }
-        if (apiError.isFailure) {
-          invalidResources.add(configResource)
-          configChanges.remove(configResource)
-          response.responses().add(new AlterConfigsResourceResponse().
-            setErrorCode(apiError.error().code()).
-            setErrorMessage(apiError.message()).
-            setResourceName(resource.resourceName()).
-            setResourceType(resource.resourceType()))
-        }
-      }
+      )
     }
     val iterator = configChanges.keySet().iterator()
     while (iterator.hasNext) {
@@ -833,6 +813,42 @@ class ControllerApis(
             new IncrementalAlterConfigsResponse(response.setThrottleTimeMs(throttleMs)))
         }
       }
+  }
+
+  private def addConfigChangesOrHandleDuplicate(
+    configResource: ConfigResource,
+    resource: IncrementalAlterConfigsRequestData.AlterConfigsResource,
+    invalidResources: util.HashSet[ConfigResource],
+    configChanges: util.HashMap[ConfigResource, util.Map[String, Entry[AlterConfigOp.OpType, String]]],
+    response: IncrementalAlterConfigsResponseData
+  ): Unit = {
+    if (!invalidResources.contains(configResource)) {
+      val altersByName = new util.HashMap[String, Entry[AlterConfigOp.OpType, String]]()
+      val configs = resource.configs.iterator()
+      var apiError = ApiError.NONE
+      while (configs.hasNext && !apiError.isFailure) {
+        val config = configs.next()
+        val opType = AlterConfigOp.OpType.forId(config.configOperation)
+        if (opType == null) {
+          apiError = new ApiError(INVALID_REQUEST, s"Unknown operation type ${config.configOperation}")
+        } else {
+          altersByName.put(config.name, new util.AbstractMap.SimpleEntry[AlterConfigOp.OpType, String](
+            opType, config.value))
+        }
+      }
+      if (apiError.isSuccess && configChanges.put(configResource, altersByName) != null) {
+        apiError = new ApiError(INVALID_REQUEST, "Duplicate resource.")
+      }
+      if (apiError.isFailure) {
+        invalidResources.add(configResource)
+        configChanges.remove(configResource)
+        response.responses().add(new AlterConfigsResourceResponse()
+          .setErrorCode(apiError.error().code())
+          .setErrorMessage(apiError.message())
+          .setResourceName(resource.resourceName())
+          .setResourceType(resource.resourceType()))
+      }
+    }
   }
 
   private def handleCreatePartitions(request: Request): CompletableFuture[Unit] = {

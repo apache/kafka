@@ -85,5 +85,4 @@ public class DynamicConfig {
             return BROKER_CONFIGS.parse(propsResolved);
         }
     }
-
 }
