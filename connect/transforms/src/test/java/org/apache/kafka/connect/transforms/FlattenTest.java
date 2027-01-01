@@ -161,6 +161,41 @@ public class FlattenTest {
     }
 
     @Test
+    public void testSchemalessDuplicateField() {
+        xformValue.configure(Map.of());
+        Map<String, Object> input = Map.of("user.id", 1, "user", Map.of("id", 2));
+        SourceRecord record = new SourceRecord(null, null, "topic", 0, null, input);
+
+        DataException error = assertThrows(DataException.class, () -> xformValue.apply(record));
+        assertEquals("Duplicate flattened field: user.id", error.getMessage());
+    }
+
+    @Test
+    public void testSchemalessDuplicateFieldWithNull() {
+        xformKey.configure(Map.of("delimiter", "_"));
+        Map<String, Object> key = new LinkedHashMap<>();
+        key.put("user_id", null);
+        key.put("user", Map.of("id", List.of(1, 2)));
+        SourceRecord record = new SourceRecord(null, null, "topic", 0, null, key, null, null);
+
+        assertThrows(DataException.class, () -> xformKey.apply(record));
+        key.remove("user_id");
+        key.put("user_id", null);
+        assertThrows(DataException.class, () -> xformKey.apply(record));
+    }
+
+    @Test
+    public void testSchemalessLeafMayAlsoBeAPrefix() {
+        xformValue.configure(Map.of());
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("user.id", 1);
+        input.put("user", Map.of("id", Map.of("type", "long")));
+        SourceRecord record = new SourceRecord(null, null, "topic", 0, null, input);
+
+        assertEquals(Map.of("user.id", 1, "user.id.type", "long"), xformValue.apply(record).value());
+    }
+
+    @Test
     public void testOptionalFieldStruct() {
         xformValue.configure(Map.of());
 
