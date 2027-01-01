@@ -63,7 +63,8 @@ final class TransactionalShareAcknowledgements {
         for (TransactionalShareAcknowledgement acknowledgement : sortedAcknowledgements) {
             TopicIdPartition tip = acknowledgement.partition();
             Uuid currentTopicId = topicIds.get(tip.topic());
-            if (!tip.topicId().equals(currentTopicId) || !tip.equals(session.sessionPartitionMap().get(tip.topicPartition()))) {
+            // The metadata does not hold the topic any more after the subscription changed.
+            if ((currentTopicId != null && !tip.topicId().equals(currentTopicId)) || !tip.equals(session.sessionPartitionMap().get(tip.topicPartition()))) {
                 throw new KafkaException("The acknowledged topic or share session has changed");
             }
             TxnShareAcknowledgeRequestData.TxnAcknowledgeTopic topic = topics.computeIfAbsent(tip.topicId(),

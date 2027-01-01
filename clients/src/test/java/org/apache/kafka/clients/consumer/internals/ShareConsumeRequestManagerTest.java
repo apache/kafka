@@ -286,6 +286,25 @@ public class ShareConsumeRequestManagerTest {
     }
 
     @Test
+    public void testTransactionalAcknowledgementAfterSubscriptionChange() {
+        buildRequestManager();
+        assignFromSubscribed(Set.of(tp0));
+        sendFetchAndVerifyResponse(records, acquiredRecords, Errors.NONE);
+        Uuid member = shareConsumeRequestManager.sessionHandler(0).transactionalAcknowledgementMetadata().memberId();
+        subscriptions.subscribe(Set.of(topicName2));
+        metadata.updateWithCurrentRequestVersion(RequestTestUtils.metadataUpdateWithIds("kafka-cluster", 1,
+            Map.of(), Map.of(topicName2, 1), tp -> validLeaderEpoch, topicIds), true, 0L);
+        assertFalse(metadata.topicIds().containsKey(tp0.topic()));
+
+        CompletableFuture<Void> stage = shareConsumeRequestManager.acknowledgeTransactional(mock(TransactionContext.class),
+            List.of(new TransactionalShareAcknowledgement(0, member, tip0, 1L, Uuid.randomUuid(), AcknowledgeType.ACCEPT.id, new AtomicInteger())),
+            time.milliseconds() + 1000);
+
+        assertEquals(1, shareConsumeRequestManager.poll(time.milliseconds()).unsentRequests.size());
+        assertFalse(stage.isDone());
+    }
+
+    @Test
     public void testTransactionalStageExpiresWithoutFallingBackToNormalAcknowledgement() {
         buildRequestManager();
         assignFromSubscribed(Set.of(tp0));

@@ -321,6 +321,26 @@ public class TransactionManagerTest {
         registration.reserve().complete();
     }
 
+    @Test
+    public void testShareAcknowledgementStageErrorIsReportedAsKafkaException() {
+        initializeTransactionManager(Optional.of(transactionalId), true);
+        doInitTransactions();
+        TestShareTransactionParticipant participant = new TestShareTransactionParticipant(transactionManager);
+        ShareTransactionParticipant.Registration registration =
+            transactionManager.registerShareTransactionParticipant(participant, () -> { });
+        transactionManager.beginTransaction();
+        registration.reserve().complete();
+        TransactionalRequestResult commit = transactionManager.beginCommit();
+        transactionManager.runShareTransactionCallbacks();
+        IllegalStateException cause = new IllegalStateException("No share session");
+
+        participant.stageResult.completeExceptionally(cause);
+
+        assertNull(transactionManager.nextRequest(false));
+        assertEquals(cause, assertThrows(KafkaException.class, () -> commit.await(0, TimeUnit.MILLISECONDS, TEST_TIMEOUT_MSG)).getCause());
+        assertTrue(transactionManager.hasAbortableError());
+    }
+
     @ParameterizedTest
     @EnumSource(value = Errors.class, names = {"INVALID_RECORD_STATE", "REQUEST_TIMED_OUT", "PRODUCER_FENCED"})
     public void testShareAcknowledgementStageErrorPreventsCommit(Errors error) {

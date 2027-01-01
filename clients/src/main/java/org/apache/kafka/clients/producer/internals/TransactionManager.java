@@ -482,6 +482,13 @@ public class TransactionManager {
         }
     }
 
+    /**
+     * Applications abort the transaction when they catch a KafkaException.
+     */
+    private static KafkaException stagingException(Throwable error) {
+        return error instanceof KafkaException ? (KafkaException) error : new KafkaException("Share acknowledgement staging failed", error);
+    }
+
     private void stageShareTransaction(ShareTransactionState transaction) {
         try {
             CompletableFuture<Void> result = Objects.requireNonNull(
@@ -491,9 +498,7 @@ public class TransactionManager {
                     if (shareTransactionState == transaction) {
                         transaction.stageCompleted = true;
                         if (error != null && !hasFatalError()) {
-                            Throwable cause = error instanceof CompletionException ? error.getCause() : error;
-                            RuntimeException exception = cause instanceof RuntimeException
-                                ? (RuntimeException) cause : new KafkaException("Share acknowledgement staging failed", cause);
+                            RuntimeException exception = stagingException(error instanceof CompletionException ? error.getCause() : error);
                             if (exception instanceof InvalidProducerEpochException) {
                                 exception = Errors.PRODUCER_FENCED.exception();
                             }
@@ -507,7 +512,7 @@ public class TransactionManager {
             synchronized (this) {
                 if (shareTransactionState == transaction && !hasFatalError()) {
                     transaction.stageCompleted = true;
-                    maybeTransitionToErrorState(e);
+                    maybeTransitionToErrorState(stagingException(e));
                 }
             }
             transaction.registration.wakeup.run();
