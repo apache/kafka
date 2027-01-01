@@ -47,7 +47,7 @@ public class StreamsGroupCommandOptions extends CommandDefaultOptions {
     private static final String STATE_DOC = "When specified with --list, it displays the state of all groups. It can also be used to list groups with specific states. " +
         "Valid values are Empty, NotReady, Stable, Assigning, Reconciling, and Dead.";
     private static final String MEMBERS_DOC = "Describe members of the group. This option may be used with the --describe option only.";
-    private static final String OFFSETS_DOC = "Describe the group and list all topic partitions in the group along with their offset information." +
+    private static final String OFFSETS_DOC = "Describe the group and list all topic partitions in the group along with their offset information. " +
         "This is the default sub-action and may be used with the --describe option only.";
     private static final String TOPOLOGY_DOC = "Describe the topology of the streams group, as recorded by the broker's topology description plugin. " +
         "This option may be used with the '--describe' option only.";
@@ -77,9 +77,9 @@ public class StreamsGroupCommandOptions extends CommandDefaultOptions {
     private static final String RESET_TO_LATEST_DOC = "Reset offsets to latest offset.";
     private static final String RESET_TO_CURRENT_DOC = "Reset to committed offsets. Skip partitions without a committed offset.";
     private static final String RESET_SHIFT_BY_DOC = "Shift committed offsets by 'n', where 'n' can be positive or negative. Partitions without a committed offset are skipped.";
-    private static final String DELETE_INTERNAL_TOPIC_DOC = "Delete specified internal topic of the streams group. Supported operation: reset-offsets." +
+    private static final String DELETE_INTERNAL_TOPIC_DOC = "Delete specified internal topic of the streams group. Supported operation: reset-offsets. " +
         "This option is applicable only when --execute is used.";
-    private static final String DELETE_ALL_INTERNAL_TOPICS_DOC = "Delete all internal topics linked to the streams group. Supported operations: reset-offsets, delete." +
+    private static final String DELETE_ALL_INTERNAL_TOPICS_DOC = "Delete all internal topics linked to the streams group. Supported operations: reset-offsets, delete. " +
         "With reset-offsets, this option is applicable only when --execute is used.";
     private static final String VERBOSE_DOC = """
         Use with --describe --state to show group epoch and target assignment epoch.

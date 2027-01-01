@@ -95,7 +95,7 @@ public class ReplicationConfigs {
     public static final String NUM_REPLICA_FETCHERS_CONFIG = "num.replica.fetchers";
     public static final int NUM_REPLICA_FETCHERS_DEFAULT = 1;
     public static final String NUM_REPLICA_FETCHERS_DOC = "Number of fetcher threads used to replicate records from each source broker. The total number of fetchers " +
-            "on each broker is bound by <code>num.replica.fetchers</code> multiplied by the number of brokers in the cluster." +
+            "on each broker is bound by <code>num.replica.fetchers</code> multiplied by the number of brokers in the cluster. " +
             "Increasing this value can increase the degree of I/O parallelism in the follower and leader broker at the cost " +
             "of higher CPU and memory utilization.";
 

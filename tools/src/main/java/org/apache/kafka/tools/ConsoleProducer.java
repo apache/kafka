@@ -152,7 +152,7 @@ public class ConsoleProducer {
                     .describedAs("server to connect to")
                     .ofType(String.class);
             syncOpt = parser.accepts("sync", "If set message send requests to the brokers are synchronously, one at a time as they arrive.");
-            compressionCodecOpt = parser.accepts("compression-codec", "The compression codec: either 'none', 'gzip', 'snappy', 'lz4', or 'zstd'." +
+            compressionCodecOpt = parser.accepts("compression-codec", "The compression codec: either 'none', 'gzip', 'snappy', 'lz4', or 'zstd'. " +
                             "If specified without value, then it defaults to 'gzip'")
                     .withOptionalArg()
                     .describedAs("compression-codec")

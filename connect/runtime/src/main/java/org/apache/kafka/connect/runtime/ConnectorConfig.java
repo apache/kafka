@@ -165,7 +165,7 @@ public class ConnectorConfig extends AbstractConfig {
             "configuration providers result in a change in the connector's configuration properties. " +
             "A value of 'none' indicates that Connect will do nothing. " +
             "A value of 'restart' indicates that Connect should restart/reload the connector with the " +
-            "updated configuration properties." +
+            "updated configuration properties. " +
             "The restart may actually be scheduled in the future if the external configuration provider " +
             "indicates that a configuration value will expire in the future.";
 

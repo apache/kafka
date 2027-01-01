@@ -104,7 +104,7 @@ public abstract class TimestampConverter<R extends ConnectRecord<R>> implements 
                             UNIX_PRECISION_MILLIS, UNIX_PRECISION_SECONDS),
                     ConfigDef.Importance.LOW,
                     "The desired Unix precision for the timestamp: seconds, milliseconds, microseconds, or nanoseconds. " +
-                            "Used to generate the output when type=unix or used to parse the input if the input is a Long." +
+                            "Used to generate the output when type=unix or used to parse the input if the input is a Long. " +
                             "Note: This SMT will cause precision loss during conversions from, and to, values with sub-millisecond components.")
             .define(REPLACE_NULL_WITH_DEFAULT_CONFIG, ConfigDef.Type.BOOLEAN, true, ConfigDef.Importance.MEDIUM,
                     "Whether to replace fields that have a default value and that are null to the default value. When set to true, the default value is used, otherwise null is used.");
