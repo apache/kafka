@@ -720,7 +720,7 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
         if (retryBackoffMs > 0 && pollTimeout > retryBackoffMs) {
             if (subscriptions.numAssignedPartitions() == 0) {
                 // If there are no assigned partitions, reduce the fetch buffer wait time. This may happen when
-                // group membership has not been established yet, or assignments have been revoked but not reassigned.
+                // group membership has not been established yet.
                 pollTimeout = retryBackoffMs;
             }
         }
