@@ -226,6 +226,7 @@ class RequestQuotaTest extends BaseRequestTest {
     for (apiKey <- apiKeys.asScala.toSet -- RequestQuotaTest.Envelope) {
       submitTest(apiKey, () => checkUnauthorizedRequestThrottle(apiKey))
     }
+    submitTest(ApiKeys.FETCH, () => checkUnauthorizedFollowerFetchThrottle())
 
     waitAndCheckResults()
   }
@@ -780,7 +781,8 @@ class RequestQuotaTest extends BaseRequestTest {
     }
   }
 
-  case class Client(clientId: String, apiKey: ApiKeys) {
+  case class Client(clientId: String, apiKey: ApiKeys,
+                    builder: Option[AbstractRequest.Builder[_ <: AbstractRequest]] = None) {
     var correlationId: Int = 0
     def runUntil(until: AbstractResponse => Boolean): Boolean = {
       val startMs = System.currentTimeMillis
@@ -789,7 +791,7 @@ class RequestQuotaTest extends BaseRequestTest {
       try {
         while (!done && System.currentTimeMillis < startMs + 10000) {
           correlationId += 1
-          val request = requestBuilder(apiKey).build()
+          val request = builder.getOrElse(requestBuilder(apiKey)).build()
           val response = sendAndReceive[AbstractResponse](request, socket, clientId, Some(correlationId))
           done = until.apply(response)
         }
@@ -901,9 +903,19 @@ class RequestQuotaTest extends BaseRequestTest {
   }
 
   private def checkUnauthorizedRequestThrottle(apiKey: ApiKeys): Unit = {
-    val clientId = "unauthorized-" + apiKey.toString
-    val client = Client(clientId, apiKey)
-    val throttled = client.runUntil(_ => throttleTimeMetricValue(clientId) > 0.0)
+    checkUnauthorizedClientThrottle(Client("unauthorized-" + apiKey.toString, apiKey))
+  }
+
+  private def checkUnauthorizedFollowerFetchThrottle(): Unit = {
+    // A replicaId >= 0 must not exempt the request from quotas unless the principal has ClusterAction
+    val partitionMap = util.Map.of(tp,
+      new FetchRequest.PartitionData(getTopicIds().getOrElse(tp.topic, Uuid.ZERO_UUID), 0, 0, 100, Optional.of(15)))
+    val builder = FetchRequest.Builder.forReplica(ApiKeys.FETCH.latestVersion, 1, -1, 0, 0, partitionMap)
+    checkUnauthorizedClientThrottle(Client("unauthorized-follower-" + ApiKeys.FETCH.toString, ApiKeys.FETCH, Some(builder)))
+  }
+
+  private def checkUnauthorizedClientThrottle(client: Client): Unit = {
+    val throttled = client.runUntil(_ => throttleTimeMetricValue(client.clientId) > 0.0)
     assertTrue(throttled, s"Unauthorized client should have been throttled: $client")
   }
 }

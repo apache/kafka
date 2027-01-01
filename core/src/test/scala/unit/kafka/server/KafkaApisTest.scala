@@ -4933,6 +4933,71 @@ class KafkaApisTest extends Logging {
     assertEquals(MemoryRecords.EMPTY, FetchResponse.recordsOrFail(partitionData))
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = Array(false, true))
+  def testFollowerFetchQuotaExemptionRequiresClusterAction(authorized: Boolean): Unit = {
+    val tidp = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0))
+    val tp = tidp.topicPartition
+    addTopicToMetadataCache(tp.topic, numPartitions = 1, topicId = tidp.topicId)
+
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    authorizeResource(authorizer, AclOperation.CLUSTER_ACTION, ResourceType.CLUSTER, Resource.CLUSTER_NAME,
+      if (authorized) AuthorizationResult.ALLOWED else AuthorizationResult.DENIED)
+
+    when(replicaManager.fetchMessages(
+      any[FetchParams],
+      any[Seq[(TopicIdPartition, FetchRequest.PartitionData)]],
+      any[ReplicaQuota],
+      any[Seq[(TopicIdPartition, FetchPartitionData)] => Unit]()
+    )).thenAnswer(invocation => {
+      val callback = invocation.getArgument(3).asInstanceOf[Seq[(TopicIdPartition, FetchPartitionData)] => Unit]
+      callback(Seq(tidp -> new FetchPartitionData(Errors.NONE, 0, 0, MemoryRecords.EMPTY,
+        Optional.empty(), OptionalLong.empty(), Optional.empty(), OptionalInt.empty(), false)))
+    })
+
+    val partitionData = new FetchRequest.PartitionData(tidp.topicId, 0, 0, 1000, Optional.empty())
+    val fetchContext = new FullFetchContext(time, new FetchSessionCacheShard(1000, 100, Int.MaxValue, 0),
+      util.Map.of(tidp, partitionData), true, authorized)
+    when(fetchManager.newContext(
+      any[Short],
+      any[JFetchMetadata],
+      any[Boolean],
+      any[util.Map[TopicIdPartition, FetchRequest.PartitionData]],
+      any[util.List[TopicIdPartition]],
+      any[util.Map[Uuid, String]])).thenReturn(fetchContext)
+
+    val request = buildRequest(FetchRequest.Builder.forReplica(
+      ApiKeys.FETCH.latestVersion, 1, 1, 100, 0, util.Map.of(tp, partitionData)).build())
+    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
+    kafkaApis.handleFetchRequest(request)
+
+    verify(authorizer, times(1)).authorize(any(), any())
+    verify(fetchManager).newContext(
+      any[Short],
+      any[JFetchMetadata],
+      ArgumentMatchers.eq(authorized),
+      any[util.Map[TopicIdPartition, FetchRequest.PartitionData]],
+      any[util.List[TopicIdPartition]],
+      any[util.Map[Uuid, String]])
+
+    val followerCalls = times(if (authorized) 1 else 0)
+    val clientCalls = times(if (authorized) 0 else 1)
+    verify(replicaManager, followerCalls).fetchMessages(
+      any[FetchParams],
+      any[Seq[(TopicIdPartition, FetchRequest.PartitionData)]],
+      any[ReplicaQuota],
+      any[Seq[(TopicIdPartition, FetchPartitionData)] => Unit]())
+    verify(clientRequestQuotaManager, followerCalls).maybeRecordExempt(request)
+    verify(replicaQuotaManager, followerCalls).record(anyLong)
+    verify(clientRequestQuotaManager, clientCalls).maybeRecordAndGetThrottleTimeMs(ArgumentMatchers.eq(request), anyLong)
+    verify(clientQuotaManager, clientCalls).maybeRecordAndGetThrottleTimeMs(any[Session](), anyString, anyDouble, anyLong)
+
+    val response = verifyNoThrottling[FetchResponse](request)
+    val responseData = response.responseData(metadataCache.topicIdsToNames(), ApiKeys.FETCH.latestVersion)
+    val expectedError = if (authorized) Errors.NONE else Errors.TOPIC_AUTHORIZATION_FAILED
+    assertEquals(expectedError.code, responseData.get(tp).errorCode)
+  }
+
   @Test
   def testFetchResponseContainsNewLeaderOnNotLeaderOrFollower(): Unit = {
     val topicId = Uuid.randomUuid()
