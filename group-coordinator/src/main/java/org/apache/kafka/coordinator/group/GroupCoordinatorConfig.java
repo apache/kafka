@@ -28,6 +28,7 @@ import org.apache.kafka.coordinator.group.api.assignor.ConsumerGroupPartitionAss
 import org.apache.kafka.coordinator.group.api.assignor.ShareGroupPartitionAssignor;
 import org.apache.kafka.coordinator.group.api.streams.StreamsGroupTopologyDescriptionPlugin;
 import org.apache.kafka.coordinator.group.api.streams.assignor.TaskAssignor;
+import org.apache.kafka.coordinator.group.assignor.AdaptiveShareAssignor;
 import org.apache.kafka.coordinator.group.assignor.RangeAssignor;
 import org.apache.kafka.coordinator.group.assignor.SimpleAssignor;
 import org.apache.kafka.coordinator.group.assignor.UniformAssignor;
@@ -310,7 +311,7 @@ public class GroupCoordinatorConfig {
     public static final String SHARE_GROUP_ASSIGNORS_CONFIG = "group.share.assignors";
     public static final String SHARE_GROUP_ASSIGNORS_DOC = "The server-side assignors as a list of either names for built-in assignors or full class names for custom assignors. " +
         "The list must contain only a single entry which is used by all groups. The supported built-in assignors are: " +
-        SHARE_GROUP_BUILTIN_ASSIGNOR.name() + ".";
+        SHARE_GROUP_BUILTIN_ASSIGNOR.name() + ", " + AdaptiveShareAssignor.NAME + ".";
     public static final String SHARE_GROUP_ASSIGNORS_DEFAULT = SHARE_GROUP_BUILTIN_ASSIGNOR.name();
 
     public static final String SHARE_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG = "group.share.assignment.interval.ms";
@@ -328,6 +329,19 @@ public class GroupCoordinatorConfig {
     public static final String SHARE_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG = "group.share.assignor.offload.enable";
     public static final String SHARE_GROUP_ASSIGNOR_OFFLOAD_ENABLE_DOC = "Whether to offload share group assignment to a group coordinator background thread.";
     public static final boolean SHARE_GROUP_ASSIGNOR_OFFLOAD_ENABLE_DEFAULT = true;
+
+    public static final String SHARE_GROUP_ADAPTIVE_LOAD_SAMPLE_INTERVAL_MS_CONFIG = "group.share.adaptive.load.sample.interval.ms";
+    public static final String SHARE_GROUP_ADAPTIVE_LOAD_SAMPLE_INTERVAL_MS_DOC = "How often the adaptive share assignor samples partition load for a group.";
+    public static final int SHARE_GROUP_ADAPTIVE_LOAD_SAMPLE_INTERVAL_MS_DEFAULT = 5000;
+
+    public static final String SHARE_GROUP_ADAPTIVE_REDUCTION_DELAY_MS_CONFIG = "group.share.adaptive.reduction.delay.ms";
+    public static final String SHARE_GROUP_ADAPTIVE_REDUCTION_DELAY_MS_DOC = "How long members must stay idle before the adaptive share assignor " +
+        "moves them back toward an equal share per partition.";
+    public static final int SHARE_GROUP_ADAPTIVE_REDUCTION_DELAY_MS_DEFAULT = 30000;
+
+    public static final String SHARE_GROUP_ADAPTIVE_MAX_MOVEMENT_PERCENTAGE_CONFIG = "group.share.adaptive.max.movement.percentage";
+    public static final String SHARE_GROUP_ADAPTIVE_MAX_MOVEMENT_PERCENTAGE_DOC = "The largest share of members the adaptive share assignor moves in one decision.";
+    public static final int SHARE_GROUP_ADAPTIVE_MAX_MOVEMENT_PERCENTAGE_DEFAULT = 20;
 
     public static final String SHARE_GROUP_INITIALIZE_RETRY_INTERVAL_MS_CONFIG = "group.share.initialize.retry.interval.ms";
     // Because persister retries with exp backoff 5 times and upper cap of 30 secs.
@@ -523,6 +537,9 @@ public class GroupCoordinatorConfig {
         .define(SHARE_GROUP_MIN_ASSIGNMENT_INTERVAL_MS_CONFIG, INT, SHARE_GROUP_MIN_ASSIGNMENT_INTERVAL_MS_DEFAULT, atLeast(0), MEDIUM, SHARE_GROUP_MIN_ASSIGNMENT_INTERVAL_MS_DOC)
         .define(SHARE_GROUP_MAX_ASSIGNMENT_INTERVAL_MS_CONFIG, INT, SHARE_GROUP_MAX_ASSIGNMENT_INTERVAL_MS_DEFAULT, atLeast(0), MEDIUM, SHARE_GROUP_MAX_ASSIGNMENT_INTERVAL_MS_DOC)
         .define(SHARE_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, BOOLEAN, SHARE_GROUP_ASSIGNOR_OFFLOAD_ENABLE_DEFAULT, MEDIUM, SHARE_GROUP_ASSIGNOR_OFFLOAD_ENABLE_DOC)
+        .defineInternal(SHARE_GROUP_ADAPTIVE_LOAD_SAMPLE_INTERVAL_MS_CONFIG, INT, SHARE_GROUP_ADAPTIVE_LOAD_SAMPLE_INTERVAL_MS_DEFAULT, atLeast(100), LOW, SHARE_GROUP_ADAPTIVE_LOAD_SAMPLE_INTERVAL_MS_DOC)
+        .defineInternal(SHARE_GROUP_ADAPTIVE_REDUCTION_DELAY_MS_CONFIG, INT, SHARE_GROUP_ADAPTIVE_REDUCTION_DELAY_MS_DEFAULT, atLeast(0), LOW, SHARE_GROUP_ADAPTIVE_REDUCTION_DELAY_MS_DOC)
+        .defineInternal(SHARE_GROUP_ADAPTIVE_MAX_MOVEMENT_PERCENTAGE_CONFIG, INT, SHARE_GROUP_ADAPTIVE_MAX_MOVEMENT_PERCENTAGE_DEFAULT, between(1, 100), LOW, SHARE_GROUP_ADAPTIVE_MAX_MOVEMENT_PERCENTAGE_DOC)
         .defineInternal(SHARE_GROUP_INITIALIZE_RETRY_INTERVAL_MS_CONFIG, INT, SHARE_GROUP_INITIALIZE_RETRY_INTERVAL_MS_DEFAULT, atLeast(1), LOW, SHARE_GROUP_INITIALIZE_RETRY_INTERVAL_MS_DOC)
 
         // DLQ configs (KIP-1191)
@@ -1007,7 +1024,13 @@ public class GroupCoordinatorConfig {
             for (String configuredAssignor : config.getList(GroupCoordinatorConfig.SHARE_GROUP_ASSIGNORS_CONFIG)) {
                 ShareGroupPartitionAssignor assignor = SHARE_GROUP_BUILTIN_ASSIGNOR;
 
-                if (!Objects.equals(configuredAssignor, SHARE_GROUP_ASSIGNORS_DEFAULT)) {
+                if (Objects.equals(configuredAssignor, AdaptiveShareAssignor.NAME)) {
+                    assignor = new AdaptiveShareAssignor(
+                        config.getInt(SHARE_GROUP_ADAPTIVE_LOAD_SAMPLE_INTERVAL_MS_CONFIG),
+                        config.getInt(SHARE_GROUP_ADAPTIVE_REDUCTION_DELAY_MS_CONFIG),
+                        config.getInt(SHARE_GROUP_ADAPTIVE_MAX_MOVEMENT_PERCENTAGE_CONFIG)
+                    );
+                } else if (!Objects.equals(configuredAssignor, SHARE_GROUP_ASSIGNORS_DEFAULT)) {
                     try {
                         assignor = Utils.newInstance(configuredAssignor, ShareGroupPartitionAssignor.class);
                     } catch (ClassNotFoundException e) {
