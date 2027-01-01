@@ -164,13 +164,13 @@ public class PartitionLeaderStrategy implements AdminApiLookupStrategy<TopicPart
         Map<TopicPartition, Throwable> failed = new HashMap<>();
         Map<TopicPartition, Integer> mapped = new HashMap<>();
         Map<String, Uuid> topicIdByName = new HashMap<>();
-        Map<Uuid, String> topiccNameById = new HashMap<>();
+        Map<Uuid, String> topicNameById = new HashMap<>();
 
         for (MetadataResponseData.MetadataResponseTopic topicMetadata : response.data().topics()) {
             String topic = topicMetadata.name();
             Uuid topicId = topicMetadata.topicId();
             topicIdByName.put(topic, topicId);
-            topiccNameById.put(topicId, topic);
+            topicNameById.put(topicId, topic);
             Errors topicError = Errors.forCode(topicMetadata.errorCode());
             if (topicError != Errors.NONE) {
                 handleTopicError(topic, topicError, requestPartitions, failed);
@@ -201,7 +201,7 @@ public class PartitionLeaderStrategy implements AdminApiLookupStrategy<TopicPart
                 }
             }
         }
-        return new LookupResult<>(failed, mapped, topicIdByName, topiccNameById);
+        return new LookupResult<>(failed, mapped, topicIdByName, topicNameById);
     }
 
     /**

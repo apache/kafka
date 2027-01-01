@@ -170,6 +170,12 @@ class OffsetFetcherUtils {
                         log.warn("Received unknown topic or partition error in ListOffset request for partition {}", topicPartition);
                         partitionsToRetry.add(topicPartition);
                         break;
+                    case UNKNOWN_TOPIC_ID:
+                    case INCONSISTENT_TOPIC_ID:
+                        log.debug("Attempt to fetch offsets for partition {} failed due to {}, retrying with new metadata.",
+                                topicPartition, error);
+                        partitionsToRetry.add(topicPartition);
+                        break;
                     case TOPIC_AUTHORIZATION_FAILED:
                         unauthorizedTopics.add(topicPartition.topic());
                         break;

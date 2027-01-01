@@ -43,7 +43,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -87,24 +86,17 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
 
     @Override
     ListOffsetsRequest.Builder buildBatchedRequest(int brokerId, Set<TopicPartition> keys) {
+        Map<String, Uuid> topicIds = ListOffsetsRequest.topicIdsIfAllKnown(keys, topicIdByName::get);
         Map<String, ListOffsetsTopic> topicsByName = new HashMap<>();
         for (TopicPartition topicPartition : keys) {
             ListOffsetsTopic topic = topicsByName.computeIfAbsent(
                 topicPartition.topic(), t -> new ListOffsetsTopic().setName(t)
-                    .setTopicId(topicIdByName.getOrDefault(t, Uuid.ZERO_UUID)));
+                    .setTopicId(topicIds.getOrDefault(t, Uuid.ZERO_UUID)));
             long offsetTimestamp = offsetTimestampsByPartition.get(topicPartition);
             topic.partitions().add(new ListOffsetsPartition()
                 .setPartitionIndex(topicPartition.partition())
                 .setTimestamp(offsetTimestamp));
         }
-
-        // Only allow topicId-based protocol (v13) if ALL topics have valid topicIds
-        // If any topic has ZERO_UUID, we must restrict to name-based protocol (v12 or lower)
-        // This is because in a given protocol version, we can only use topicId OR topicName, not both
-        boolean canUseTopicIds = !topicsByName.isEmpty() && topicsByName.values().stream()
-                .filter(Objects::nonNull)
-                .map(ListOffsetsTopic::topicId)
-                .allMatch(topicId -> topicId != null && !topicId.equals(Uuid.ZERO_UUID));
 
         boolean supportsMaxTimestamp = keys
             .stream()
@@ -128,7 +120,7 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
                         requireEarliestLocalTimestamp,
                         requireTieredStorageTimestamp,
                         requireEarliestPendingUploadTimestamp,
-                        canUseTopicIds)
+                        !topicIds.isEmpty())
                 .setTargetTimes(new ArrayList<>(topicsByName.values()))
                 .setTimeoutMs(timeoutMs);
     }
@@ -146,19 +138,16 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
         Set<TopicPartition> retriable = new HashSet<>();
 
         for (ListOffsetsTopicResponse topic : response.topics()) {
-            for (ListOffsetsPartitionResponse partition : topic.partitions()) {
-                // Determine topic name based on response version:
-                // Version 12+: uses topicId (name will be null/empty)
-                // Version < 12: uses name (topicId will be null or ZERO_UUID)
-                TopicPartition topicPartition;
-                if (topic.topicId() != null && !topic.topicId().equals(Uuid.ZERO_UUID)) {
-                    // Version 12+: resolve topicName from topicId
-                    String topicName = topicNameById.get(topic.topicId());
-                    topicPartition = new TopicPartition(topicName, partition.partitionIndex());
-                } else {
-                    // Version < 12: use topicName directly
-                    topicPartition = new TopicPartition(topic.name(), partition.partitionIndex());
+            String topicName = topic.name();
+            if (!Uuid.ZERO_UUID.equals(topic.topicId())) {
+                topicName = topicNameById.get(topic.topicId());
+                if (topicName == null) {
+                    log.warn("ListOffsets response includes unknown topic ID {}", topic.topicId());
+                    continue;
                 }
+            }
+            for (ListOffsetsPartitionResponse partition : topic.partitions()) {
+                TopicPartition topicPartition = new TopicPartition(topicName, partition.partitionIndex());
                 Errors error = Errors.forCode(partition.errorCode());
                 if (!offsetTimestampsByPartition.containsKey(topicPartition)) {
                     log.warn("ListOffsets response includes unknown topic partition {}", topicPartition);
