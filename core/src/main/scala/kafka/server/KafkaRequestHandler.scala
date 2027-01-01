@@ -25,6 +25,7 @@ import java.util.concurrent.{CountDownLatch, TimeUnit}
 import java.util.concurrent.atomic.AtomicInteger
 import com.yammer.metrics.core.Meter
 import org.apache.kafka.common.internals.FatalExitError
+import org.apache.kafka.common.requests.RequestContext
 import org.apache.kafka.common.utils.internals.{Exit, KafkaThread}
 import org.apache.kafka.common.utils.Time
 import org.apache.kafka.network.{CallbackRequest, Request, ShutdownRequest, WakeupRequest}
@@ -43,6 +44,9 @@ object KafkaRequestHandler {
   // Support for scheduling callbacks on a request thread.
   private val threadRequestChannel = new ThreadLocal[RequestChannel]
   private val threadCurrentRequest = new ThreadLocal[Request]
+
+  private[server] def currentRequestContext: Option[RequestContext] =
+    Option(threadCurrentRequest.get()).map(_.context())
 
   // For testing
   @volatile private var bypassThreadCheck = false

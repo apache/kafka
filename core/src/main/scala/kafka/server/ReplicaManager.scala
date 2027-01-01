@@ -76,7 +76,7 @@ import java.io.File
 import java.lang.{Long => JLong}
 import java.nio.file.{Files, Paths}
 import java.util
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong}
 import java.util.concurrent.{CompletableFuture, ConcurrentHashMap, Future, RejectedExecutionException, TimeUnit}
 import java.util.{Collections, Optional, OptionalInt, OptionalLong}
 import java.util.function.Consumer
@@ -181,6 +181,7 @@ class ReplicaManager(val config: KafkaConfig,
   val replicaFetcherManager = createReplicaFetcherManager(metrics, time, quotaManagers.follower)
   private[server] val replicaAlterLogDirsManager = createReplicaAlterLogDirsManager(quotaManagers.alterLogDirs, brokerTopicStats)
   private val highWatermarkCheckPointThreadStarted = new AtomicBoolean(false)
+  private val nextCompressionWarningMs = new AtomicLong(0L)
   @volatile private[server] var highWatermarkCheckpoints: Map[String, OffsetCheckpointFile] = logManager.liveLogDirs.asScala.map(dir =>
     (dir.getAbsolutePath, new OffsetCheckpointFile(new File(dir, ReplicaManager.HighWatermarkFilename), logDirFailureChannel))).toMap
 
@@ -1337,6 +1338,20 @@ class ReplicaManager(val config: KafkaConfig,
     requiredAcks == -1 || requiredAcks == 1 || requiredAcks == 0
   }
 
+  private def recordCompressionRejection(tp: TopicIdPartition, rejection: UnifiedLog.DisabledCompressionTypeException): Unit = {
+    brokerTopicStats.allTopicsStats.compressionRejectedProduceRequestRate(rejection.codec.name).mark()
+    val now = time.milliseconds()
+    val next = nextCompressionWarningMs.get()
+    if (now >= next && nextCompressionWarningMs.compareAndSet(next, now + 1000L)) {
+      val context = KafkaRequestHandler.currentRequestContext
+      def sanitize(value: String): String = value.replaceAll("[^a-zA-Z0-9._:@/-]", "_")
+      val principal = context.map(c => sanitize(c.principal().toString)).getOrElse("unknown")
+      val clientId = context.flatMap(c => Option(c.clientId())).map(sanitize).getOrElse("unknown")
+      warn(s"Rejected produce due to disabled compression principal=$principal clientId=$clientId " +
+        s"topic=${tp.topic()} partition=${tp.partition()} codec=${rejection.codec.name} source=${rejection.source}")
+    }
+  }
+
   /**
    * Append the messages to the local replica logs
    */
@@ -1407,6 +1422,10 @@ class ReplicaManager(val config: KafkaConfig,
                    _: UnknownTopicIdException) =>
             (topicIdPartition, new LogAppendResult(LogAppendSummary.fromAppendInfo(LogAppendInfo.UNKNOWN_LOG_APPEND_INFO),
               Optional.of(e), false))
+          case e: UnifiedLog.DisabledCompressionTypeException =>
+            recordCompressionRejection(topicIdPartition, e)
+            (topicIdPartition, new LogAppendResult(LogAppendSummary.fromAppendInfo(LogAppendInfo.UNKNOWN_LOG_APPEND_INFO),
+              Optional.of(e), true))
           case rve: RecordValidationException =>
             val logStartOffset = processFailedRecord(topicIdPartition, rve.invalidException)
             val recordErrors = rve.recordErrors

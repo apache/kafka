@@ -37,6 +37,7 @@ public final class BrokerTopicMetrics {
     public static final String REPLICATION_BYTES_IN_PER_SEC = "ReplicationBytesInPerSec";
     public static final String REPLICATION_BYTES_OUT_PER_SEC = "ReplicationBytesOutPerSec";
     public static final String FAILED_PRODUCE_REQUESTS_PER_SEC = "FailedProduceRequestsPerSec";
+    public static final String COMPRESSION_REJECTED_PRODUCE_REQUESTS_PER_SEC = "CompressionRejectedProduceRequestsPerSec";
     public static final String FAILED_FETCH_REQUESTS_PER_SEC = "FailedFetchRequestsPerSec";
     public static final String TOTAL_PRODUCE_REQUESTS_PER_SEC = "TotalProduceRequestsPerSec";
     public static final String TOTAL_FETCH_REQUESTS_PER_SEC = "TotalFetchRequestsPerSec";
@@ -59,6 +60,7 @@ public final class BrokerTopicMetrics {
     private final KafkaMetricsGroup metricsGroup = new KafkaMetricsGroup("kafka.server", "BrokerTopicMetrics");
     private final Map<String, String> tags;
     private final Map<String, MeterWrapper> metricTypeMap = new java.util.HashMap<>();
+    private final Map<String, MeterWrapper> compressionRejections = new ConcurrentHashMap<>();
     private final Map<String, GaugeWrapper> metricGaugeTypeMap = new java.util.HashMap<>();
 
     public BrokerTopicMetrics(boolean remoteStorageEnabled) {
@@ -128,6 +130,7 @@ public final class BrokerTopicMetrics {
     }
 
     public void close() {
+        compressionRejections.values().forEach(MeterWrapper::close);
         metricTypeMap.values().forEach(MeterWrapper::close);
         metricGaugeTypeMap.values().forEach(GaugeWrapper::close);
     }
@@ -345,13 +348,24 @@ public final class BrokerTopicMetrics {
         return metricTypeMap.get(RemoteStorageMetrics.FAILED_BUILD_REMOTE_LOG_AUX_STATE_PER_SEC_METRIC.getName()).meter();
     }
 
+    public Meter compressionRejectedProduceRequestRate(String codec) {
+        return compressionRejections.computeIfAbsent(codec, type -> new MeterWrapper(
+            COMPRESSION_REJECTED_PRODUCE_REQUESTS_PER_SEC, "requests", Map.of("compressionType", type))).meter();
+    }
+
     private class MeterWrapper {
+        private final Map<String, String> tags;
         private final String metricType;
         private final String eventType;
         private volatile Meter lazyMeter;
         private final Lock meterLock = new ReentrantLock();
 
         public MeterWrapper(String metricType, String eventType) {
+            this(metricType, eventType, BrokerTopicMetrics.this.tags);
+        }
+
+        private MeterWrapper(String metricType, String eventType, Map<String, String> tags) {
+            this.tags = tags;
             this.metricType = metricType;
             this.eventType = eventType;
             if (tags.isEmpty()) {
