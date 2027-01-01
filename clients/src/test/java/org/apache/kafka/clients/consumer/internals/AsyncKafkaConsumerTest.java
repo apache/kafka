@@ -106,7 +106,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -2570,12 +2570,18 @@ public class AsyncKafkaConsumerTest {
     private enum BoundedWaitState { NO_ASSIGNMENT, MISSING_POSITION, NOTHING_BUFFERED }
 
     @ParameterizedTest
-    @CsvSource({
-        "NO_ASSIGNMENT, 0, 1", "NO_ASSIGNMENT, 100, 100",
-        "MISSING_POSITION, 0, 1", "MISSING_POSITION, 100, 100",
-        "NOTHING_BUFFERED, 0, 1", "NOTHING_BUFFERED, 100, 100"
-    })
-    public void testPollBoundsWaitByRetryBackoff(BoundedWaitState state, long retryBackoffMs, long expectedWaitMs) {
+    @EnumSource(BoundedWaitState.class)
+    public void testPollDoesNotBusyLoopWhenRetryBackoffIsZero(BoundedWaitState state) {
+        assertPollWait(state, 0, 1);
+    }
+
+    @ParameterizedTest
+    @EnumSource(BoundedWaitState.class)
+    public void testPollBoundsWaitByRetryBackoff(BoundedWaitState state) {
+        assertPollWait(state, 100, 100);
+    }
+
+    private void assertPollWait(BoundedWaitState state, long retryBackoffMs, long expectedWaitMs) {
         FetchBuffer fetchBuffer = mock(FetchBuffer.class);
         ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
         consumer = newConsumer(fetchBuffer, mock(ConsumerInterceptors.class),
