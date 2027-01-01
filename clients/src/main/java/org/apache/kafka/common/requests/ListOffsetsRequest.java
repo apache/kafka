@@ -262,4 +262,14 @@ public class ListOffsetsRequest extends AbstractRequest {
         }
         return result;
     }
+
+    /**
+     * Returns the topic names by topic ID, so a response which identifies its topics by ID can be
+     * resolved with the topic IDs of its request.
+     */
+    public static Map<Uuid, String> topicNamesById(Map<String, Uuid> topicIds) {
+        Map<Uuid, String> result = new HashMap<>();
+        topicIds.forEach((name, id) -> result.put(id, name));
+        return result;
+    }
 }
