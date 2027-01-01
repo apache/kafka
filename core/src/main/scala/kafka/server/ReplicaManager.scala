@@ -357,6 +357,7 @@ class ReplicaManager(val config: KafkaConfig,
     // Second remove deleted partitions from the partition map. Fetchers rely on the
     // ReplicaManager to get Partition's information so they must be stopped first.
     val partitionsToDelete = mutable.Set.empty[TopicPartition]
+    val partitionsToResumeCleaning = mutable.Set.empty[TopicPartition]
     partitionsToStop.foreach { stopPartition =>
       val topicPartition = stopPartition.topicPartition
       var topicId: Option[Uuid] = None
@@ -365,6 +366,10 @@ class ReplicaManager(val config: KafkaConfig,
           case hostedPartition: HostedPartition.Online[Partition] =>
             if (allPartitions.remove(topicPartition, hostedPartition)) {
               maybeRemoveTopicMetrics(topicPartition.topic)
+              // Cleaning is paused while a partition has a future replica, see alterReplicaLogDirs.
+              if (hostedPartition.partition.futureLog.isDefined) {
+                partitionsToResumeCleaning += topicPartition
+              }
               // Logs are not deleted here. They are deleted in a single batch later on.
               // This is done to avoid having to checkpoint for every deletions.
               hostedPartition.partition.delete()
@@ -392,6 +397,8 @@ class ReplicaManager(val config: KafkaConfig,
     if (partitionsToDelete.nonEmpty) {
       // Delete the logs and checkpoint.
       logManager.asyncDelete(partitionsToDelete.asJava, false, (tp, e) => errorMap.put(tp, e))
+      // The cleaner tracks paused partitions by name, so the pause would also apply if the partition is created again.
+      partitionsToResumeCleaning.foreach(logManager.resumeCleaning)
     }
     remoteLogManager.foreach { rlm =>
       // exclude the partitions with offline/error state
@@ -2117,8 +2124,18 @@ class ReplicaManager(val config: KafkaConfig,
     allPartitions.get(tp) match {
       case online: HostedPartition.Online[Partition] =>
         val partition = online.partition
+        if (partition.futureLog.isDefined) {
+          // Make sure that the future replica can't be promoted concurrently.
+          replicaAlterLogDirsManager.removeFetcherForPartitions(Set(tp))
+        }
+        // Cleaning is paused while a partition has a future replica, see alterReplicaLogDirs. Check again because the
+        // future replica may have been promoted before the fetcher was removed.
+        val cleaningPaused = partition.futureLog.isDefined
         allPartitions.put(tp, new HostedPartition.Offline(Optional.of(partition)))
         partition.markOffline()
+        if (cleaningPaused) {
+          logManager.resumeCleaning(tp)
+        }
       case _ =>
         allPartitions.put(tp, new HostedPartition.Offline(Optional.empty()))
     }
@@ -2148,7 +2165,14 @@ class ReplicaManager(val config: KafkaConfig,
       replicaFetcherManager.removeFetcherForPartitions(newOfflinePartitions)
       replicaAlterLogDirsManager.removeFetcherForPartitions(newOfflinePartitions ++ partitionsWithOfflineFutureReplica.map(_.topicPartition))
 
-      partitionsWithOfflineFutureReplica.foreach(partition => partition.removeFutureLocalReplica(deleteFromLogDir = false))
+      partitionsWithOfflineFutureReplica.foreach { partition =>
+        // Cleaning is paused while a partition has a future replica, see alterReplicaLogDirs. If the future replica was
+        // promoted before the fetcher was removed, the cleaning has already been resumed.
+        if (partition.futureLog.isDefined) {
+          logManager.resumeCleaning(partition.topicPartition)
+        }
+        partition.removeFutureLocalReplica(deleteFromLogDir = false)
+      }
       newOfflinePartitions.foreach { topicPartition =>
         markPartitionOffline(topicPartition)
       }

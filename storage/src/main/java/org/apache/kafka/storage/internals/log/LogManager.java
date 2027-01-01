@@ -1537,7 +1537,6 @@ public class LogManager {
             sourceLog.ifPresent(srcLog ->
                 cleaner.alterCheckpointDir(topicPartition, srcLog.parentDirFile(), destLog.parentDirFile())
             );
-            resumeCleaning(topicPartition);
         }
 
         try {
@@ -1567,6 +1566,10 @@ public class LogManager {
             });
             throw kse;
         }
+
+        // Only resume cleaning once the replacement has succeeded. Otherwise, the partition still has its future replica
+        // and the cleaning is resumed when that is removed.
+        resumeCleaning(topicPartition);
     }
 
     // Only for testing
