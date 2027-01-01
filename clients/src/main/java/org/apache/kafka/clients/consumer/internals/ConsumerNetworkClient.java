@@ -184,17 +184,22 @@ public class ConsumerNetworkClient implements Closeable {
 
     /**
      * Ensure our metadata is fresh (if an update is expected, this will block
-     * until it has completed).
+     * until it has completed). If new topics were requested, a response to an earlier
+     * metadata request is not sufficient since it may not include them.
      *
+     * @param timer Timer bounding how long this method can block
+     * @return true if the metadata is fresh, false if the timer expired first
      * @throws WakeupException if {@link #wakeup()} is called from another thread
      */
     boolean ensureFreshMetadata(Timer timer) {
         if (this.metadata.updateRequested() || this.metadata.timeToNextUpdate(timer.currentTimeMs()) == 0) {
-            return awaitMetadataUpdate(timer);
-        } else {
-            // the metadata is already fresh
-            return true;
+            do {
+                if (!awaitMetadataUpdate(timer))
+                    return false;
+            } while (this.metadata.updateForNewTopicsRequested());
         }
+        // the metadata is fresh
+        return true;
     }
 
     /**

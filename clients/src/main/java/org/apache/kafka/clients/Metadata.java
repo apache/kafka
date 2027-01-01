@@ -267,6 +267,16 @@ public class Metadata implements Closeable {
         return this.needFullUpdate || this.needPartialUpdate;
     }
 
+    /**
+     * Check whether an update requested by {@link #requestUpdateForNewTopics()} is still outstanding. A response to a
+     * request which was sent before the new topics were added does not complete the update.
+     *
+     * @return true if the metadata may not include the newly requested topics yet, false otherwise
+     */
+    public synchronized boolean updateForNewTopicsRequested() {
+        return this.needPartialUpdate;
+    }
+
     public synchronized void addClusterUpdateListener(ClusterResourceListener listener) {
         this.clusterResourceListeners.maybeAdd(listener);
     }
