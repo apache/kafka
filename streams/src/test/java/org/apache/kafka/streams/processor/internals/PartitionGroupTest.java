@@ -582,10 +582,7 @@ public class PartitionGroupTest {
         );
         assertEquals(Set.of("removed-topic", "kept-topic"), topicsWithMetrics(context));
 
-        group.updatePartitions(Set.of(keptPartition), p -> {
-            fail("should not create any queues");
-            return null;
-        });
+        group.updatePartitions(Set.of(keptPartition), p -> fail("should not create any queues"));
 
         assertEquals(Set.of("kept-topic"), topicsWithMetrics(context));
     }
