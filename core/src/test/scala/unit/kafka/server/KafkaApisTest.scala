@@ -4470,6 +4470,36 @@ class KafkaApisTest extends Logging {
   }
 
   @Test
+  def testReplicaListOffsetWithTopicIdWithoutClusterAction(): Unit = {
+    val tp = new TopicPartition("foo", 0)
+    val topicId = Uuid.randomUuid()
+    val unknownTopicId = Uuid.randomUuid()
+    addTopicToMetadataCache(tp.topic, 1, topicId = topicId)
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    authorizeResource(authorizer, AclOperation.CLUSTER_ACTION, ResourceType.CLUSTER,
+      Resource.CLUSTER_NAME, AuthorizationResult.DENIED)
+
+    val targetTimes = util.List.of(topicId, unknownTopicId).asScala.map(id => new ListOffsetsTopic()
+      .setTopicId(id)
+      .setPartitions(util.List.of(new ListOffsetsPartition()
+        .setPartitionIndex(tp.partition)
+        .setTimestamp(ListOffsetsRequest.LATEST_TIMESTAMP)))).asJava
+    val listOffsetRequest = ListOffsetsRequest.Builder.forReplica(12.toShort, 1)
+      .setTargetTimes(targetTimes).build(12.toShort)
+    val request = buildRequest(listOffsetRequest)
+    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
+    kafkaApis.handleListOffsetRequest(request)
+
+    verify(replicaManager, never()).fetchOffset(any(), any(), any(), anyInt(), any(), anyInt(), anyShort(),
+      any(), any(), anyInt())
+    val response = verifyNoThrottling[ListOffsetsResponse](request)
+    // As for Fetch, a replica without ClusterAction does not learn whether a topic ID is known
+    assertEquals(Set(topicId, unknownTopicId), response.topics.asScala.map(_.topicId).toSet)
+    response.topics.forEach(topic =>
+      assertEquals(Errors.TOPIC_AUTHORIZATION_FAILED.code, topic.partitions.get(0).errorCode))
+  }
+
+  @Test
   def testReplicaListOffsetWithClusterActionWithoutTopicDescribe(): Unit = {
     val tp = new TopicPartition("foo", 0)
     val latestOffset = 15L

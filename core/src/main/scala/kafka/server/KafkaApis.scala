@@ -811,26 +811,29 @@ class KafkaApis(val requestChannel: RequestChannel,
 
     // If the topic name is undefined, it means that the topic id is unknown so the topic
     // and all its partitions get UNKNOWN_TOPIC_ID.
-    val (unknownTopicIdTopics, knownTopics) = offsetRequest.topics.asScala.toSeq
-      .partition(topic => useTopicIds && topic.name.isEmpty)
-    val unknownTopicIdResponses = unknownTopicIdTopics.map(topic =>
+    val topics = offsetRequest.topics.asScala.toSeq
+    val (unknownTopicIdTopics, knownTopics) = topics.partition(topic => useTopicIds && topic.name.isEmpty)
+
+    val (authorizedRequestInfo, unauthorizedRequestInfo, unknownTopicIdRequestInfo) =
+      if (offsetRequest.replicaId != ListOffsetsRequest.CONSUMER_REPLICA_ID) {
+        // As for Fetch, a replica without ClusterAction gets TOPIC_AUTHORIZATION_FAILED for every topic,
+        // including the topics whose ID is unknown.
+        if (authHelper.authorize(request.context, CLUSTER_ACTION, CLUSTER, CLUSTER_NAME))
+          (knownTopics, Seq.empty[ListOffsetsRequestData.ListOffsetsTopic], unknownTopicIdTopics)
+        else
+          (Seq.empty[ListOffsetsRequestData.ListOffsetsTopic], topics, Seq.empty[ListOffsetsRequestData.ListOffsetsTopic])
+      } else {
+        val partitionResult = authHelper.partitionByAuthorized(request.context,
+          DESCRIBE, TOPIC, knownTopics.asJava, (t: ListOffsetsRequestData.ListOffsetsTopic) => t.name)
+        (partitionResult.authorized.asScala.toSeq, partitionResult.unauthorized.asScala.toSeq, unknownTopicIdTopics)
+      }
+
+    val unknownTopicIdResponses = unknownTopicIdRequestInfo.map(topic =>
       new ListOffsetsTopicResponse()
         .setTopicId(topic.topicId)
         .setPartitions(topic.partitions.asScala.map(partition =>
           buildErrorResponse(Errors.UNKNOWN_TOPIC_ID, partition)).asJava)
     ).asJava
-
-    val (authorizedRequestInfo, unauthorizedRequestInfo) =
-      if (offsetRequest.replicaId != ListOffsetsRequest.CONSUMER_REPLICA_ID) {
-        if (authHelper.authorize(request.context, CLUSTER_ACTION, CLUSTER, CLUSTER_NAME))
-          (knownTopics, Seq.empty[ListOffsetsRequestData.ListOffsetsTopic])
-        else
-          (Seq.empty[ListOffsetsRequestData.ListOffsetsTopic], knownTopics)
-      } else {
-        val partitionResult = authHelper.partitionByAuthorized(request.context,
-          DESCRIBE, TOPIC, knownTopics.asJava, (t: ListOffsetsRequestData.ListOffsetsTopic) => t.name)
-        (partitionResult.authorized.asScala.toSeq, partitionResult.unauthorized.asScala.toSeq)
-      }
 
     val unauthorizedResponseStatus = unauthorizedRequestInfo.map(topic =>
       new ListOffsetsTopicResponse()
