@@ -144,7 +144,7 @@ public class ApplicationEventHandler implements Closeable {
         if (Thread.interrupted()) {
             throw new InterruptException("Interrupted waiting for results for application event " + event);
         }
-        return ConsumerUtils.getResult(event.future());
+        return ConsumerUtils.getResult(event.future(), event.deadlineMs() - time.milliseconds());
     }
 
     @Override
