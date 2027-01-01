@@ -152,8 +152,7 @@ public class NetworkPartitionMetadataClient implements PartitionMetadataClient {
 
             // The request identifies the topics by ID only if every topic has one.
             Map<String, Uuid> topicIds = ListOffsetsRequest.topicIdsIfAllKnown(partitionsByLeader, metadataCache::getTopicId);
-            Map<Uuid, String> topicNamesById = new HashMap<>();
-            topicIds.forEach((name, id) -> topicNamesById.put(id, name));
+            Map<Uuid, String> topicNamesById = ListOffsetsRequest.topicNamesById(topicIds);
             // Create ListOffsetsRequest for this node
             ListOffsetsRequest.Builder requestBuilder = createListOffsetsRequest(partitionsByLeader, topicIds, requestHeaderVersion);
             // Create pending request to track this request
@@ -247,11 +246,11 @@ public class NetworkPartitionMetadataClient implements PartitionMetadataClient {
 
         for (ListOffsetsTopicResponse topicResponse : response.topics()) {
             String topicName = topicResponse.name();
-            if (topicResponse.topicId() != null && !Uuid.ZERO_UUID.equals(topicResponse.topicId())) {
+            if (!Uuid.ZERO_UUID.equals(topicResponse.topicId())) {
                 // Resolve the topic ID with the request, as the metadata may no longer have the topic.
                 topicName = pendingRequest.topicNamesById().get(topicResponse.topicId());
                 if (topicName == null) {
-                    log.warn("Ignoring ListOffsets response for topic ID {} which was not in the request", topicResponse.topicId());
+                    log.warn("ListOffsets response includes unknown topic ID {}", topicResponse.topicId());
                     continue;
                 }
             }
