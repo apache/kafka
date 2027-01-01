@@ -64,3 +64,5 @@ docker/test/report_*.html
 /tests/docker/native/
 kafka.Kafka
 __pycache__
+
+.bob/
