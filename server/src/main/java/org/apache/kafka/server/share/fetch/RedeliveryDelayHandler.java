@@ -23,12 +23,11 @@ package org.apache.kafka.server.share.fetch;
 public interface RedeliveryDelayHandler {
 
     /**
-     * Handles the expiry of the redelivery delay for a range of offsets of a share partition.
+     * Handles the expiry of the redelivery delay for the records of a share partition which are waiting for the
+     * given timer task.
      *
-     * @param firstOffset the first offset
-     * @param lastOffset the last offset
      * @param timerTask the timer task which expired
      */
-    void handle(long firstOffset, long lastOffset, RedeliveryDelayTimerTask timerTask);
+    void handle(RedeliveryDelayTimerTask timerTask);
 
 }

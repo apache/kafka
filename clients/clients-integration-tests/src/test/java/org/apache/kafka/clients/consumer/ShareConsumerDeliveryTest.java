@@ -344,7 +344,7 @@ public class ShareConsumerDeliveryTest extends ShareConsumerTestBase {
 
     @ClusterTest
     public void testReleasedRecordIsRedeliveredAfterReleaseBackoff() {
-        int releaseBackoffMs = 6000;
+        int releaseBackoffMs = 3000;
         alterShareAutoOffsetReset("group1", "earliest");
         alterShareReleaseBackoffMode("group1", "fixed");
         alterShareReleaseBackoffMs("group1", releaseBackoffMs);
@@ -363,23 +363,18 @@ public class ShareConsumerDeliveryTest extends ShareConsumerTestBase {
             assertEquals(1, records.count());
             assertEquals((short) 1, records.records(tp).get(0).deliveryCount().get());
 
-            // Release the record, it is available for redelivery only once the release backoff expires.
+            // Release the record, it is available for redelivery only once the release backoff expires. The
+            // time is taken before the release is sent, so that the elapsed time is at least the backoff.
             shareConsumer.acknowledge(records.records(tp).get(0), AcknowledgeType.RELEASE);
-            long releaseTimeMs = System.currentTimeMillis();
+            long releaseTimeNs = System.nanoTime();
             Map<TopicIdPartition, Optional<KafkaException>> result = shareConsumer.commitSync();
             assertEquals(1, result.size());
             result.values().forEach(exception -> assertTrue(exception.isEmpty()));
 
-            records = shareConsumer.poll(Duration.ofMillis(2500));
-            assertEquals(0, records.count());
-
-            records = shareConsumer.poll(Duration.ofMillis(2500));
-            assertEquals(0, records.count());
-
             records = waitedPoll(shareConsumer, 2500L, 1);
             assertEquals(1, records.count());
             assertEquals((short) 2, records.records(tp).get(0).deliveryCount().get());
-            assertTrue(System.currentTimeMillis() - releaseTimeMs >= releaseBackoffMs,
+            assertTrue(System.nanoTime() - releaseTimeNs >= TimeUnit.MILLISECONDS.toNanos(releaseBackoffMs),
                 "The released record was redelivered before the release backoff expired");
         }
     }

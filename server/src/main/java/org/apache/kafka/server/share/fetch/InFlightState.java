@@ -164,6 +164,18 @@ public class InFlightState {
     }
 
     /**
+     * Check if the records can be acquired. The records are acquirable if they are available, have no ongoing
+     * state transition and are not waiting for their redelivery delay. The delay lasts until it's cleared when
+     * its timer task runs, not until the time elapses, so that all checks made while holding the share partition
+     * lock agree with each other.
+     *
+     * @return true if the records are acquirable, false otherwise.
+     */
+    public boolean isAcquirable() {
+        return state == RecordState.AVAILABLE && !hasOngoingStateTransition() && redeliveryDelayTask == null;
+    }
+
+    /**
      * Try to update the state of the records. The state of the records can only be updated if the
      * new state is allowed to be transitioned from old state. The delivery count is not changed
      * if the state update is unsuccessful.
@@ -198,7 +210,9 @@ public class InFlightState {
                 deliveryCount = updatedDeliveryCount(ops);
             }
             if (newState == RecordState.ACQUIRED) {
-                // A record which is acquired is no longer waiting for its redelivery delay.
+                // This is defensive: a record waiting for its redelivery delay is not acquirable, and every
+                // acquisition checks it first, hence the task should be null already. Clearing it ensures that
+                // an acquired record never waits for a redelivery delay.
                 redeliveryDelayTask = null;
             }
             memberId = newMemberId;

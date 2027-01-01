@@ -58,7 +58,6 @@ import org.apache.kafka.coordinator.group.ShareGroupAutoOffsetResetStrategy;
 import org.apache.kafka.coordinator.group.ShareGroupReleaseBackoffMode;
 import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig;
 import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfigProvider;
-import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfigProvider.ReleaseBackoff;
 import org.apache.kafka.server.share.PartitionMetadataProvider;
 import org.apache.kafka.server.share.acknowledge.ShareAcknowledgementBatch;
 import org.apache.kafka.server.share.dlq.NoOpShareGroupDLQManager;
@@ -13923,6 +13922,8 @@ public class SharePartitionTest {
             assertEquals(RecordState.AVAILABLE, offsetState.get(offset).state());
             assertSame(delayTask, offsetState.get(offset).redeliveryDelayTask());
         }
+        assertFalse(delayTask.isCancelled());
+        assertEquals(1, sharePartition.timer().size());
         assertEquals(15, sharePartition.nextFetchOffset());
 
         // Once the delay expires, the remaining offsets are redelivered.
@@ -13933,6 +13934,52 @@ public class SharePartitionTest {
         assertEquals(10, sharePartition.nextFetchOffset());
         List<AcquiredRecords> acquiredRecordsList = fetchAcquiredRecords(sharePartition, memoryRecords(10, 5), 5);
         assertArrayEquals(expectedAcquiredRecord(10, 14, 2).toArray(), acquiredRecordsList.toArray());
+    }
+
+    @Test
+    public void testRedeliveryDelayAppliedWhenBatchSplitOnLsoMovementDuringStateWrite() throws InterruptedException {
+        Persister persister = Mockito.mock(Persister.class);
+        SharePartition sharePartition = SharePartitionBuilder.builder()
+            .withState(SharePartitionState.ACTIVE)
+            .withPersister(persister)
+            .withReleaseBackoffMs(1000)
+            .build();
+        fetchAcquiredRecords(sharePartition, memoryRecords(5, 10), 10);
+
+        // The log start offset moves into the batch while the state write for its release is in flight,
+        // which splits the batch into per-offset states.
+        CompletableFuture<WriteShareGroupStateResult> writeResult = new CompletableFuture<>();
+        Mockito.when(persister.writeState(Mockito.any())).thenReturn(writeResult);
+        CompletableFuture<Void> ackResult = sharePartition.acknowledge(MEMBER_ID,
+            List.of(new ShareAcknowledgementBatch(5, 14, List.of(AcknowledgeType.RELEASE.id))));
+        sharePartition.updateCacheAndOffsets(10);
+
+        WriteShareGroupStateResult writeShareGroupStateResult = Mockito.mock(WriteShareGroupStateResult.class);
+        Mockito.when(writeShareGroupStateResult.topicsData()).thenReturn(List.of(
+            new TopicData<>(TOPIC_ID_PARTITION.topicId(), List.of(
+                PartitionFactory.newPartitionErrorData(0, Errors.NONE.code(), Errors.NONE.message())))));
+        writeResult.complete(writeShareGroupStateResult);
+        assertNull(ackResult.join());
+
+        // The delay applies to the records which remain after the split.
+        NavigableMap<Long, InFlightState> offsetState = sharePartition.cachedState().get(5L).offsetState();
+        for (long offset = 5; offset < 10; offset++) {
+            assertEquals(RecordState.ARCHIVED, offsetState.get(offset).state());
+            assertNull(offsetState.get(offset).redeliveryDelayTask());
+        }
+        RedeliveryDelayTimerTask delayTask = offsetState.get(10L).redeliveryDelayTask();
+        assertNotNull(delayTask);
+        for (long offset = 10; offset <= 14; offset++) {
+            assertEquals(RecordState.AVAILABLE, offsetState.get(offset).state());
+            assertSame(delayTask, offsetState.get(offset).redeliveryDelayTask());
+        }
+        assertEquals(5, sharePartition.numRedeliveryDelayedRecords());
+        assertEquals(15, sharePartition.nextFetchOffset());
+
+        // Once the delay expires, the remaining records are available for redelivery.
+        mockTimer.advanceClock(1001);
+        assertEquals(0, sharePartition.numRedeliveryDelayedRecords());
+        assertEquals(10, sharePartition.nextFetchOffset());
     }
 
     @Test
@@ -14088,7 +14135,7 @@ public class SharePartitionTest {
     }
 
     @Test
-    public void testRedeliveryDelayExpiryIsNoOpWhenDelayedRecordsArchivedOnLsoMovement() throws InterruptedException {
+    public void testRedeliveryDelayCancelledWhenDelayedRecordsArchivedOnLsoMovement() throws InterruptedException {
         Consumer<DelayedShareFetchKey> delayedRequestNotifier = Mockito.mock(Consumer.class);
         SharePartition sharePartition = SharePartitionBuilder.builder()
             .withState(SharePartitionState.ACTIVE)
@@ -14099,21 +14146,53 @@ public class SharePartitionTest {
         assertNull(sharePartition.acknowledge(MEMBER_ID,
             List.of(new ShareAcknowledgementBatch(5, 14, List.of(AcknowledgeType.RELEASE.id)))).join());
         InFlightBatch inFlightBatch = sharePartition.cachedState().get(5L);
-        assertNotNull(inFlightBatch.batchRedeliveryDelayTask());
+        RedeliveryDelayTimerTask delayTask = inFlightBatch.batchRedeliveryDelayTask();
+        assertNotNull(delayTask);
 
-        // The log start offset moves past the delayed batch, which archives the batch and clears its delay.
+        // The log start offset moves past the delayed batch, which archives the batch and clears its delay. No
+        // record waits for the timer task anymore, hence it's cancelled rather than retained until it expires.
         sharePartition.updateCacheAndOffsets(15);
         assertEquals(15, sharePartition.startOffset());
         assertEquals(RecordState.ARCHIVED, inFlightBatch.batchState());
         assertNull(inFlightBatch.batchRedeliveryDelayTask());
+        assertTrue(delayTask.isCancelled());
+        assertEquals(0, sharePartition.timer().size());
         assertEquals(15, sharePartition.nextFetchOffset());
 
-        // The expiry of the delay finds no delayed records, hence the pending share fetch requests are not notified.
+        // The pending share fetch requests are not notified, as no records become available.
         mockTimer.advanceClock(1001);
         assertEquals(0, sharePartition.timer().size());
         assertEquals(RecordState.ARCHIVED, inFlightBatch.batchState());
         assertEquals(15, sharePartition.nextFetchOffset());
         Mockito.verify(delayedRequestNotifier, Mockito.never()).accept(Mockito.any());
+    }
+
+    @Test
+    public void testRedeliveryDelayCancelledWhenDelayedRecordsArchivedAsStale() throws InterruptedException {
+        SharePartition sharePartition = SharePartitionBuilder.builder()
+            .withState(SharePartitionState.ACTIVE)
+            .withDefaultAcquisitionLockTimeoutMs(100)
+            .withReleaseBackoffMs(1000)
+            .build();
+        fetchAcquiredRecords(sharePartition, memoryRecords(0, 5), 5);
+        fetchAcquiredRecords(sharePartition, memoryRecords(5, 10), 10);
+        assertNull(sharePartition.acknowledge(MEMBER_ID,
+            List.of(new ShareAcknowledgementBatch(5, 14, List.of(AcknowledgeType.RELEASE.id)))).join());
+        InFlightBatch delayedBatch = sharePartition.cachedState().get(5L);
+        RedeliveryDelayTimerTask delayTask = delayedBatch.batchRedeliveryDelayTask();
+        assertNotNull(delayTask);
+
+        // The acquisition lock of offsets 0-4 times out, hence they are fetched again before the delay expires.
+        mockTimer.advanceClock(101);
+        assertEquals(0, sharePartition.nextFetchOffset());
+
+        // The log of a compacted topic has no records before offset 15 anymore, hence offsets 0-14 are archived,
+        // including the records waiting for their redelivery delay, whose timer task is cancelled.
+        fetchAcquiredRecords(sharePartition, memoryRecords(15, 5), 0, 0, 5);
+        assertEquals(RecordState.ARCHIVED, delayedBatch.batchState());
+        assertNull(delayedBatch.batchRedeliveryDelayTask());
+        assertTrue(delayTask.isCancelled());
+        assertEquals(0, sharePartition.numRedeliveryDelayedRecords());
     }
 
     @Test
@@ -14171,48 +14250,6 @@ public class SharePartitionTest {
         assertNull(sharePartition.acknowledge(MEMBER_ID,
             List.of(new ShareAcknowledgementBatch(5, 14, List.of(AcknowledgeType.RELEASE.id)))).join());
         assertEquals(500, sharePartition.cachedState().get(5L).batchRedeliveryDelayTask().delayMs);
-    }
-
-    @Test
-    public void testRedeliveryDelayMsWithoutReleaseBackoff() {
-        // No delay applies when the release backoff is not enabled: the mode is off, or a wait would be 0.
-        assertEquals(0, SharePartition.redeliveryDelayMs(new ReleaseBackoff(ShareGroupReleaseBackoffMode.OFF, 1000, 60000), 1));
-        for (ShareGroupReleaseBackoffMode mode : List.of(ShareGroupReleaseBackoffMode.FIXED, ShareGroupReleaseBackoffMode.EXPONENTIAL)) {
-            assertEquals(0, SharePartition.redeliveryDelayMs(new ReleaseBackoff(mode, 0, 60000), 3));
-        }
-        assertEquals(0, SharePartition.redeliveryDelayMs(new ReleaseBackoff(ShareGroupReleaseBackoffMode.EXPONENTIAL, 1000, 0), 3));
-    }
-
-    @Test
-    public void testRedeliveryDelayMsWithFixedReleaseBackoff() {
-        // In the fixed mode, every delay is the release backoff, without jitter, and the maximum is not used.
-        ReleaseBackoff releaseBackoff = new ReleaseBackoff(ShareGroupReleaseBackoffMode.FIXED, 1500, 1000);
-        for (int deliveryCount = 1; deliveryCount <= 5; deliveryCount++) {
-            assertEquals(1500, SharePartition.redeliveryDelayMs(releaseBackoff, deliveryCount));
-        }
-    }
-
-    @Test
-    public void testRedeliveryDelayMsWithExponentialReleaseBackoff() {
-        ReleaseBackoff releaseBackoff = new ReleaseBackoff(ShareGroupReleaseBackoffMode.EXPONENTIAL, 1000, 8000);
-        // The delay before jitter doubles with each delivery attempt, up to the maximum.
-        long[] backoffMs = {1000, 2000, 4000, 8000, 8000, 8000};
-        for (int i = 0; i < 100; i++) {
-            for (int deliveryCount = 1; deliveryCount <= backoffMs.length; deliveryCount++) {
-                assertDelayWithinJitter(backoffMs[deliveryCount - 1], 8000, SharePartition.redeliveryDelayMs(releaseBackoff, deliveryCount));
-            }
-        }
-    }
-
-    @Test
-    public void testRedeliveryDelayMsWithExponentialReleaseBackoffAtLeastMaximum() {
-        // If the release backoff is at least the maximum, every delay is the maximum, without jitter.
-        for (int releaseBackoffMs : List.of(5000, 2000)) {
-            ReleaseBackoff releaseBackoff = new ReleaseBackoff(ShareGroupReleaseBackoffMode.EXPONENTIAL, releaseBackoffMs, 2000);
-            for (int deliveryCount = 1; deliveryCount <= 5; deliveryCount++) {
-                assertEquals(2000, SharePartition.redeliveryDelayMs(releaseBackoff, deliveryCount));
-            }
-        }
     }
 
     @Test

@@ -61,6 +61,6 @@ public class RedeliveryDelayTimerTask extends TimerTask {
      */
     @Override
     public void run() {
-        handler.handle(firstOffset, lastOffset, this);
+        handler.handle(this);
     }
 }
