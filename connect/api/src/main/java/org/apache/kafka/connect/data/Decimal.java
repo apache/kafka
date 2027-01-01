@@ -67,13 +67,21 @@ public class Decimal {
      */
     public static byte[] fromLogical(Schema schema, BigDecimal value) {
         int schemaScale = scale(schema);
-        if (value.scale() != schemaScale)
-            throw new DataException(String.format(
-                "Decimal value has mismatching scale for given Decimal schema. "
-                    + "Schema has scale %d, value has scale %d.",
-                schemaScale,
-                value.scale()
-            ));
+        if (value.scale() != schemaScale) {
+            // The value's scale differs from the schema's scale. Rescale it if that can be done
+            // without rounding (e.g. 1.5 with scale 1 fits exactly into scale 3 as 1.500), but
+            // preserve the original strict failure if the rescale would lose precision.
+            try {
+                value = value.setScale(schemaScale);
+            } catch (ArithmeticException e) {
+                throw new DataException(String.format(
+                    "Decimal value has mismatching scale for given Decimal schema. "
+                        + "Schema has scale %d, value has scale %d.",
+                    schemaScale,
+                    value.scale()
+                ), e);
+            }
+        }
         return value.unscaledValue().toByteArray();
     }
 
