@@ -56,8 +56,6 @@ import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
-import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -143,8 +141,6 @@ public class NetworkClient implements KafkaClient {
     private final boolean discoverBrokerVersions;
 
     private final boolean metadataClusterCheckEnable;
-
-    private final Map<String, ApiVersionsRequest.Builder> nodesNeedingApiVersionsFetch = new HashMap<>();
 
     private final List<ClientResponse> abortedSends = new LinkedList<>();
 
@@ -585,7 +581,6 @@ public class NetworkClient implements KafkaClient {
         cancelInFlightRequests(nodeId, now, null, false);
         connectionStates.remove(nodeId);
         apiVersions.remove(nodeId);
-        nodesNeedingApiVersionsFetch.remove(nodeId);
     }
 
     /**
@@ -1043,7 +1038,6 @@ public class NetworkClient implements KafkaClient {
                                       boolean timedOut) {
         connectionStates.disconnected(nodeId, now);
         apiVersions.remove(nodeId);
-        nodesNeedingApiVersionsFetch.remove(nodeId);
         switch (disconnectState.state()) {
             case AUTHENTICATION_FAILED:
                 AuthenticationException exception = disconnectState.exception();
@@ -1235,7 +1229,7 @@ public class NetworkClient implements KafkaClient {
                 // If not provided, the client falls back to ApiVersionsRequest.FALLBACK_VERSION.
                 ApiVersion apiVersion = apiVersionsResponse.data().apiKeys().find(ApiKeys.API_VERSIONS.id);
                 short fallbackVersion = apiVersion == null ? ApiVersionsRequest.FALLBACK_VERSION : apiVersion.maxVersion();
-                nodesNeedingApiVersionsFetch.put(node, new ApiVersionsRequest.Builder(fallbackVersion));
+                connectionStates.retryApiVersions(node, fallbackVersion);
                 break;
         }
         return false;
@@ -1270,7 +1264,7 @@ public class NetworkClient implements KafkaClient {
             // Therefore, it is still necessary to check isChannelReady before attempting to send on this
             // connection.
             if (discoverBrokerVersions) {
-                nodesNeedingApiVersionsFetch.put(node, new ApiVersionsRequest.Builder());
+                connectionStates.awaitingApiVersions(node, ApiKeys.API_VERSIONS.latestVersion());
                 log.debug("Completed connection to node {}. Fetching API versions.", node);
             } else {
                 this.connectionStates.ready(node);
@@ -1280,10 +1274,7 @@ public class NetworkClient implements KafkaClient {
     }
 
     private void handleInitiateApiVersionsRequests(long now) {
-        Iterator<Map.Entry<String, ApiVersionsRequest.Builder>> iterator = nodesNeedingApiVersionsFetch.entrySet().iterator();
-        while (iterator.hasNext()) {
-            Map.Entry<String, ApiVersionsRequest.Builder> entry = iterator.next();
-            String node = entry.getKey();
+        for (String node : connectionStates.nodesAwaitingApiVersions()) {
             if (!selector.isChannelReady(node) || !inFlightRequests.canSendMore(node))
                 continue;
 
@@ -1291,13 +1282,12 @@ public class NetworkClient implements KafkaClient {
             // We transition the connection to the CHECKING_API_VERSIONS state only when
             // the {@link ApiVersionsRequest} is queued up to be sent out. Without this, the client
             // could remain in the CHECKING_API_VERSIONS state forever if the channel does
-            // not before ready.
-            connectionStates.checkingApiVersions(node);
-            ApiVersionsRequest.Builder request = entry.getValue();
+            // not become ready.
+            short version = connectionStates.checkingApiVersions(node);
+            ApiVersionsRequest.Builder request = new ApiVersionsRequest.Builder(version);
             prepareApiVersionsRequest(node, request);
             ClientRequest clientRequest = newClientRequest(node, request, now, true);
             doSend(clientRequest, true, now);
-            iterator.remove();
         }
     }
 

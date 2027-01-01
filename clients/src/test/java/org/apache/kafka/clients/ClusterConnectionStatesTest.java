@@ -18,11 +18,15 @@
 package org.apache.kafka.clients;
 
 import org.apache.kafka.common.errors.AuthenticationException;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.requests.ApiVersionsRequest;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.internals.LogContext;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -37,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -333,10 +338,106 @@ public class ClusterConnectionStatesTest {
         assertFalse(connectionStates.isPreparingConnection(nodeId1));
         connectionStates.connecting(nodeId1, time.milliseconds(), "localhost");
         assertTrue(connectionStates.isPreparingConnection(nodeId1));
+        connectionStates.awaitingApiVersions(nodeId1, ApiKeys.API_VERSIONS.latestVersion());
         connectionStates.checkingApiVersions(nodeId1);
         assertTrue(connectionStates.isPreparingConnection(nodeId1));
         connectionStates.disconnected(nodeId1, time.milliseconds());
         assertFalse(connectionStates.isPreparingConnection(nodeId1));
+    }
+
+    @Test
+    public void testAwaitingApiVersionsKeepsConnectionSetupTimeout() {
+        connectionStates.connecting(nodeId1, time.milliseconds(), "localhost");
+        long timeout = connectionStates.connectionSetupTimeoutMs(nodeId1);
+        connectionStates.awaitingApiVersions(nodeId1, ApiKeys.API_VERSIONS.latestVersion());
+
+        assertEquals(ConnectionState.CONNECTING, connectionStates.connectionState(nodeId1));
+        assertTrue(connectionStates.nodesWithConnectionSetupTimeout(time.milliseconds()).isEmpty());
+        time.sleep(timeout + 1);
+        assertEquals(List.of(nodeId1), connectionStates.nodesWithConnectionSetupTimeout(time.milliseconds()));
+    }
+
+    @Test
+    public void testCheckingApiVersionsConsumesPendingVersion() {
+        connectionStates.connecting(nodeId1, time.milliseconds(), "localhost");
+        assertThrows(IllegalStateException.class, () -> connectionStates.checkingApiVersions(nodeId1));
+        assertEquals(ConnectionState.CONNECTING, connectionStates.connectionState(nodeId1));
+        assertTrue(connectionStates.connectingNodes().contains(nodeId1));
+
+        short version = ApiKeys.API_VERSIONS.latestVersion();
+        connectionStates.awaitingApiVersions(nodeId1, version);
+        assertEquals(version, connectionStates.checkingApiVersions(nodeId1));
+        assertEquals(ConnectionState.CHECKING_API_VERSIONS, connectionStates.connectionState(nodeId1));
+        assertTrue(connectionStates.nodesAwaitingApiVersions().isEmpty());
+        assertThrows(IllegalStateException.class, () -> connectionStates.checkingApiVersions(nodeId1));
+    }
+
+    @Test
+    public void testRetryApiVersionsQueuesFallbackVersion() {
+        connectAndAwaitApiVersions();
+        connectionStates.checkingApiVersions(nodeId1);
+        connectionStates.retryApiVersions(nodeId1, ApiVersionsRequest.FALLBACK_VERSION);
+
+        assertEquals(ConnectionState.CHECKING_API_VERSIONS, connectionStates.connectionState(nodeId1));
+        assertEquals(List.of(nodeId1), connectionStates.nodesAwaitingApiVersions());
+        assertEquals(ApiVersionsRequest.FALLBACK_VERSION, connectionStates.checkingApiVersions(nodeId1));
+    }
+
+    @Test
+    public void testDisconnectedClearsPendingApiVersions() {
+        connectAndAwaitApiVersions();
+        connectionStates.disconnected(nodeId1, time.milliseconds());
+
+        assertTrue(connectionStates.nodesAwaitingApiVersions().isEmpty());
+        assertThrows(IllegalStateException.class, () -> connectionStates.checkingApiVersions(nodeId1));
+    }
+
+    @Test
+    public void testReadyClearsPendingApiVersions() {
+        connectAndAwaitApiVersions();
+        connectionStates.ready(nodeId1);
+
+        assertTrue(connectionStates.nodesAwaitingApiVersions().isEmpty());
+        assertThrows(IllegalStateException.class, () -> connectionStates.checkingApiVersions(nodeId1));
+    }
+
+    @Test
+    public void testRemoveClearsPendingApiVersions() {
+        connectAndAwaitApiVersions();
+        connectionStates.remove(nodeId1);
+
+        assertTrue(connectionStates.nodesAwaitingApiVersions().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"localhost", "another-host"})
+    public void testReconnectClearsPendingApiVersions(String host) {
+        connectAndAwaitApiVersions();
+        connectionStates.connecting(nodeId1, time.milliseconds(), host);
+
+        assertTrue(connectionStates.nodesAwaitingApiVersions().isEmpty());
+        assertThrows(IllegalStateException.class, () -> connectionStates.checkingApiVersions(nodeId1));
+    }
+
+    @Test
+    public void testNodesAwaitingApiVersionsReturnsSnapshot() {
+        connectAndAwaitApiVersions();
+        connectionStates.connecting(nodeId2, time.milliseconds(), "localhost");
+        short version = ApiKeys.API_VERSIONS.latestVersion();
+        connectionStates.awaitingApiVersions(nodeId2, version);
+
+        List<String> pendingNodes = connectionStates.nodesAwaitingApiVersions();
+        assertEquals(2, pendingNodes.size());
+        for (String nodeId : pendingNodes) {
+            assertEquals(version, connectionStates.checkingApiVersions(nodeId));
+        }
+        assertTrue(connectionStates.nodesAwaitingApiVersions().isEmpty());
+    }
+
+    private void connectAndAwaitApiVersions() {
+        connectionStates.connecting(nodeId1, time.milliseconds(), "localhost");
+        connectionStates.awaitingApiVersions(nodeId1, ApiKeys.API_VERSIONS.latestVersion());
+        assertEquals(List.of(nodeId1), connectionStates.nodesAwaitingApiVersions());
     }
 
     @Test
@@ -454,6 +555,7 @@ public class ClusterConnectionStatesTest {
         for (int i = 0; i < 10; i++) {
             connectionStates.connecting(nodeId1, time.milliseconds(), "localhost");
             if (enterCheckingApiVersionState) {
+                connectionStates.awaitingApiVersions(nodeId1, ApiKeys.API_VERSIONS.latestVersion());
                 connectionStates.checkingApiVersions(nodeId1);
             }
 
