@@ -291,7 +291,19 @@ public class ConnectSchemaTest {
         ConnectSchema differentValueSchema = new ConnectSchema(Schema.Type.ARRAY, false, new String[] {"b", "c"}, null, null, null, null, null, null, SchemaBuilder.int8().build());
 
         assertEquals(s1, s2);
+        assertEquals(s1.hashCode(), s2.hashCode());
         assertNotEquals(s1, differentValueSchema);
+    }
+
+    @Test
+    public void testBytesDefaultValueAsSchemaCacheKey() {
+        Schema first = SchemaBuilder.bytes().defaultValue(new byte[]{1, 2}).build();
+        Schema second = SchemaBuilder.bytes().defaultValue(new byte[]{1, 2}).build();
+        Map<Schema, String> cache = new HashMap<>();
+        cache.put(first, "cached");
+
+        assertEquals(first, second);
+        assertEquals("cached", cache.get(second));
     }
 
     @Test
