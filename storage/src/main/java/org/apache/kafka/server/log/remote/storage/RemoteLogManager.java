@@ -1499,6 +1499,8 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
             }
 
             final UnifiedLog log = logOptional.get();
+            // An empty cleanup.policy means infinite retention. Only the local retention limits still apply then.
+            final long retentionSize = log.config().delete ? log.config().retentionSize : -1L;
 
             // Cleanup remote log segments and update the log start offset if applicable.
             Iterator<RemoteLogSegmentMetadata> segmentMetadataIter = remoteLogMetadataManagerPlugin.get().listRemoteLogSegments(topicIdPartition);
@@ -1506,7 +1508,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
             if (stats.metadataCount == 0) {
                 updateMetadataCountAndLogSizeWith(0, 0);
                 logger.debug("No remote log segments available on remote storage for partition: {}", topicIdPartition);
-                calculateSizeInPercent(log.size(), log.config().retentionSize, log.size(), log.config().localRetentionBytes());
+                calculateSizeInPercent(log.size(), retentionSize, log.size(), log.config().localRetentionBytes());
                 return;
             }
             updateMetadataCountAndLogSizeWith(stats.metadataCount, stats.sizeInBytes);
@@ -1525,10 +1527,10 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
 
             long logStartOffset = log.logStartOffset();
             long logEndOffset = log.logEndOffset();
-            Optional<RetentionSizeData> retentionSizeData = buildRetentionSizeData(log.config().retentionSize,
+            Optional<RetentionSizeData> retentionSizeData = buildRetentionSizeData(retentionSize,
                     log.onlyLocalLogSegmentsSize(), log.size(), logEndOffset, epochWithOffsets, log.config().localRetentionBytes(),
                     stats.copyFinishedSegmentsSizeInBytes);
-            Optional<RetentionTimeData> retentionTimeData = buildRetentionTimeData(log.config().retentionMs);
+            Optional<RetentionTimeData> retentionTimeData = buildRetentionTimeData(log.config().delete ? log.config().retentionMs : -1L);
 
             RemoteLogRetentionHandler remoteLogRetentionHandler = new RemoteLogRetentionHandler(retentionSizeData, retentionTimeData);
             Iterator<Integer> epochIterator = epochWithOffsets.navigableKeySet().iterator();

@@ -3494,6 +3494,35 @@ public class RemoteLogManagerTest {
         verifyDeleteLogSegment(segmentMetadataList, deletableSegmentCount);
     }
 
+    @ParameterizedTest(name = "testEmptyCleanupPolicyKeepsRemoteSegments retentionSize={0} retentionMs={1}")
+    @CsvSource(value = {"0, -1", "-1, 0"})
+    public void testEmptyCleanupPolicyKeepsRemoteSegments(long retentionSize, long retentionMs)
+            throws RemoteStorageException, ExecutionException, InterruptedException {
+        when(mockLog.config()).thenReturn(new LogConfig(Map.of(
+                "cleanup.policy", List.of(),
+                "retention.bytes", retentionSize,
+                "retention.ms", retentionMs)));
+        List<EpochEntry> epochEntries = List.of(epochEntry0);
+        checkpoint.write(epochEntries);
+        LeaderEpochFileCache cache = new LeaderEpochFileCache(tp, checkpoint, scheduler);
+        when(mockLog.leaderEpochCache()).thenReturn(cache);
+        when(mockLog.topicPartition()).thenReturn(leaderTopicIdPartition.topicPartition());
+        when(mockLog.logEndOffset()).thenReturn(200L);
+
+        List<RemoteLogSegmentMetadata> segments = listRemoteLogSegmentMetadata(
+                leaderTopicIdPartition, 2, 100, 1024, epochEntries, RemoteLogSegmentState.COPY_SEGMENT_FINISHED);
+        advanceTimeToMakeSegmentDeletable();
+        verifyDeleteLogSegment(segments, 0);
+        assertEquals(0L, currentLogStartOffset.get());
+
+        // Segments before the log start offset, for example after a DeleteRecords request, are still deleted
+        when(mockLog.logStartOffset()).thenReturn(100L);
+        when(remoteLogMetadataManager.listRemoteLogSegments(leaderTopicIdPartition)).thenReturn(segments.iterator());
+        remoteLogManager.new RLMExpirationTask(leaderTopicIdPartition).cleanupExpiredRemoteLogSegments();
+        verify(remoteStorageManager).deleteLogSegmentData(segments.get(0));
+        verify(remoteStorageManager, never()).deleteLogSegmentData(segments.get(1));
+    }
+
     /**
      * Segments created with current time won't be deleted immediately since
      * retention check uses {@code maxTimestampMs < cleanupUntilMs} (not {@code <=}).
