@@ -57,11 +57,7 @@ public class GenericReadOnlyWindowStoreFacadeTest {
     @Mock
     private WindowStoreIterator<ValueAndTimestamp<String>> mockedTimestampedWindowIterator;
     @Mock
-    private WindowStoreIterator<ValueTimestampHeaders<String>> mockedHeadersWindowIterator;
-    @Mock
     private KeyValueIterator<Windowed<String>, ValueAndTimestamp<String>> mockedTimestampedKeyValueIterator;
-    @Mock
-    private KeyValueIterator<Windowed<String>, ValueTimestampHeaders<String>> mockedHeadersKeyValueIterator;
 
     @Test
     public void shouldConvertSingleValueFetch() {

@@ -53,8 +53,6 @@ public class GenericReadOnlyKeyValueStoreFacadeTest {
     private ReadOnlyKeyValueStore<String, ValueTimestampHeaders<String>> mockedHeadersStore;
     @Mock
     private KeyValueIterator<String, ValueAndTimestamp<String>> mockedTimestampedIterator;
-    @Mock
-    private KeyValueIterator<String, ValueTimestampHeaders<String>> mockedHeadersIterator;
 
     @Test
     public void shouldConvertValueWithExtractValueConverter() {
