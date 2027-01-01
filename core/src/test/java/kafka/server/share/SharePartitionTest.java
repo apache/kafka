@@ -7631,6 +7631,36 @@ public class SharePartitionTest {
         assertEquals(0, sharePartition.deliveryCompleteCount());
     }
 
+    @Test
+    public void testLsoMovementIntoReadGapOfInitializedState() {
+        Persister persister = Mockito.mock(Persister.class);
+        ReadShareGroupStateResult readShareGroupStateResult = Mockito.mock(ReadShareGroupStateResult.class);
+        Mockito.when(readShareGroupStateResult.topicsData()).thenReturn(List.of(
+            new TopicData<>(TOPIC_ID_PARTITION.topicId(), List.of(
+                PartitionFactory.newPartitionAllData(0, 3, 10L, Errors.NONE.code(), Errors.NONE.message(),
+                    List.of(
+                        new PersisterStateBatch(15L, 20L, RecordState.ACKNOWLEDGED.id, (short) 2), // There is a gap from 10 to 14
+                        new PersisterStateBatch(21L, 30L, RecordState.AVAILABLE.id, (short) 3)))))));
+        Mockito.when(persister.readState(Mockito.any())).thenReturn(CompletableFuture.completedFuture(readShareGroupStateResult));
+        WriteShareGroupStateResult writeShareGroupStateResult = Mockito.mock(WriteShareGroupStateResult.class);
+        Mockito.when(writeShareGroupStateResult.topicsData()).thenReturn(List.of(
+            new TopicData<>(TOPIC_ID_PARTITION.topicId(), List.of(
+                PartitionFactory.newPartitionErrorData(0, Errors.NONE.code(), Errors.NONE.message())))));
+        Mockito.when(persister.writeState(Mockito.any())).thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult));
+        SharePartition sharePartition = SharePartitionBuilder.builder().withPersister(persister).build();
+        sharePartition.maybeInitialize().join();
+        assertEquals(10, sharePartition.nextFetchOffset());
+
+        sharePartition.updateCacheAndOffsets(13);
+
+        assertEquals(13, sharePartition.startOffset());
+        assertEquals(13, sharePartition.nextFetchOffset());
+        fetchAcquiredRecords(sharePartition, memoryRecords(13, 2), 2);
+        sharePartition.acknowledge(MEMBER_ID, List.of(new ShareAcknowledgementBatch(13, 14, List.of(AcknowledgeType.ACCEPT.id)))).join();
+        assertEquals(21, sharePartition.nextFetchOffset());
+        assertTrue(sharePartition.startOffset() >= 15);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     public void testLsoMovementPastAcquiredRecordsThenAcquisitionLockTimeout(boolean perOffsetState) throws InterruptedException {

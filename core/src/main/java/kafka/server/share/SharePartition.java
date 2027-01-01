@@ -1979,6 +1979,10 @@ public class SharePartition implements AutoCloseable {
 
             // The new startOffset will be the log start offset.
             startOffset = logStartOffset;
+            if (isPersisterReadGapWindowActive() && persisterReadResultGapWindow.gapStartOffset() < logStartOffset) {
+                // The records in the gap below the log start offset can never be fetched.
+                persisterReadResultGapWindow.gapStartOffset(logStartOffset);
+            }
             // After the start offset has moved, update the deliveryCompleteCount.
             deliveryCompleteCount.addAndGet((-1) * numTerminalRecordsRemoved);
             if (endOffset < startOffset) {
