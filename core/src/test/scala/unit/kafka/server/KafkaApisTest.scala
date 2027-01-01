@@ -4633,6 +4633,38 @@ class KafkaApisTest extends Logging {
   }
 
   @Test
+  def testHandleListOffsetRequestWithTopicIdWithoutTopicDescribe(): Unit = {
+    val tp = new TopicPartition("foo", 0)
+    val topicId = Uuid.randomUuid()
+    addTopicToMetadataCache(tp.topic, 1, topicId = topicId)
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    authorizeResource(authorizer, AclOperation.DESCRIBE, ResourceType.TOPIC,
+      tp.topic, AuthorizationResult.DENIED)
+
+    val targetTimes = util.List.of(new ListOffsetsTopic()
+      .setTopicId(topicId)
+      .setPartitions(util.List.of(new ListOffsetsPartition()
+        .setPartitionIndex(tp.partition)
+        .setTimestamp(ListOffsetsRequest.LATEST_TIMESTAMP))))
+    val listOffsetRequest = ListOffsetsRequest.Builder.forConsumer(IsolationLevel.READ_UNCOMMITTED, true)
+      .setTargetTimes(targetTimes).build(12.toShort)
+    val request = buildRequest(listOffsetRequest)
+    when(clientRequestQuotaManager.maybeRecordAndGetThrottleTimeMs(any[Request](),
+      any[Long])).thenReturn(0)
+    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
+    kafkaApis.handleListOffsetRequest(request)
+
+    verify(replicaManager, never()).fetchOffset(any(), any(), any(), anyInt(), any(), anyInt(), anyShort(),
+      any(), any(), anyInt())
+    val response = verifyNoThrottling[ListOffsetsResponse](request)
+    assertEquals(1, response.topics.size)
+    val topicResponse = response.topics.get(0)
+    // The response identifies the topic by ID, as the request does
+    assertEquals(topicId, topicResponse.topicId)
+    assertEquals(Errors.TOPIC_AUTHORIZATION_FAILED.code, topicResponse.partitions.get(0).errorCode)
+  }
+
+  @Test
   def testHandleListOffsetRequestVersion11WithTopicName(): Unit = {
     val tp = new TopicPartition("foo", 0)
     val isolationLevel = IsolationLevel.READ_UNCOMMITTED
