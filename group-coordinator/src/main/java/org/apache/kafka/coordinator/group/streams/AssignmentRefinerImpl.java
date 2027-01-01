@@ -151,7 +151,8 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
 
     /**
      * Indexes the members' current assignment by task, so that the case analysis can look up what a task's situation is
-     * without scanning the group again for every task. This is a single pass over the members' task entries.
+     * without scanning the group again for every task. First collect the highest reported end offset for each
+     * misplaced task, then index the members' assignments in a single pass.
      *
      * <p>Only stateful tasks are indexed because a stateless task has no state to restore. Of the stateful tasks, only
      * the misplaced tasks are indexed.
@@ -189,6 +190,7 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         final long acceptableRecoveryLag,
         final Set<TaskId> misplacedTasks
     ) {
+        final Map<String, Map<Integer, Long>> endOffsets = maxEndOffsets(members, taskOffsets, misplacedTasks);
         final Map<TaskId, ActiveHolder> activeHolder = new HashMap<>();
         final Map<TaskId, List<TaskCopy>> taskCopies = new HashMap<>();
         final Map<String, Set<TaskId>> heldByProcess = new HashMap<>();
@@ -196,7 +198,8 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         final Map<String, ProcessLoad> processLoad = new HashMap<>();
 
         for (final StreamsGroupMember member : members.values()) {
-            final MemberTaskOffsets offsets = taskOffsets.getOrDefault(member.memberId(), MemberTaskOffsets.EMPTY);
+            final MemberTaskOffsets reported = taskOffsets.getOrDefault(member.memberId(), MemberTaskOffsets.EMPTY);
+            final MemberTaskOffsets offsets = new MemberTaskOffsets(reported.taskOffsets(), endOffsets);
             final Set<TaskId> heldOnProcess = heldByProcess.computeIfAbsent(member.processId(), __ -> new HashSet<>());
             // Counted rather than read off heldOnProcess, which holds the misplaced tasks only.
             final PrimitiveRef.IntRef statefulTaskCount = PrimitiveRef.ofInt(0);
@@ -252,6 +255,28 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
             new StateOnDisk(members, taskOffsets, statefulSubtopologies, misplacedTasks, heldByProcess);
         return new CurrentAssignmentIndex(
             activeHolder, taskCopies, stateOnDisk, processLoad, membersRestoringAnActive);
+    }
+
+    /**
+     * Members report independently, so the same task can have different end offsets across its copies.
+     * Recompute from current members on each refinement so a departed member or a replaced report cannot
+     * pin the end offset. Only misplaced tasks need a lag calculation.
+     */
+    private static Map<String, Map<Integer, Long>> maxEndOffsets(
+        final Map<String, StreamsGroupMember> members,
+        final Map<String, MemberTaskOffsets> taskOffsets,
+        final Set<TaskId> misplacedTasks
+    ) {
+        final Map<String, Map<Integer, Long>> result = new HashMap<>();
+        for (final String memberId : members.keySet()) {
+            final MemberTaskOffsets reported = taskOffsets.getOrDefault(memberId, MemberTaskOffsets.EMPTY);
+            reported.taskEndOffsets().forEach((subtopology, partitions) -> partitions.forEach((partition, end) -> {
+                if (end != Long.MAX_VALUE && misplacedTasks.contains(new TaskId(subtopology, partition))) {
+                    result.computeIfAbsent(subtopology, ignored -> new HashMap<>()).merge(partition, end, Math::max);
+                }
+            }));
+        }
+        return result;
     }
 
     /**
@@ -1107,18 +1132,17 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
     }
 
     /**
-     * Whether the member has restored the task closely enough to take it over as an active task. Mirrors the client's
-     * own predicate, so that both ends agree on when a warm-up task is caught up.
+     * Whether the member has restored the task closely enough to take it over as an active task.
      *
-     * <p>The lag is the distance between the reported end offset and the reported offset, and a lag that is not known
-     * is never within the threshold: an offset missing on either side, or reported as {@link Long#MAX_VALUE}, counts as
-     * not caught up. The client reports an end offset of {@link Long#MAX_VALUE} while it does not know a changelog's end
-     * offset yet, and either offset as {@link Long#MAX_VALUE} when its sum over the changelogs overflows. A negative
+     * <p>Lag is the distance from the member's own offset to the highest known end offset for this task across
+     * current members. Unknown lag is never within the threshold: an offset missing on either side or reported
+     * as {@link Long#MAX_VALUE} counts as not caught up. Clients use this sentinel for an unknown changelog
+     * end offset or when the sum of offsets over the changelogs overflows. A negative
      * lag counts too: the client reports a changelog's end offset either as the next offset, like the offset, or as the
      * last offset, one less, so a fully restored task reports a lag of 0 or below.
      *
      * @param memberTaskOffsets
-     *        The offsets the member reported, {@link MemberTaskOffsets#EMPTY} if it reported none.
+     *        The member's own offsets paired with the group's highest known task end offsets.
      * @param task
      *        The task to check.
      * @param acceptableRecoveryLag
@@ -1352,7 +1376,7 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * @param role
      *        The role the member holds the task in.
      * @param caughtUp
-     *        Whether the member's reported lag for the task is within the acceptable recovery lag.
+     *        Whether the member's lag for the task is within the acceptable recovery lag.
      * @param restoreStarted
      *        Whether the member has restored any of the task.
      */
