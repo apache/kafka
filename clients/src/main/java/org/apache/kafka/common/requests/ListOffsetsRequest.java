@@ -60,7 +60,6 @@ public class ListOffsetsRequest extends AbstractRequest {
     public static final int DEBUGGING_REPLICA_ID = -2;
 
     private final ListOffsetsRequestData data;
-    private final Set<TopicPartition> duplicatePartitions;
 
     public static class Builder extends AbstractRequest.Builder<ListOffsetsRequest> {
         private final ListOffsetsRequestData data;
@@ -174,26 +173,6 @@ public class ListOffsetsRequest extends AbstractRequest {
     private ListOffsetsRequest(ListOffsetsRequestData data, short version) {
         super(ApiKeys.LIST_OFFSETS, version);
         this.data = data;
-        // Topics are identified by ID in later versions, so their duplicates can only be found
-        // after the IDs are resolved to names.
-        duplicatePartitions = version > LATEST_VERSION_WITH_TOPIC_NAMES ? Set.of() : duplicatePartitions(data.topics());
-    }
-
-    /**
-     * Returns the partitions which appear more than once in the given topics, identified by topic name.
-     */
-    public static Set<TopicPartition> duplicatePartitions(List<ListOffsetsTopic> topics) {
-        Set<TopicPartition> duplicatePartitions = new HashSet<>();
-        Set<TopicPartition> partitions = new HashSet<>();
-        for (ListOffsetsTopic topic : topics) {
-            for (ListOffsetsPartition partition : topic.partitions()) {
-                TopicPartition tp = new TopicPartition(topic.name(), partition.partitionIndex());
-                if (!partitions.add(tp)) {
-                    duplicatePartitions.add(tp);
-                }
-            }
-        }
-        return duplicatePartitions;
     }
 
     @Override
@@ -240,7 +219,21 @@ public class ListOffsetsRequest extends AbstractRequest {
         return data.topics();
     }
 
+    /**
+     * Returns the partitions which appear more than once in the request, identified by topic name.
+     * In the versions which use topic IDs, the topic IDs must be resolved to names first.
+     */
     public Set<TopicPartition> duplicatePartitions() {
+        Set<TopicPartition> duplicatePartitions = new HashSet<>();
+        Set<TopicPartition> partitions = new HashSet<>();
+        for (ListOffsetsTopic topic : data.topics()) {
+            for (ListOffsetsPartition partition : topic.partitions()) {
+                TopicPartition tp = new TopicPartition(topic.name(), partition.partitionIndex());
+                if (!partitions.add(tp)) {
+                    duplicatePartitions.add(tp);
+                }
+            }
+        }
         return duplicatePartitions;
     }
 

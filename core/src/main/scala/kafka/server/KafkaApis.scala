@@ -36,7 +36,7 @@ import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartiti
 import org.apache.kafka.common.message.DeleteRecordsResponseData.{DeleteRecordsPartitionResult, DeleteRecordsTopicResult}
 import org.apache.kafka.common.message.DeleteShareGroupOffsetsRequestData.DeleteShareGroupOffsetsRequestTopic
 import org.apache.kafka.common.message.DeleteShareGroupOffsetsResponseData.DeleteShareGroupOffsetsResponseTopic
-import org.apache.kafka.common.message.ListOffsetsRequestData.{ListOffsetsPartition, ListOffsetsTopic}
+import org.apache.kafka.common.message.ListOffsetsRequestData.ListOffsetsPartition
 import org.apache.kafka.common.message.ListOffsetsResponseData.{ListOffsetsPartitionResponse, ListOffsetsTopicResponse}
 import org.apache.kafka.common.message.MetadataResponseData.{MetadataResponsePartition, MetadataResponseTopic}
 import org.apache.kafka.common.message.OffsetForLeaderEpochRequestData.OffsetForLeaderTopic
@@ -802,44 +802,33 @@ class KafkaApis(val requestChannel: RequestChannel,
         .setOffset(ListOffsetsResponse.UNKNOWN_OFFSET)
     }
 
-    // For versions which use topic IDs, resolve topic IDs to names and handle unknown topic IDs
-    val (knownTopics, unknownTopicIdResponses) = if (ListOffsetsResponse.useTopicIds(version)) {
-      val known = new util.ArrayList[ListOffsetsTopic]()
-      val unknown = new util.ArrayList[ListOffsetsTopicResponse]()
-      offsetRequest.topics.asScala.foreach { topic =>
-        val topicName = metadataCache.getTopicName(topic.topicId()).orElse(null)
-
-        if (topicName == null) {
-          // Topic ID cannot be resolved to a name
-          unknown.add(new ListOffsetsTopicResponse()
-            .setName(topic.name())
-            .setTopicId(topic.topicId())
-            .setPartitions(topic.partitions.asScala.map(partition =>
-              buildErrorResponse(Errors.UNKNOWN_TOPIC_ID, partition)).asJava))
-        } else {
-          // Topic ID successfully resolved, create topic with resolved name
-          val resolvedTopic = new ListOffsetsTopic()
-            .setName(topicName)
-            .setTopicId(topic.topicId())
-            .setPartitions(topic.partitions())
-          known.add(resolvedTopic)
-        }
+    val useTopicIds = ListOffsetsResponse.useTopicIds(version)
+    if (useTopicIds) {
+      offsetRequest.topics.forEach { topic =>
+        metadataCache.getTopicName(topic.topicId).ifPresent(name => topic.setName(name))
       }
-      (known, unknown)
-    } else {
-      // Older versions use topic names directly
-      (offsetRequest.topics(), new util.ArrayList[ListOffsetsTopicResponse]())
     }
+
+    // If the topic name is undefined, it means that the topic id is unknown so the topic
+    // and all its partitions get UNKNOWN_TOPIC_ID.
+    val (unknownTopicIdTopics, knownTopics) = offsetRequest.topics.asScala.toSeq
+      .partition(topic => useTopicIds && topic.name.isEmpty)
+    val unknownTopicIdResponses = unknownTopicIdTopics.map(topic =>
+      new ListOffsetsTopicResponse()
+        .setTopicId(topic.topicId)
+        .setPartitions(topic.partitions.asScala.map(partition =>
+          buildErrorResponse(Errors.UNKNOWN_TOPIC_ID, partition)).asJava)
+    ).asJava
 
     val (authorizedRequestInfo, unauthorizedRequestInfo) =
       if (offsetRequest.replicaId != ListOffsetsRequest.CONSUMER_REPLICA_ID) {
         if (authHelper.authorize(request.context, CLUSTER_ACTION, CLUSTER, CLUSTER_NAME))
-          (knownTopics.asScala.toSeq, Seq.empty[ListOffsetsRequestData.ListOffsetsTopic])
+          (knownTopics, Seq.empty[ListOffsetsRequestData.ListOffsetsTopic])
         else
-          (Seq.empty[ListOffsetsRequestData.ListOffsetsTopic], knownTopics.asScala.toSeq)
+          (Seq.empty[ListOffsetsRequestData.ListOffsetsTopic], knownTopics)
       } else {
         val partitionResult = authHelper.partitionByAuthorized(request.context,
-          DESCRIBE, TOPIC, knownTopics, (t: ListOffsetsRequestData.ListOffsetsTopic) => t.name)
+          DESCRIBE, TOPIC, knownTopics.asJava, (t: ListOffsetsRequestData.ListOffsetsTopic) => t.name)
         (partitionResult.authorized.asScala.toSeq, partitionResult.unauthorized.asScala.toSeq)
       }
 
@@ -862,14 +851,10 @@ class KafkaApis(val requestChannel: RequestChannel,
       null
     }
 
-    if (authorizedRequestInfo.isEmpty || knownTopics.isEmpty) {
+    if (authorizedRequestInfo.isEmpty) {
       sendResponseCallback(util.List.of)
     } else {
-      val duplicatePartitions = if (ListOffsetsResponse.useTopicIds(version))
-        ListOffsetsRequest.duplicatePartitions(knownTopics)
-      else
-        offsetRequest.duplicatePartitions()
-      replicaManager.fetchOffset(authorizedRequestInfo, duplicatePartitions.asScala,
+      replicaManager.fetchOffset(authorizedRequestInfo, offsetRequest.duplicatePartitions().asScala,
         offsetRequest.isolationLevel(), offsetRequest.replicaId(), clientId, correlationId, version,
         buildErrorResponse, sendResponseCallback, offsetRequest.timeoutMs())
     }
