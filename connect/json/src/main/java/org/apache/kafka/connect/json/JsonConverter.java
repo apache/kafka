@@ -698,6 +698,38 @@ public class JsonConverter implements Converter, HeaderConverter {
     }
 
 
+    /**
+     * Fail if an integer payload doesn't fit in the schema's type, instead of letting it wrap around
+     * (for example 300 read as an int8 used to come back as 44).
+     */
+    private static void checkIntegerRange(Schema.Type type, JsonNode value) {
+        final long min;
+        final long max;
+        switch (type) {
+            case INT8 -> {
+                min = Byte.MIN_VALUE;
+                max = Byte.MAX_VALUE;
+            }
+            case INT16 -> {
+                min = Short.MIN_VALUE;
+                max = Short.MAX_VALUE;
+            }
+            case INT32 -> {
+                min = Integer.MIN_VALUE;
+                max = Integer.MAX_VALUE;
+            }
+            case INT64 -> {
+                min = Long.MIN_VALUE;
+                max = Long.MAX_VALUE;
+            }
+            default -> {
+                return;
+            }
+        }
+        if (value.isNumber() && (!value.canConvertToLong() || value.longValue() < min || value.longValue() > max))
+            throw new DataException("Value " + value + " is out of range for schema type " + type);
+    }
+
     private static Object convertToConnect(Schema schema, JsonNode jsonValue, JsonConverterConfig config) {
         final Schema.Type schemaType;
         if (schema != null) {
@@ -745,6 +777,9 @@ public class JsonConverter implements Converter, HeaderConverter {
         final JsonToConnectTypeConverter typeConverter = TO_CONNECT_CONVERTERS.get(schemaType);
         if (typeConverter == null)
             throw new DataException("Unknown schema type: " + schemaType);
+
+        if (schema != null)
+            checkIntegerRange(schemaType, jsonValue);
 
         if (schema != null && schema.name() != null) {
             LogicalTypeConverter logicalConverter = LOGICAL_CONVERTERS.get(schema.name());
