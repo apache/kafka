@@ -22,6 +22,7 @@ import org.apache.kafka.common.Cluster;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.InvalidProducerEpochException;
 import org.apache.kafka.common.errors.ProducerFencedException;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.serialization.IntegerSerializer;
@@ -48,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -289,6 +291,50 @@ public class MockProducerTest {
         producer.initTransactions();
         producer.fenceProducer();
         assertThrows(ProducerFencedException.class, () -> producer.sendOffsetsToTransaction(null, new ConsumerGroupMetadata(groupId)));
+    }
+
+    @Test
+    public void shouldThrowOnCommitTransactionIfSendFailed() {
+        buildMockProducer(false);
+        producer.initTransactions();
+        producer.beginTransaction();
+        producer.send(record1);
+        producer.send(record2);
+
+        RuntimeException sendException = new RuntimeException("send failed");
+        assertTrue(producer.errorNext(sendException));
+
+        KafkaException e = assertThrows(KafkaException.class, producer::commitTransaction);
+        assertEquals(sendException, e.getCause());
+        assertTrue(producer.transactionInFlight());
+        assertFalse(producer.transactionCommitted());
+        assertEquals(0L, producer.commitCount());
+        assertTrue(producer.history().isEmpty());
+
+        // The failed transaction can only be aborted, after which a new transaction is not affected by the failure
+        assertThrows(KafkaException.class, producer::commitTransaction);
+        producer.abortTransaction();
+        assertTrue(producer.transactionAborted());
+
+        producer.beginTransaction();
+        producer.send(record1);
+        producer.commitTransaction();
+        assertTrue(producer.transactionCommitted());
+        assertEquals(singletonList(record1), producer.history());
+    }
+
+    @Test
+    public void shouldNotWrapFencingErrorsOnCommitTransactionIfSendFailed() {
+        buildMockProducer(false);
+        producer.initTransactions();
+
+        for (RuntimeException sendException : asList(new ProducerFencedException("fenced"), new InvalidProducerEpochException("old epoch"))) {
+            producer.beginTransaction();
+            producer.send(record1);
+            assertTrue(producer.errorNext(sendException));
+            assertSame(sendException, assertThrows(sendException.getClass(), producer::commitTransaction));
+            producer.abortTransaction();
+        }
     }
 
     @Test
