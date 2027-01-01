@@ -37,6 +37,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 public class ListOffsetsRequest extends AbstractRequest {
     public static final long EARLIEST_TIMESTAMP = -2L;
@@ -61,26 +62,16 @@ public class ListOffsetsRequest extends AbstractRequest {
     public static final int DEBUGGING_REPLICA_ID = -2;
 
     private final ListOffsetsRequestData data;
-    private final Set<TopicPartition> duplicatePartitions;
 
     public static class Builder extends AbstractRequest.Builder<ListOffsetsRequest> {
         private final ListOffsetsRequestData data;
 
         public static Builder forConsumer(IsolationLevel isolationLevel) {
-            return forConsumer(isolationLevel, false, false, false, false);
+            return forConsumer(isolationLevel, false);
         }
 
         public static Builder forConsumer(IsolationLevel isolationLevel, boolean canUseTopicIds) {
             return forConsumer(isolationLevel, false, false, false, false, canUseTopicIds);
-        }
-
-        public static Builder forConsumer(IsolationLevel isolationLevel,
-                                          boolean requireMaxTimestamp,
-                                          boolean requireEarliestLocalTimestamp,
-                                          boolean requireTieredStorageTimestamp,
-                                          boolean requireEarliestPendingUploadTimestamp) {
-            return forConsumer(isolationLevel, requireMaxTimestamp, requireEarliestLocalTimestamp,
-                    requireTieredStorageTimestamp, requireEarliestPendingUploadTimestamp, false);
         }
 
         public static Builder forConsumer(IsolationLevel isolationLevel,
@@ -175,26 +166,6 @@ public class ListOffsetsRequest extends AbstractRequest {
     private ListOffsetsRequest(ListOffsetsRequestData data, short version) {
         super(ApiKeys.LIST_OFFSETS, version);
         this.data = data;
-        // Topics are identified by ID in later versions, so their duplicates can only be found
-        // after the IDs are resolved to names.
-        duplicatePartitions = version > LATEST_VERSION_WITH_TOPIC_NAMES ? Set.of() : duplicatePartitions(data.topics());
-    }
-
-    /**
-     * Returns the partitions which appear more than once in the given topics, identified by topic name.
-     */
-    public static Set<TopicPartition> duplicatePartitions(List<ListOffsetsTopic> topics) {
-        Set<TopicPartition> duplicatePartitions = new HashSet<>();
-        Set<TopicPartition> partitions = new HashSet<>();
-        for (ListOffsetsTopic topic : topics) {
-            for (ListOffsetsPartition partition : topic.partitions()) {
-                TopicPartition tp = new TopicPartition(topic.name(), partition.partitionIndex());
-                if (!partitions.add(tp)) {
-                    duplicatePartitions.add(tp);
-                }
-            }
-        }
-        return duplicatePartitions;
     }
 
     @Override
@@ -241,7 +212,21 @@ public class ListOffsetsRequest extends AbstractRequest {
         return data.topics();
     }
 
+    /**
+     * Returns the partitions which appear more than once in the request, identified by topic name.
+     * In the versions which use topic IDs, the topic IDs must be resolved to names first.
+     */
     public Set<TopicPartition> duplicatePartitions() {
+        Set<TopicPartition> duplicatePartitions = new HashSet<>();
+        Set<TopicPartition> partitions = new HashSet<>();
+        for (ListOffsetsTopic topic : data.topics()) {
+            for (ListOffsetsPartition partition : topic.partitions()) {
+                TopicPartition tp = new TopicPartition(topic.name(), partition.partitionIndex());
+                if (!partitions.add(tp)) {
+                    duplicatePartitions.add(tp);
+                }
+            }
+        }
         return duplicatePartitions;
     }
 
@@ -273,10 +258,10 @@ public class ListOffsetsRequest extends AbstractRequest {
      * Returns the topic IDs of the given partitions if all of them have one, otherwise an empty map,
      * so a request either identifies all its topics by ID or none of them.
      */
-    public static Map<String, Uuid> topicIdsIfAllKnown(Collection<TopicPartition> partitions, Map<String, Uuid> topicIds) {
+    public static Map<String, Uuid> topicIdsIfAllKnown(Collection<TopicPartition> partitions, Function<String, Uuid> topicIdOf) {
         Map<String, Uuid> result = new HashMap<>();
         for (TopicPartition tp : partitions) {
-            Uuid topicId = topicIds.get(tp.topic());
+            Uuid topicId = topicIdOf.apply(tp.topic());
             if (topicId == null || Uuid.ZERO_UUID.equals(topicId))
                 return Map.of();
             result.put(tp.topic(), topicId);

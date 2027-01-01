@@ -487,7 +487,8 @@ class NetworkPartitionMetadataClientTest {
         NetworkPartitionMetadataClient.PendingRequest pendingRequest = new NetworkPartitionMetadataClient.PendingRequest(
             node,
             futures,
-            builder);
+            builder,
+            Map.of());
         // Pass null as clientResponse.
         networkPartitionMetadataClient.handleResponse(pendingRequest, null);
         assertTrue(partitionFuture.isDone() && !partitionFuture.isCompletedExceptionally());
@@ -513,7 +514,8 @@ class NetworkPartitionMetadataClientTest {
         NetworkPartitionMetadataClient.PendingRequest pendingRequest = new NetworkPartitionMetadataClient.PendingRequest(
             node,
             futures,
-            builder);
+            builder,
+            Map.of());
         networkPartitionMetadataClient.handleResponse(pendingRequest, clientResponse);
         assertTrue(partitionFuture.isDone() && !partitionFuture.isCompletedExceptionally());
         PartitionMetadataClient.OffsetResponse response = partitionFuture.get();
@@ -539,7 +541,8 @@ class NetworkPartitionMetadataClientTest {
         NetworkPartitionMetadataClient.PendingRequest pendingRequest = new NetworkPartitionMetadataClient.PendingRequest(
             node,
             futures,
-            builder);
+            builder,
+            Map.of());
         networkPartitionMetadataClient.handleResponse(pendingRequest, clientResponse);
         assertTrue(partitionFuture.isDone() && !partitionFuture.isCompletedExceptionally());
         PartitionMetadataClient.OffsetResponse response = partitionFuture.get();
@@ -1178,7 +1181,8 @@ class NetworkPartitionMetadataClientTest {
             node,
             futures,
             builder,
-            exponentialBackoffManager);
+            exponentialBackoffManager,
+            Map.of());
 
         // Initially, timer should be empty
         assertEquals(0, timer.size());
@@ -1224,7 +1228,8 @@ class NetworkPartitionMetadataClientTest {
             node,
             futures,
             builder,
-            exponentialBackoffManager);
+            exponentialBackoffManager,
+            Map.of());
 
         // Initially, timer should be empty
         assertEquals(0, timer.size());
@@ -1270,7 +1275,8 @@ class NetworkPartitionMetadataClientTest {
             node,
             futures,
             builder,
-            exponentialBackoffManager);
+            exponentialBackoffManager,
+            Map.of());
 
         // Initially, timer should be empty
         assertEquals(0, timer.size());
@@ -1326,7 +1332,8 @@ class NetworkPartitionMetadataClientTest {
             node,
             futures,
             builder,
-            exponentialBackoffManager);
+            exponentialBackoffManager,
+            Map.of());
 
         // Initially, timer should be empty
         assertEquals(0, timer.size());

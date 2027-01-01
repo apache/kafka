@@ -661,7 +661,7 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
             Map<TopicPartition, ListOffsetsRequestData.ListOffsetsPartition> targetTimes,
             List<NetworkClientDelegate.UnsentRequest> unsentRequests) {
 
-        Map<String, Uuid> topicIds = ListOffsetsRequest.topicIdsIfAllKnown(targetTimes.keySet(), metadata.topicIds());
+        Map<String, Uuid> topicIds = ListOffsetsRequest.topicIdsIfAllKnown(targetTimes.keySet(), metadata.topicIds()::get);
         Map<Uuid, String> topicNamesById = new HashMap<>();
         topicIds.forEach((name, id) -> topicNamesById.put(id, name));
 
