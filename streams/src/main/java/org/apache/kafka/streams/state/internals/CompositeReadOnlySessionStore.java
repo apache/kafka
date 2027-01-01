@@ -181,7 +181,10 @@ public class CompositeReadOnlySessionStore<K, V> implements ReadOnlySessionStore
         final List<ReadOnlySessionStore<K, V>> stores = readOnlyStores();
         for (final ReadOnlySessionStore<K, V> store : stores) {
             try {
-                return store.fetchSession(key, earliestSessionEndTime, latestSessionStartTime);
+                final V result = store.fetchSession(key, earliestSessionEndTime, latestSessionStartTime);
+                if (result != null) {
+                    return result;
+                }
             } catch (final InvalidStateStoreException ise) {
                 throw new InvalidStateStoreException(
                     "State store  [" + storeName + "] is not available anymore" +
