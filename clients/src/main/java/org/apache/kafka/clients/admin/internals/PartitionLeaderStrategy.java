@@ -34,7 +34,9 @@ import org.slf4j.Logger;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -48,14 +50,23 @@ public class PartitionLeaderStrategy implements AdminApiLookupStrategy<TopicPart
 
     private final Logger log;
     private final boolean tolerateUnknownTopics;
+    private final Optional<PartitionLeaderCache> topicIdCache;
 
     public PartitionLeaderStrategy(LogContext logContext) {
         this(logContext, true);
     }
 
     public PartitionLeaderStrategy(LogContext logContext, boolean tolerateUnknownTopics) {
+        this(logContext, tolerateUnknownTopics, Optional.empty());
+    }
+
+    /**
+     * @param topicIdCache the cache which keeps the topic IDs of the metadata responses, if any
+     */
+    public PartitionLeaderStrategy(LogContext logContext, boolean tolerateUnknownTopics, Optional<PartitionLeaderCache> topicIdCache) {
         this.log = logContext.logger(PartitionLeaderStrategy.class);
         this.tolerateUnknownTopics = tolerateUnknownTopics;
+        this.topicIdCache = topicIdCache;
     }
 
     @Override
@@ -163,15 +174,17 @@ public class PartitionLeaderStrategy implements AdminApiLookupStrategy<TopicPart
         MetadataResponse response = (MetadataResponse) abstractResponse;
         Map<TopicPartition, Throwable> failed = new HashMap<>();
         Map<TopicPartition, Integer> mapped = new HashMap<>();
-        Map<String, Uuid> topicIdByName = new HashMap<>();
-        Map<Uuid, String> topicNameById = new HashMap<>();
+        Map<String, Uuid> topicIds = new HashMap<>();
+        Set<String> topicsWithoutId = new HashSet<>();
 
         for (MetadataResponseData.MetadataResponseTopic topicMetadata : response.data().topics()) {
             String topic = topicMetadata.name();
-            Uuid topicId = topicMetadata.topicId();
-            topicIdByName.put(topic, topicId);
-            topicNameById.put(topicId, topic);
             Errors topicError = Errors.forCode(topicMetadata.errorCode());
+            if (topicError == Errors.NONE && !Uuid.ZERO_UUID.equals(topicMetadata.topicId())) {
+                topicIds.put(topic, topicMetadata.topicId());
+            } else {
+                topicsWithoutId.add(topic);
+            }
             if (topicError != Errors.NONE) {
                 handleTopicError(topic, topicError, requestPartitions, failed);
                 continue;
@@ -201,7 +214,11 @@ public class PartitionLeaderStrategy implements AdminApiLookupStrategy<TopicPart
                 }
             }
         }
-        return new LookupResult<>(failed, mapped, topicIdByName, topicNameById);
+        topicIdCache.ifPresent(cache -> {
+            cache.removeTopicIds(topicsWithoutId);
+            cache.putTopicIds(topicIds);
+        });
+        return new LookupResult<>(failed, mapped);
     }
 
     /**

@@ -54,24 +54,23 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
     private final Logger log;
     private final AdminApiLookupStrategy<TopicPartition> lookupStrategy;
     private final int defaultApiTimeoutMs;
-    private final Map<String, Uuid> topicIdByName;
-    private final Map<Uuid, String> topicNameById;
+    private final PartitionLeaderCache partitionLeaderCache;
+    // The names of the topics which the requests of this call identified by ID
+    private final Map<Uuid, String> topicNamesById = new HashMap<>();
 
     public ListOffsetsHandler(
         Map<TopicPartition, Long> offsetTimestampsByPartition,
         ListOffsetsOptions options,
         LogContext logContext,
         int defaultApiTimeoutMs,
-        Map<String, Uuid> topicIdByName,
-        Map<Uuid, String> topicNameById
+        PartitionLeaderCache partitionLeaderCache
     ) {
         this.offsetTimestampsByPartition = offsetTimestampsByPartition;
         this.options = options;
         this.log = logContext.logger(ListOffsetsHandler.class);
-        this.lookupStrategy = new PartitionLeaderStrategy(logContext, false);
+        this.lookupStrategy = new PartitionLeaderStrategy(logContext, false, Optional.of(partitionLeaderCache));
         this.defaultApiTimeoutMs = defaultApiTimeoutMs;
-        this.topicIdByName = topicIdByName;
-        this.topicNameById = topicNameById;
+        this.partitionLeaderCache = partitionLeaderCache;
     }
 
     @Override
@@ -86,7 +85,8 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
 
     @Override
     ListOffsetsRequest.Builder buildBatchedRequest(int brokerId, Set<TopicPartition> keys) {
-        Map<String, Uuid> topicIds = ListOffsetsRequest.topicIdsIfAllKnown(keys, topicIdByName::get);
+        Map<String, Uuid> topicIds = ListOffsetsRequest.topicIdsIfAllKnown(keys, partitionLeaderCache::topicId);
+        topicIds.forEach((name, id) -> topicNamesById.put(id, name));
         Map<String, ListOffsetsTopic> topicsByName = new HashMap<>();
         for (TopicPartition topicPartition : keys) {
             ListOffsetsTopic topic = topicsByName.computeIfAbsent(
@@ -140,7 +140,7 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
         for (ListOffsetsTopicResponse topic : response.topics()) {
             String topicName = topic.name();
             if (!Uuid.ZERO_UUID.equals(topic.topicId())) {
-                topicName = topicNameById.get(topic.topicId());
+                topicName = topicNamesById.get(topic.topicId());
                 if (topicName == null) {
                     log.warn("ListOffsets response includes unknown topic ID {}", topic.topicId());
                     continue;

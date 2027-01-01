@@ -17,6 +17,7 @@
 package org.apache.kafka.clients.admin.internals;
 
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 
 import java.util.Collection;
 import java.util.HashMap;
@@ -25,6 +26,7 @@ import java.util.Map;
 public class PartitionLeaderCache {
 
     private final Map<TopicPartition, Integer> cache = new HashMap<>();
+    private final Map<String, Uuid> topicIds = new HashMap<>();
 
     public Map<TopicPartition, Integer> get(Collection<TopicPartition> keys) {
         Map<TopicPartition, Integer> result = new HashMap<>();
@@ -41,6 +43,27 @@ public class PartitionLeaderCache {
     public void put(Map<TopicPartition, Integer> values) {
         synchronized (cache) {
             cache.putAll(values);
+        }
+    }
+
+    /**
+     * Returns the topic ID of the topic, or null if it is not known.
+     */
+    public Uuid topicId(String topic) {
+        synchronized (cache) {
+            return topicIds.get(topic);
+        }
+    }
+
+    public void putTopicIds(Map<String, Uuid> values) {
+        synchronized (cache) {
+            topicIds.putAll(values);
+        }
+    }
+
+    public void removeTopicIds(Collection<String> topics) {
+        synchronized (cache) {
+            topics.forEach(topicIds::remove);
         }
     }
 

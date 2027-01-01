@@ -38,6 +38,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -46,6 +47,7 @@ import static java.util.Collections.singletonMap;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 public class PartitionLeaderStrategyTest {
 
@@ -145,6 +147,31 @@ public class PartitionLeaderStrategyTest {
         assertEquals(Set.of(topicPartition1, topicPartition2), result.mappedKeys.keySet());
         assertEquals(5, result.mappedKeys.get(topicPartition1));
         assertEquals(1, result.mappedKeys.get(topicPartition2));
+    }
+
+    @Test
+    public void testTopicIdsKeptInCache() {
+        PartitionLeaderCache partitionLeaderCache = new PartitionLeaderCache();
+        PartitionLeaderStrategy strategy = new PartitionLeaderStrategy(new LogContext(), false, Optional.of(partitionLeaderCache));
+        TopicPartition foo0 = new TopicPartition("foo", 0);
+        TopicPartition bar0 = new TopicPartition("bar", 0);
+        Uuid fooId = Uuid.randomUuid();
+        partitionLeaderCache.putTopicIds(Map.of("bar", Uuid.randomUuid()));
+
+        MetadataResponseData responseData = new MetadataResponseData();
+        responseData.topics().add(new MetadataResponseTopic()
+            .setName("foo")
+            .setTopicId(fooId)
+            .setErrorCode(Errors.NONE.code())
+            .setPartitions(List.of(partitionResponseDataWithLeader(foo0, 1, List.of(1)))));
+        responseData.topics().add(new MetadataResponseTopic()
+            .setName("bar")
+            .setErrorCode(Errors.UNKNOWN_TOPIC_OR_PARTITION.code()));
+        strategy.handleResponse(Set.of(foo0, bar0), new MetadataResponse(responseData, ApiKeys.METADATA.latestVersion()));
+
+        assertEquals(fooId, partitionLeaderCache.topicId("foo"));
+        // The topic which no longer exists loses its topic ID
+        assertNull(partitionLeaderCache.topicId("bar"));
     }
 
     @Test

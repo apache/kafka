@@ -23,12 +23,14 @@ import org.apache.kafka.clients.admin.internals.AdminApiHandler.ApiResult;
 import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.ListOffsetsRequestData.ListOffsetsPartition;
 import org.apache.kafka.common.message.ListOffsetsRequestData.ListOffsetsTopic;
 import org.apache.kafka.common.message.ListOffsetsResponseData;
 import org.apache.kafka.common.message.ListOffsetsResponseData.ListOffsetsPartitionResponse;
 import org.apache.kafka.common.message.ListOffsetsResponseData.ListOffsetsTopicResponse;
+import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
 import org.apache.kafka.common.requests.ListOffsetsResponse;
@@ -80,7 +82,7 @@ public final class ListOffsetsHandlerTest {
     public void testBuildRequestSimple() {
         ListOffsetsHandler handler =
             new ListOffsetsHandler(offsetTimestampsByPartition, new ListOffsetsOptions(), logContext,
-                    defaultApiTimeoutMs, new HashMap<>(), new HashMap<>());
+                    defaultApiTimeoutMs, new PartitionLeaderCache());
         ListOffsetsRequest request = handler.buildBatchedRequest(node.id(), Set.of(t0p0, t0p1)).build();
         List<ListOffsetsTopic> topics = request.topics();
         assertEquals(1, topics.size());
@@ -94,11 +96,50 @@ public final class ListOffsetsHandlerTest {
     }
 
     @Test
+    public void testBuildRequestAndHandleResponseWithTopicIds() {
+        Uuid t0Id = Uuid.randomUuid();
+        Uuid t1Id = Uuid.randomUuid();
+        PartitionLeaderCache partitionLeaderCache = new PartitionLeaderCache();
+        partitionLeaderCache.putTopicIds(Map.of(t0p0.topic(), t0Id, t1p0.topic(), t1Id));
+        ListOffsetsHandler handler = new ListOffsetsHandler(offsetTimestampsByPartition, new ListOffsetsOptions(),
+            logContext, defaultApiTimeoutMs, partitionLeaderCache);
+
+        ListOffsetsRequest.Builder builder = handler.buildBatchedRequest(node.id(), Set.of(t0p0, t1p0));
+        assertEquals(ApiKeys.LIST_OFFSETS.latestVersion(), builder.latestAllowedVersion());
+        ListOffsetsRequest request = builder.build(ApiKeys.LIST_OFFSETS.latestVersion());
+        assertEquals(Set.of(t0Id, t1Id), request.topics().stream().map(ListOffsetsTopic::topicId).collect(Collectors.toSet()));
+
+        // The response resolves t0 by the topic ID of the request, and has an unknown topic ID instead of t1
+        ListOffsetsResponse response = new ListOffsetsResponse(new ListOffsetsResponseData().setTopics(List.of(
+            new ListOffsetsTopicResponse().setTopicId(t0Id).setPartitions(List.of(
+                new ListOffsetsPartitionResponse().setPartitionIndex(t0p0.partition()).setOffset(10L))),
+            new ListOffsetsTopicResponse().setTopicId(Uuid.randomUuid()).setPartitions(List.of(
+                new ListOffsetsPartitionResponse().setPartitionIndex(t1p0.partition()).setOffset(20L))))));
+        ApiResult<TopicPartition, ListOffsetsResultInfo> result = handler.handleResponse(node, Set.of(t0p0, t1p0), response);
+        assertEquals(Set.of(t0p0), result.completedKeys.keySet());
+        assertEquals(10L, result.completedKeys.get(t0p0).offset());
+        assertEquals(Set.of(t1p0), result.failedKeys.keySet());
+    }
+
+    @Test
+    public void testBuildRequestWithTopicNamesIfATopicIdIsUnknown() {
+        PartitionLeaderCache partitionLeaderCache = new PartitionLeaderCache();
+        partitionLeaderCache.putTopicIds(Map.of(t0p0.topic(), Uuid.randomUuid()));
+        ListOffsetsHandler handler = new ListOffsetsHandler(offsetTimestampsByPartition, new ListOffsetsOptions(),
+            logContext, defaultApiTimeoutMs, partitionLeaderCache);
+
+        ListOffsetsRequest.Builder builder = handler.buildBatchedRequest(node.id(), Set.of(t0p0, t1p0));
+        assertEquals(ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES, builder.latestAllowedVersion());
+        ListOffsetsRequest request = builder.build(ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES);
+        assertEquals(Set.of(t0p0.topic(), t1p0.topic()), request.topics().stream().map(ListOffsetsTopic::name).collect(Collectors.toSet()));
+    }
+
+    @Test
     public void testBuildRequestMultipleTopicsWithReadCommitted() {
         ListOffsetsHandler handler =
             new ListOffsetsHandler(
                 offsetTimestampsByPartition, new ListOffsetsOptions(IsolationLevel.READ_COMMITTED), logContext,
-                    defaultApiTimeoutMs, new HashMap<>(), new HashMap<>());
+                    defaultApiTimeoutMs, new PartitionLeaderCache());
         ListOffsetsRequest request =
             handler.buildBatchedRequest(node.id(), offsetTimestampsByPartition.keySet()).build();
         List<ListOffsetsTopic> topics = request.topics();
@@ -120,7 +161,7 @@ public final class ListOffsetsHandlerTest {
     public void testBuildRequestAllowedVersions() {
         ListOffsetsHandler defaultOptionsHandler =
             new ListOffsetsHandler(offsetTimestampsByPartition, new ListOffsetsOptions(), logContext,
-                    defaultApiTimeoutMs, new HashMap<>(), new HashMap<>());
+                    defaultApiTimeoutMs, new PartitionLeaderCache());
         ListOffsetsRequest.Builder builder =
             defaultOptionsHandler.buildBatchedRequest(node.id(), Set.of(t0p0, t0p1, t1p0));
         assertEquals(1, builder.oldestAllowedVersion());
@@ -128,7 +169,7 @@ public final class ListOffsetsHandlerTest {
         ListOffsetsHandler readCommittedHandler =
             new ListOffsetsHandler(
                 offsetTimestampsByPartition, new ListOffsetsOptions(IsolationLevel.READ_COMMITTED), logContext,
-                    defaultApiTimeoutMs, new HashMap<>(), new HashMap<>());
+                    defaultApiTimeoutMs, new PartitionLeaderCache());
         builder = readCommittedHandler.buildBatchedRequest(node.id(), Set.of(t0p0, t0p1, t1p0));
         assertEquals(2, builder.oldestAllowedVersion());
 
@@ -229,7 +270,7 @@ public final class ListOffsetsHandlerTest {
 
         ListOffsetsHandler handler =
             new ListOffsetsHandler(offsetTimestampsByPartition, new ListOffsetsOptions(), logContext,
-                    defaultApiTimeoutMs, new HashMap<>(), new HashMap<>());
+                    defaultApiTimeoutMs, new PartitionLeaderCache());
 
         final Map<TopicPartition, Long> nonMaxTimestampPartitions = new HashMap<>(offsetTimestampsByPartition);
         maxTimestampPartitions.forEach((k, v) -> nonMaxTimestampPartitions.remove(k));
@@ -262,7 +303,7 @@ public final class ListOffsetsHandlerTest {
         ListOffsetsOptions options = new ListOffsetsOptions();
         ListOffsetsHandler handler =
                 new ListOffsetsHandler(offsetTimestampsByPartition, options, logContext,
-                        defaultApiTimeoutMs, new HashMap<>(), new HashMap<>());
+                        defaultApiTimeoutMs, new PartitionLeaderCache());
         ListOffsetsRequest request = handler.buildBatchedRequest(node.id(), Set.of(t0p0, t0p1)).build();
         assertEquals(defaultApiTimeoutMs, request.timeoutMs());
     }
@@ -273,7 +314,7 @@ public final class ListOffsetsHandlerTest {
         ListOffsetsOptions options = new ListOffsetsOptions().timeoutMs(timeoutMs);
         ListOffsetsHandler handler =
                 new ListOffsetsHandler(offsetTimestampsByPartition, options, logContext,
-                        defaultApiTimeoutMs, new HashMap<>(), new HashMap<>());
+                        defaultApiTimeoutMs, new PartitionLeaderCache());
         ListOffsetsRequest request = handler.buildBatchedRequest(node.id(), Set.of(t0p0, t0p1)).build();
         assertEquals(timeoutMs, request.timeoutMs());
     }
@@ -315,7 +356,7 @@ public final class ListOffsetsHandlerTest {
     private ApiResult<TopicPartition, ListOffsetsResultInfo> handleResponse(ListOffsetsResponse response) {
         ListOffsetsHandler handler =
             new ListOffsetsHandler(offsetTimestampsByPartition, new ListOffsetsOptions(), logContext,
-                    defaultApiTimeoutMs, new HashMap<>(), new HashMap<>());
+                    defaultApiTimeoutMs, new PartitionLeaderCache());
         return handler.handleResponse(node, offsetTimestampsByPartition.keySet(), response);
     }
 
