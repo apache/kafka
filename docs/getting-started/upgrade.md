@@ -48,6 +48,7 @@ type: docs
   * The Cast transformation (`org.apache.kafka.connect.transforms.Cast`) now fails configuration validation with a `ConfigException` when a `spec` entry has an empty field name, such as `:int8`. Previously, such an entry was silently accepted without casting any field. Check the `spec` of any Cast transformation before upgrading.
   * The `Authorizer#aclCount` method is deprecated and will be removed in Kafka 5.0. Custom authorizers should implement `Monitorable` to register their own metrics instead. `StandardAuthorizer` no longer overrides this method, so `StandardAuthorizer#aclCount` now returns `-1`. For further details, please refer to [KIP-1342](https://cwiki.apache.org/confluence/x/i5QmGQ).
   * `kafka-delete-records.sh` now exits with status 1 if it fails to delete records for any partition ([KAFKA-21816](https://issues.apache.org/jira/browse/KAFKA-21816)). Previously, it printed the error but exited with status 0.
+  * `kafka-topics.sh --create` now rejects extra trailing equals signs in `--config` arguments. For example, `--config retention.ms=1000=` previously created a topic with `retention.ms=1000` and now fails. Update scripts to use `--config retention.ms=1000`. Explicit empty values such as `--config cleanup.policy=` are accepted when the setting allows them. See [KAFKA-21931](https://issues.apache.org/jira/browse/KAFKA-21931).
 
 ## Upgrading to 4.4.0
 
