@@ -27,6 +27,7 @@ import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.AuthenticationException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.apache.kafka.common.message.ListOffsetsResponseData;
@@ -957,6 +958,50 @@ public class OffsetsRequestManagerTest {
         assertTrue(actualResult.isCompletedExceptionally());
         Throwable failure = assertThrows(ExecutionException.class, actualResult::get);
         assertEquals(expectedFailure, failure.getCause().getClass());
+    }
+
+    @Test
+    public void testListOffsetsWithTopicIdsRetriesWhenTopicIsRecreatedBeforeResponse() throws Exception {
+        Uuid oldTopicId = Uuid.randomUuid();
+        Uuid newTopicId = Uuid.randomUuid();
+        when(metadata.topicIds()).thenReturn(Map.of(TEST_TOPIC, oldTopicId));
+        mockSuccessfulRequest(Collections.singletonMap(TEST_PARTITION_1, LEADER_1));
+        CompletableFuture<Map<TopicPartition, OffsetAndTimestampInternal>> result =
+            requestManager.fetchOffsets(Map.of(TEST_PARTITION_1, ListOffsetsRequest.LATEST_TIMESTAMP));
+
+        NetworkClientDelegate.PollResult pollResult = requestManager.poll(time.milliseconds());
+        assertEquals(1, pollResult.unsentRequests.size());
+        NetworkClientDelegate.UnsentRequest unsentRequest = pollResult.unsentRequests.get(0);
+        // Every topic has an ID, so the request identifies it by ID
+        ListOffsetsRequest request = (ListOffsetsRequest) unsentRequest.requestBuilder().build();
+        assertEquals(ApiKeys.LIST_OFFSETS.latestVersion(), request.version());
+        assertEquals(oldTopicId, request.data().topics().get(0).topicId());
+
+        // The topic is recreated before the response arrives, so the offset of the old topic is not used
+        when(metadata.topicIds()).thenReturn(Map.of(TEST_TOPIC, newTopicId));
+        topicIdResponse(unsentRequest, oldTopicId, 11L).onComplete();
+        assertFalse(result.isDone());
+        assertEquals(1, requestManager.requestsToRetry());
+
+        requestManager.onUpdate(new ClusterResource(""));
+        pollResult = requestManager.poll(time.milliseconds());
+        assertEquals(1, pollResult.unsentRequests.size());
+        unsentRequest = pollResult.unsentRequests.get(0);
+        request = (ListOffsetsRequest) unsentRequest.requestBuilder().build();
+        assertEquals(newTopicId, request.data().topics().get(0).topicId());
+        topicIdResponse(unsentRequest, newTopicId, 22L).onComplete();
+        assertTrue(result.isDone());
+        assertEquals(22L, result.get().get(TEST_PARTITION_1).offset());
+    }
+
+    private ClientResponse topicIdResponse(NetworkClientDelegate.UnsentRequest request, Uuid topicId, long offset) {
+        return buildClientResponse(request, List.of(new ListOffsetsResponseData.ListOffsetsTopicResponse()
+            .setTopicId(topicId)
+            .setPartitions(List.of(new ListOffsetsResponseData.ListOffsetsPartitionResponse()
+                .setPartitionIndex(TEST_PARTITION_1.partition())
+                .setErrorCode(Errors.NONE.code())
+                .setTimestamp(1L)
+                .setOffset(offset)))));
     }
 
     private void mockSuccessfulRequest(Map<TopicPartition, Node> partitionLeaders) {
