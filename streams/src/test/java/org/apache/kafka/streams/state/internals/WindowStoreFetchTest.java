@@ -254,7 +254,7 @@ public class WindowStoreFetchTest {
         return builder.build();
     }
 
-    private Materialized<String, Long, WindowStore<Bytes, byte[]>> getStoreConfig(final StoreType type, final boolean cachingEnabled, final boolean loggingEnabled) {
+    private Materialized<String, Long, WindowStore<Bytes, byte[]>> getStoreConfig(final StoreType type, final boolean loggingEnabled, final boolean cachingEnabled) {
         final Supplier<WindowBytesStoreSupplier> createStore = () -> {
             if (type == StoreType.InMemory) {
                 return Stores.inMemoryWindowStore(STORE_NAME, Duration.ofMillis(RETENTION_MS),

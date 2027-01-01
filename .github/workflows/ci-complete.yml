@@ -23,6 +23,11 @@ on:
 
 run-name: Build Scans for ${{ github.event.workflow_run.display_title}}
 
+permissions:
+  actions: read
+  contents: read
+  statuses: write
+
 # This workflow runs after the completion of the CI workflow triggered on a "pull_request" event.
 # The "pull_request" event type is run in an unprivileged context without access to the repository
 # secrets. This means that PRs from public forks cannot publish Gradle Build Scans or modify the
@@ -55,7 +60,7 @@ jobs:
           names=$(gh api \
             -H "Accept: application/vnd.github+json" \
             /repos/${{ github.repository }}/actions/runs/$RUN_ID/artifacts \
-            --jq '[.artifacts[] | select(.name | startswith("build-scan-")) | .name]')
+            --jq '[.artifacts[] | select(.name | test("^build-scan-[A-Za-z0-9._-]+$")) | .name]')
           echo "Found: $names"
 
           echo "build-scan-names=$names" >> $GITHUB_OUTPUT
@@ -71,8 +76,9 @@ jobs:
         build-scan-name: ${{ fromJson(needs.get-build-scan-names.outputs.build-scan-names) }}
     steps:
       - name: Setup build scan info
+        env:
+          BUILD_SCAN_NAME: ${{ matrix.build-scan-name }}
         run: |
-          BUILD_SCAN_NAME="${{ matrix.build-scan-name }}"
           JAVA=$(echo "$BUILD_SCAN_NAME" | grep -oE '[0-9]+')
           STATUS_CONTEXT="Java $JAVA"
           [[ "$BUILD_SCAN_NAME" == *"-flaky"* ]] && STATUS_CONTEXT="$STATUS_CONTEXT / Flaky"

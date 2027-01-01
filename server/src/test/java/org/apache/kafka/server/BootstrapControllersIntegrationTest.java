@@ -84,6 +84,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -139,6 +140,18 @@ public class BootstrapControllersIntegrationTest {
                 assertTrue(clusterInstance.controllerIds().contains(result.controller().get().id()));
             }
         }
+    }
+
+    @ClusterTest(controllers = 3)
+    public void testRegisteredControllerEndpoints(ClusterInstance clusterInstance) {
+        // The cluster startup waits for all controllers to be registered, so no retry is needed here.
+        var controller = clusterInstance.controllers().values().iterator().next();
+        var registeredControllers = controller.registrationsPublisher().controllers();
+        assertEquals(3, registeredControllers.size(), "Expected 3 controller registrations");
+        registeredControllers.values().forEach(registration -> {
+            assertNotNull(registration.listeners().get("CONTROLLER"));
+            assertNotEquals(0, registration.listeners().get("CONTROLLER").port());
+        });
     }
 
     @ClusterTest

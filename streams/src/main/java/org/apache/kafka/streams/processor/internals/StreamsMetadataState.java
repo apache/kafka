@@ -20,7 +20,6 @@ import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.serialization.Serializer;
-import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.KafkaStreams;
 import org.apache.kafka.streams.KeyQueryMetadata;
 import org.apache.kafka.streams.StreamsMetadata;
@@ -28,8 +27,6 @@ import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.processor.StreamPartitioner;
 import org.apache.kafka.streams.state.HostInfo;
 import org.apache.kafka.streams.state.internals.StreamsMetadataImpl;
-
-import org.slf4j.Logger;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -54,7 +51,6 @@ import static org.apache.kafka.clients.producer.RecordMetadata.UNKNOWN_PARTITION
  * in a KafkaStreams application
  */
 public class StreamsMetadataState {
-    private final Logger log;
     public static final HostInfo UNKNOWN_HOST = HostInfo.unavailable();
     private final TopologyMetadata topologyMetadata;
     private final Set<String> globalStores;
@@ -64,12 +60,10 @@ public class StreamsMetadataState {
     private final AtomicReference<StreamsMetadata> localMetadata = new AtomicReference<>(null);
 
     public StreamsMetadataState(final TopologyMetadata topologyMetadata,
-                                final HostInfo thisHost,
-                                final LogContext logContext) {
+                                final HostInfo thisHost) {
         this.topologyMetadata = topologyMetadata;
         this.globalStores = this.topologyMetadata.globalStateStores().keySet();
         this.thisHost = thisHost;
-        this.log = logContext.logger(getClass());
     }
 
     @Override
