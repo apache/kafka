@@ -16,9 +16,8 @@
  */
 package org.apache.kafka.server.quota;
 
-import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.metrics.KafkaMetric;
-import org.apache.kafka.common.metrics.Measurable;
+import org.apache.kafka.common.metrics.KafkaMetricUtils;
 import org.apache.kafka.common.metrics.QuotaViolationException;
 import org.apache.kafka.common.metrics.stats.Rate;
 
@@ -56,24 +55,12 @@ public class QuotaUtils {
     /**
      * Returns window size of the given metric
      *
-     * @param metric metric with measurable of type Rate
+     * @param metric metric with measurable of type {@link Rate}
      * @param timeMs current time in milliseconds
      * @throws IllegalArgumentException if given measurable is not Rate
      */
     private static long windowSize(KafkaMetric metric, long timeMs) {
-        return measurableAsRate(metric.metricName(), metric.measurable()).windowSize(metric.config(), timeMs);
-    }
-
-    /**
-     * Casts provided Measurable to Rate
-     * @throws IllegalArgumentException if given measurable is not Rate
-     */
-    private static Rate measurableAsRate(MetricName name, Measurable measurable) {
-        if (measurable instanceof Rate) {
-            return (Rate) measurable;
-        } else {
-            throw new IllegalArgumentException("Metric " + name + " is not a Rate metric, value " + measurable);
-        }
+        return KafkaMetricUtils.rateWindowSize(metric, timeMs);
     }
 
 }

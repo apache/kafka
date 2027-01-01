@@ -18,18 +18,30 @@ package org.apache.kafka.server.quota;
 
 import org.apache.kafka.common.internals.Plugin;
 import org.apache.kafka.common.metrics.KafkaMetric;
+import org.apache.kafka.common.metrics.MetricConfig;
 import org.apache.kafka.common.metrics.Quota;
+import org.apache.kafka.common.metrics.QuotaViolationException;
 import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.metrics.stats.Value;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.network.Session;
 import org.apache.kafka.server.config.ClientQuotaManagerConfig;
+import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.InetAddress;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -53,6 +65,101 @@ public class ClientQuotaManagerTest extends BaseClientQuotaManagerTest {
 
     private void withQuotaManager(QuotaType quotaType, Consumer<ClientQuotaManager> f) {
         withQuotaManager(quotaType, config, f);
+    }
+
+    /**
+     * Holds a recording open after the production Rate invalidates its window snapshot, while
+     * a request that already exceeded quota starts calculating its throttle time. Rotation at
+     * 3000 ms requires an oldest-sample scan; an earlier event at 500 ms requires expiration
+     * cleanup. Both refreshes must wait for the recording lock before accessing mutable samples.
+     * Threads execution
+     * SocketServer.recordAndGetThrottleTimeMs or  getThrottleTimeMs we call
+     * QuotaUtils.throttleTime ->
+     *          QuotaUtils.windowSize ->
+     *                  KafkaMetricUtils.rateWindowSize ->
+     *                                      KafkaMetric.windowSize
+     *                                         Catch metric lock/syncronize section
+     * Another thread
+     *       sensor.record
+     *          sensor.recordInternal
+     *              SampledStat.record
+     */
+    @ParameterizedTest
+    @CsvSource({"3000, 4500", "500, 7500"})
+    public void testThrottleWindowRefreshWaitsForConcurrentSampleUpdate(long recordTimeOffsetMs,
+                                                                      int expectedThrottleTimeMs) throws Exception {
+        // Release when quota is violated
+        CountDownLatch quotaViolated = new CountDownLatch(1);
+        // Release when sample is updated
+        CountDownLatch sampleUpdated = new CountDownLatch(1);
+
+        CountDownLatch finishRecording = new CountDownLatch(1);
+        AtomicReference<Thread> throttleThread = new AtomicReference<>();
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        long startTimeMs = time.milliseconds();
+        ClientQuotaManager quotaManager = new ClientQuotaManager(
+            new ClientQuotaManagerConfig(2, 1), metrics, QuotaType.PRODUCE, time, ""
+        ) {
+            @Override
+            protected long throttleTime(QuotaViolationException e, long timeMs) {
+                throttleThread.set(Thread.currentThread());
+                quotaViolated.countDown();
+                assertTrue(assertDoesNotThrow(() -> sampleUpdated.await(10, TimeUnit.SECONDS)));
+                return super.throttleTime(e, timeMs);
+            }
+        };
+        try {
+            String clientId = "client";
+            Session session = buildSession("user");
+            quotaManager.updateQuota(Optional.empty(), Optional.of(new ClientQuotaManager.ClientIdEntity(clientId)),
+                Optional.of(Quota.upperBound(10)));
+            Sensor sensor = quotaManager.getOrCreateQuotaSensors(session, clientId).quotaSensor();
+            // Fill the ring, including the overlapping sample, before attempting to recycle it.
+            for (long offsetMs : new long[]{0, 999, 1000, 1999, 2000}) {
+                sensor.record(10, startTimeMs + offsetMs, false);
+            }
+
+            // Sensor records stats in insertion order under the metric lock. This second stat
+            // pauses the writer after the real Rate has updated its samples and invalidated the snapshot.
+            assertTrue(sensor.add(metrics.metricName("recording-barrier", "quota-test"), new Value() {
+                @Override
+                public void record(MetricConfig config, double value, long timeMs) {
+                    super.record(config, value, timeMs);
+                    if (timeMs == startTimeMs + recordTimeOffsetMs) {
+                        sampleUpdated.countDown();
+                        // after sampleUpdated release throttle time thread continue
+                        assertTrue(assertDoesNotThrow(() -> finishRecording.await(10, TimeUnit.SECONDS)));
+                    }
+                }
+            }, new MetricConfig()));
+
+            Future<Integer> throttle = executor.submit(() ->
+                quotaManager.recordAndGetThrottleTimeMs(session, clientId, 50, startTimeMs + 2500));
+
+            assertTrue(quotaViolated.await(10, TimeUnit.SECONDS));
+            // Reaching this barrier also proves Sensor.record released its locks before the catch block.
+            Future<?> recording = executor.submit(() -> sensor.record(1, startTimeMs + recordTimeOffsetMs, false));
+            assertTrue(sampleUpdated.await(10, TimeUnit.SECONDS));
+
+            TestUtils.waitForCondition(
+                () -> throttle.isDone() || throttleThread.get().getState() == Thread.State.BLOCKED,
+                10000, "Throttle lookup did not reach the recording lock");
+            assertFalse(throttle.isDone(), "Throttle refresh must wait until recording releases the metric lock");
+
+            finishRecording.countDown();
+            recording.get(10, TimeUnit.SECONDS);
+            // The exception observed 100 units over 2.5 s against a 10-unit/s quota: (40 - 10) / 10 = 3.
+            // After the concurrent update, the window is 1.5 s (rotation) or 2.5 s (expiration cleanup).
+            assertEquals(expectedThrottleTimeMs, throttle.get(10, TimeUnit.SECONDS).intValue());
+        } finally {
+            finishRecording.countDown();
+            executor.shutdownNow();
+            try {
+                assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+            } finally {
+                quotaManager.shutdown();
+            }
+        }
     }
 
     private void testQuotaParsing(ClientQuotaManagerConfig config, UserClient client1, UserClient client2, UserClient randomClient, UserClient defaultConfigClient) {

@@ -734,4 +734,17 @@ For a detailed description of spotbugs bug categories, see https://spotbugs.read
         <Bug pattern="AT_NONATOMIC_64BIT_PRIMITIVE"/>
     </Match>
 
+    <Match>
+        <!-- SampledStat's mutable fields are accessed under the external metric lock or by a
+             thread-confined caller. Only the volatile reference to an immutable WindowSnapshot
+             is read without that lock; snapshot readers do not access these mutable fields. -->
+        <Class name="org.apache.kafka.common.metrics.stats.SampledStat"/>
+        <Or>
+            <Field name="current"/>
+            <Field name="oldestLastEventMs"/>
+            <Field name="timeWindowMs"/>
+        </Or>
+        <Bug pattern="AT_NONATOMIC_64BIT_PRIMITIVE,AT_NONATOMIC_OPERATIONS_ON_SHARED_VARIABLE"/>
+    </Match>
+
 </FindBugsFilter>

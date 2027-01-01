@@ -81,9 +81,16 @@ public class Rate implements MeasurableStat {
     }
 
     public long windowSize(MetricConfig config, long now) {
+        long snapshotWindowMs = RateWindow.tryWindowSize(this, config, now);
+        if (snapshotWindowMs > 0)
+            return snapshotWindowMs;
+
         // purge old samples before we compute the window size
         stat.purgeObsoleteSamples(config, now);
+        return windowSize(config, now, stat.oldest(now).startTimeMs);
+    }
 
+    long windowSize(MetricConfig config, long now, long oldestStartTimeMs) {
         /*
          * Here we check the total amount of time elapsed since the oldest non-obsolete window.
          * This give the total windowSize of the batch which is the time used for Rate computation.
@@ -98,7 +105,7 @@ public class Rate implements MeasurableStat {
          * Note also, that totalElapsedTimeMs can be larger than the monitored window size,
          * if the oldest sample started before the window while overlapping it.
          */
-        long totalElapsedTimeMs = now - stat.oldest(now).startTimeMs;
+        long totalElapsedTimeMs = now - oldestStartTimeMs;
         // If explicit time window is provided, use that instead of the config value.
         long windowMs = timeWindowMs > 0 ? timeWindowMs : config.timeWindowMs();
         // Check how many full windows of data we have currently retained

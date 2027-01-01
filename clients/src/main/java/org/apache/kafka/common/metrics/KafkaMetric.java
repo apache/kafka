@@ -20,6 +20,7 @@ import org.apache.kafka.common.Metric;
 import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.annotation.InterfaceAudience;
 import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
+import org.apache.kafka.common.metrics.stats.Rate;
 import org.apache.kafka.common.utils.Time;
 
 import java.util.Objects;
@@ -115,6 +116,15 @@ public final class KafkaMetric implements Metric {
                 return ((Measurable) metricValueProvider).measure(config, timeMs);
             else
                 return 0;
+        }
+    }
+
+    long windowSize(long timeMs) {
+        synchronized (lock) {
+            if (!(metricValueProvider instanceof Rate))
+                throw new IllegalArgumentException("Metric " + metricName + " is not a Rate metric");
+
+            return ((Rate) metricValueProvider).windowSize(config, timeMs);
         }
     }
 
