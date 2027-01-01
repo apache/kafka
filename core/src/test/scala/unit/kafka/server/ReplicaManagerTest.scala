@@ -36,6 +36,8 @@ import org.apache.kafka.common.config.TopicConfig
 import org.apache.kafka.common.errors.InvalidPidMappingException
 import org.apache.kafka.common.internals.Topic
 import org.apache.kafka.common.message.{DeleteRecordsResponseData, FetchResponseData, ShareFetchResponseData}
+import org.apache.kafka.common.message.ListOffsetsRequestData.{ListOffsetsPartition, ListOffsetsTopic}
+import org.apache.kafka.common.message.ListOffsetsResponseData.ListOffsetsPartitionResponse
 import org.apache.kafka.common.message.OffsetForLeaderEpochResponseData.EpochEndOffset
 import org.apache.kafka.common.metadata.{PartitionChangeRecord, PartitionRecord, RemoveTopicRecord, TopicRecord}
 import org.apache.kafka.common.metrics.Metrics
@@ -85,7 +87,7 @@ import org.apache.kafka.server.util.timer.{MockTimer, SystemTimer}
 import org.apache.kafka.server.util.{MockScheduler, MockTime, Scheduler}
 import org.apache.kafka.storage.internals.checkpoint.LazyOffsetCheckpoints
 import org.apache.kafka.storage.internals.epoch.LeaderEpochFileCache
-import org.apache.kafka.storage.internals.log.{AppendOrigin, CleanerConfig, FetchDataInfo, LocalLog, LogAppendInfo, LogConfig, LogDirFailureChannel, LogLoader, LogManager, LogOffsetMetadata, LogOffsetSnapshot, LogOffsetsListener, LogReadResult, LogSegments, ProducerStateManager, ProducerStateManagerConfig, RemoteLogReadResult, RemoteStorageFetchInfo, UnifiedLog, VerificationGuard}
+import org.apache.kafka.storage.internals.log.{AppendOrigin, AsyncOffsetReadFutureHolder, CleanerConfig, FetchDataInfo, LocalLog, LogAppendInfo, LogConfig, LogDirFailureChannel, LogLoader, LogManager, LogOffsetMetadata, LogOffsetSnapshot, LogOffsetsListener, LogReadResult, LogSegments, OffsetResultHolder, ProducerStateManager, ProducerStateManagerConfig, RemoteLogReadResult, RemoteStorageFetchInfo, UnifiedLog, VerificationGuard}
 import org.apache.kafka.storage.log.metrics.BrokerTopicStats
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.{AfterAll, AfterEach, BeforeEach, Test}
@@ -102,7 +104,7 @@ import java.net.InetAddress
 import java.nio.file.{Files, Paths}
 import java.util
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference}
-import java.util.concurrent.{Callable, CompletableFuture, ConcurrentHashMap, CountDownLatch, Future, TimeUnit}
+import java.util.concurrent.{Callable, CompletableFuture, ConcurrentHashMap, CountDownLatch, Future, RejectedExecutionException, TimeUnit}
 import java.util.function.{BiConsumer, Consumer}
 import java.util.stream.IntStream
 import java.util.{Collections, Optional, OptionalLong, Properties}
@@ -3469,6 +3471,49 @@ class ReplicaManagerTest {
         assertEquals(startOffset, remoteStorageFetchInfo.fetchInfo.logStartOffset)
         assertEquals(leaderEpoch, remoteStorageFetchInfo.fetchInfo.currentLeaderEpoch.get())
       }
+    } finally {
+      replicaManager.shutdown(checkpointHW = false)
+    }
+  }
+
+  @Test
+  def testFetchOffsetWhenRemoteLogReaderRejectsTask(): Unit = {
+    val tp0 = new TopicPartition(topic, 0)
+    val tp1 = new TopicPartition(topic, 1)
+    val replicaManager = setupReplicaManagerWithMockedPurgatories(new MockTimer(time), enableRemoteStorage = true)
+    try {
+      Seq(tp0, tp1).foreach { tp =>
+        val delta = createLeaderDelta(topicId, tp, 0)
+        replicaManager.applyDelta(delta, imageFromTopics(delta.apply()))
+        // The remote storage is searched only when the log is not empty.
+        appendRecords(replicaManager, tp, MemoryRecords.withRecords(Compression.NONE, new SimpleRecord("message".getBytes)))
+      }
+
+      // The task of tp0 is accepted, while the task of tp1 is rejected since the task queue is full.
+      val found = new FileRecords.TimestampAndOffset(0L, 0L, Optional.empty[Integer]())
+      when(mockRemoteLogManager.asyncOffsetRead(ArgumentMatchers.eq(tp0), anyLong(), anyLong(), any(), any()))
+        .thenReturn(new AsyncOffsetReadFutureHolder(
+          CompletableFuture.completedFuture[Void](null),
+          CompletableFuture.completedFuture(new OffsetResultHolder.FileRecordsOrError(Optional.empty(), Optional.of(found)))))
+      when(mockRemoteLogManager.asyncOffsetRead(ArgumentMatchers.eq(tp1), anyLong(), anyLong(), any(), any()))
+        .thenThrow(new RejectedExecutionException("The task queue is full"))
+
+      val errors = mutable.Map[Int, Errors]()
+      replicaManager.fetchOffset(
+        topics = Seq(new ListOffsetsTopic().setName(topic).setPartitions(Seq(tp0, tp1).map(tp =>
+          new ListOffsetsPartition().setPartitionIndex(tp.partition).setTimestamp(0L)).asJava)),
+        duplicatePartitions = Set.empty,
+        isolationLevel = IsolationLevel.READ_UNCOMMITTED,
+        replicaId = ListOffsetsRequest.CONSUMER_REPLICA_ID,
+        clientId = "client",
+        correlationId = 0,
+        version = ApiKeys.LIST_OFFSETS.latestVersion,
+        buildErrorResponse = (error, partition) =>
+          new ListOffsetsPartitionResponse().setPartitionIndex(partition.partitionIndex).setErrorCode(error.code),
+        responseCallback = _.forEach(_.partitions.forEach(p => errors += p.partitionIndex -> Errors.forCode(p.errorCode))))
+
+      // The rejected partition gets a retriable error and does not fail the other partition.
+      assertEquals(Map(0 -> Errors.NONE, 1 -> Errors.REQUEST_TIMED_OUT), errors)
     } finally {
       replicaManager.shutdown(checkpointHW = false)
     }
