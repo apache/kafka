@@ -731,7 +731,7 @@ class TransactionStateManagerTest {
     transactionManager.putTransactionStateIfNotExists(txnMetadata1)
 
     prepareForTxnMessageAppend(Errors.NONE)
-    expectedError = Errors.INVALID_PRODUCER_EPOCH
+    expectedError = Errors.NOT_COORDINATOR
 
     val newMetadata = txnMetadata1.prepareAddPartitions(util.Set.of(new TopicPartition("topic1", 0),
       new TopicPartition("topic1", 1)), time.milliseconds(), TV_0)
@@ -739,9 +739,29 @@ class TransactionStateManagerTest {
     // modify the cache while trying to append the new metadata
     txnMetadata1.pendingState(util.Optional.empty())
 
-    // append the new metadata into log
-    assertThrows(classOf[IllegalStateException], () => transactionManager.appendTransactionToLog(transactionalId1,
-      coordinatorEpoch = 10, newMetadata, assertCallback,  requestLocal = RequestLocal.withThreadConfinedCaching))
+    // append the new metadata into log, the callback should get an error instead of an exception
+    transactionManager.appendTransactionToLog(transactionalId1,
+      coordinatorEpoch = 10, newMetadata, assertCallback,  requestLocal = RequestLocal.withThreadConfinedCaching)
+    assertTrue(txnMetadata1.pendingState.isEmpty)
+  }
+
+  @Test
+  def testAppendTransactionToLogFailureDoesNotResetNewerPendingState(): Unit = {
+    transactionManager.addLoadedTransactionsToCache(partitionId, coordinatorEpoch, new ConcurrentHashMap[String, TransactionMetadata]())
+    transactionManager.putTransactionStateIfNotExists(txnMetadata1)
+
+    prepareForTxnMessageAppend(Errors.MESSAGE_TOO_LARGE)
+    expectedError = Errors.UNKNOWN_SERVER_ERROR
+
+    val newMetadata = txnMetadata1.prepareAddPartitions(util.Set.of(new TopicPartition("topic1", 0),
+      new TopicPartition("topic1", 1)), time.milliseconds(), TV_0)
+
+    // a newer transition replaces the pending state while the append is in flight
+    txnMetadata1.pendingState(util.Optional.of(TransactionState.PREPARE_COMMIT))
+
+    transactionManager.appendTransactionToLog(transactionalId1,
+      coordinatorEpoch = 10, newMetadata, assertCallback, requestLocal = RequestLocal.withThreadConfinedCaching)
+    assertEquals(util.Optional.of(TransactionState.PREPARE_COMMIT), txnMetadata1.pendingState)
   }
 
   @Test
