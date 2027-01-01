@@ -650,6 +650,8 @@ org.apache.kafka.tools.TopicCommandTest:
 - testCreateAlterTopicWithRackAware
 - testCreatePartitionsDoesNotRetryThrottlingQuotaExceededException
 - testCreateTopicDoesNotRetryThrottlingQuotaExceededException
+- testCreateTopicRejectsInvalidConfig
+- testCreateTopicWithEmptyConfigValue
 - testCreateWhenAlreadyExists
 - testCreateWhenAlreadyExistsWithIfNotExists
 - testCreateWithAssignmentAndPartitionCount
