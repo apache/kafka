@@ -270,7 +270,8 @@ public class SharePartition implements AutoCloseable {
 
     /**
      * The redelivery delay timer tasks which have been scheduled and have not expired yet. The tasks are
-     * cancelled when the share partition is fenced or closed. Guarded by the write lock.
+     * cancelled when the share partition is fenced or closed, or once all of their records are archived.
+     * Guarded by the write lock.
      */
     private final Set<RedeliveryDelayTimerTask> pendingRedeliveryDelays;
 
