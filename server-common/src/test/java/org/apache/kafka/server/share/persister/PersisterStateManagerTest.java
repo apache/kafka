@@ -113,7 +113,7 @@ class PersisterStateManagerTest {
     private static final short LATEST_FIND_COORDINATOR_REQUEST_HEADER_VERSION =
         ApiKeys.FIND_COORDINATOR.requestHeaderVersion(ApiKeys.FIND_COORDINATOR.latestVersion());
 
-    private static class PersisterStateManagerBuilder {
+    static class PersisterStateManagerBuilder {
 
         private KafkaClient client = CLIENT;
         private Time time = MOCK_TIME;
@@ -126,7 +126,7 @@ class PersisterStateManagerTest {
             return this;
         }
 
-        private PersisterStateManagerBuilder withCacheHelper(ShareCoordinatorMetadataCacheHelper cacheHelper) {
+        PersisterStateManagerBuilder withCacheHelper(ShareCoordinatorMetadataCacheHelper cacheHelper) {
             this.cacheHelper = cacheHelper;
             return this;
         }
@@ -281,11 +281,11 @@ class PersisterStateManagerTest {
         };
     }
 
-    private ShareCoordinatorMetadataCacheHelper getCoordinatorCacheHelper(Node coordinatorNode) {
+    static ShareCoordinatorMetadataCacheHelper getCoordinatorCacheHelper(Node coordinatorNode) {
         return getCoordinatorCacheHelper(coordinatorNode, () -> LATEST_REQUEST_HEADER_VERSION);
     }
 
-    private ShareCoordinatorMetadataCacheHelper getCoordinatorCacheHelper(Node coordinatorNode, IntSupplier requestHeaderVersion) {
+    static ShareCoordinatorMetadataCacheHelper getCoordinatorCacheHelper(Node coordinatorNode, IntSupplier requestHeaderVersion) {
         return new ShareCoordinatorMetadataCacheHelper() {
             @Override
             public boolean containsTopic(String topic) {
@@ -1751,7 +1751,7 @@ class PersisterStateManagerTest {
     private static final Uuid STATE_INCARNATION_ID = Uuid.randomUuid();
     private static final Uuid WRITER_GENERATION = Uuid.randomUuid();
 
-    private static WriteShareGroupStateRequestData.PartitionData fencedWrite(int partition) {
+    static WriteShareGroupStateRequestData.PartitionData fencedWrite(int partition) {
         return new WriteShareGroupStateRequestData.PartitionData()
             .setPartition(partition)
             .setStateEpoch(1)
@@ -1764,24 +1764,24 @@ class PersisterStateManagerTest {
                 .setFirstOffset(5).setLastOffset(9).setDeliveryCount((short) 1).setDeliveryState((byte) 2)));
     }
 
-    private static RequestAndCompletionHandler onlyRequest(Collection<RequestAndCompletionHandler> requests) {
+    static RequestAndCompletionHandler onlyRequest(Collection<RequestAndCompletionHandler> requests) {
         assertEquals(1, requests.size());
         return requests.iterator().next();
     }
 
-    private static List<WriteShareGroupStateRequestData.PartitionData> writtenPartitions(RequestAndCompletionHandler request) {
+    static List<WriteShareGroupStateRequestData.PartitionData> writtenPartitions(RequestAndCompletionHandler request) {
         assertEquals(3, request.request.oldestAllowedVersion());
         return ((WriteShareGroupStateRequest) request.request.build()).data().topics().get(0).partitions();
     }
 
-    private static WriteShareGroupStateResponseData.PartitionResult writePartitionResult(int partition, Errors error) {
+    static WriteShareGroupStateResponseData.PartitionResult writePartitionResult(int partition, Errors error) {
         return new WriteShareGroupStateResponseData.PartitionResult()
             .setPartition(partition)
             .setErrorCode(error.code())
             .setErrorMessage(error.message());
     }
 
-    private static WriteShareGroupStateResponseData.WriteStateResult writeStateResult(
+    static WriteShareGroupStateResponseData.WriteStateResult writeStateResult(
         Uuid topicId,
         WriteShareGroupStateResponseData.PartitionResult... partitions
     ) {
@@ -1790,7 +1790,7 @@ class PersisterStateManagerTest {
             .setPartitions(List.of(partitions));
     }
 
-    private static ClientResponse writeStateClientResponse(WriteShareGroupStateResponseData data) {
+    static ClientResponse writeStateClientResponse(WriteShareGroupStateResponseData data) {
         return new ClientResponse(
             new RequestHeader(ApiKeys.WRITE_SHARE_GROUP_STATE, ApiKeys.WRITE_SHARE_GROUP_STATE.latestVersion(), "client-id", 0),
             null,

@@ -278,6 +278,35 @@ class ShareCoordinatorServiceTest {
     }
 
     @Test
+    public void testWritesOfOneSharePartitionGetTheirOwnResult() throws Exception {
+        CoordinatorRuntime<ShareCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
+        ShareCoordinatorService service = new ShareCoordinatorService(new LogContext(), ShareCoordinatorTestConfig.testConfig(), runtime,
+            new ShareCoordinatorMetrics(new Metrics()), Time.SYSTEM, mock(Timer.class), mock(PartitionWriter.class));
+        service.startup(() -> 1);
+        Uuid topicId = Uuid.randomUuid();
+        when(runtime.scheduleWriteOperation(eq("write-share-group-state"), any(), any()))
+            .thenReturn(CompletableFuture.completedFuture(writeResult(topicId, Errors.FENCED_STATE_EPOCH)))
+            .thenReturn(CompletableFuture.completedFuture(writeResult(topicId, Errors.NONE)));
+
+        WriteShareGroupStateResponseData response = service.writeState(null, new WriteShareGroupStateRequestData()
+            .setGroupId("group1")
+            .setTopics(List.of(new WriteShareGroupStateRequestData.WriteStateData()
+                .setTopicId(topicId)
+                .setPartitions(List.of(
+                    new WriteShareGroupStateRequestData.PartitionData().setPartition(0),
+                    new WriteShareGroupStateRequestData.PartitionData().setPartition(0)))))).get(5, TimeUnit.SECONDS);
+
+        assertEquals(List.of(Errors.FENCED_STATE_EPOCH.code(), Errors.NONE.code()), response.results().get(0).partitions().stream()
+            .map(WriteShareGroupStateResponseData.PartitionResult::errorCode).toList());
+    }
+
+    private static WriteShareGroupStateResponseData writeResult(Uuid topicId, Errors error) {
+        return new WriteShareGroupStateResponseData().setResults(List.of(new WriteShareGroupStateResponseData.WriteStateResult()
+            .setTopicId(topicId)
+            .setPartitions(List.of(new WriteShareGroupStateResponseData.PartitionResult().setPartition(0).setErrorCode(error.code())))));
+    }
+
+    @Test
     public void testWriteStateSuccess() throws ExecutionException, InterruptedException, TimeoutException {
         CoordinatorRuntime<ShareCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
         Metrics metrics = new Metrics();

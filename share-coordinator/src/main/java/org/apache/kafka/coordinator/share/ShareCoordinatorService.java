@@ -553,12 +553,13 @@ public class ShareCoordinatorService implements ShareCoordinator {
         // the writeState method in ShareCoordinatorShard expects a single key in the request. Hence, we will
         // be looping over the keys below and constructing new WriteShareGroupStateRequestData objects to pass
         // onto the shard method.
-        Map<Uuid, Map<Integer, CompletableFuture<WriteShareGroupStateResponseData>>> futureMap = new HashMap<>();
+        // A request can hold several writes for the same share partition, each one gets its own result.
+        Map<Uuid, List<CompletableFuture<WriteShareGroupStateResponseData>>> futureMap = new HashMap<>();
         long startTimeMs = time.hiResClockMs();
 
         request.topics().forEach(topicData -> {
-            Map<Integer, CompletableFuture<WriteShareGroupStateResponseData>> partitionFut =
-                futureMap.computeIfAbsent(topicData.topicId(), k -> new HashMap<>());
+            List<CompletableFuture<WriteShareGroupStateResponseData>> partitionFut =
+                futureMap.computeIfAbsent(topicData.topicId(), k -> new ArrayList<>());
             topicData.partitions().forEach(
                 partitionData -> {
                     WriteShareGroupStateRequestData partitionRequest = new WriteShareGroupStateRequestData()
@@ -581,23 +582,22 @@ public class ShareCoordinatorService implements ShareCoordinator {
                             ),
                             log
                         ));
-                    partitionFut.put(partitionData.partition(), future);
+                    partitionFut.add(future);
                 });
         });
 
         // Combine all futures into a single CompletableFuture<Void>.
         CompletableFuture<Void> combinedFuture = CompletableFuture.allOf(futureMap.values().stream()
-            .flatMap(partMap -> partMap.values().stream()).toArray(CompletableFuture[]::new));
+            .flatMap(List::stream).toArray(CompletableFuture[]::new));
 
-        // topicId -> {partitionId -> responseFuture}
+        // topicId -> [responseFuture]
         return combinedFuture.thenApply(v -> {
             List<WriteShareGroupStateResponseData.WriteStateResult> writeStateResults = new ArrayList<>(futureMap.size());
             futureMap.forEach(
                 (topicId, topicEntry) -> {
                     List<WriteShareGroupStateResponseData.PartitionResult> partitionResults = new ArrayList<>(topicEntry.size());
                     topicEntry.forEach(
-                        // Map of partition id -> responses from api.
-                        (partitionId, responseFut) -> {
+                        responseFut -> {
                             // This is the future returned by runtime.scheduleWriteOperation which returns when the
                             // operation has completed including error information. When this line executes, the future
                             // should be complete as we used CompletableFuture::allOf to get a combined future from

@@ -64,8 +64,10 @@ import org.apache.kafka.server.util.timer.TimerTask;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
@@ -195,14 +197,15 @@ public class PersisterStateManager {
     /**
      * Demultiplexes a combined RPC response into topicId -> partition -> per-partition result, so that
      * each handler of a coalesced request finds its own slice in O(1) rather than rescanning the whole
-     * response (which costs O(N) per handler, hence O(N^2) per batch).
+     * response (which costs O(N) per handler, hence O(N^2) per batch). A request can hold several entries for
+     * one partition. The results have the order of the request, so each handler takes the next one.
      *
      * @param <P> per-partition result type of the RPC, e.g. {@link WriteShareGroupStateResponseData.PartitionResult}
      */
     static final class PartitionResultIndex<P> {
-        private final Map<Uuid, Map<Integer, P>> index;
+        private final Map<Uuid, Map<Integer, Deque<P>>> index;
 
-        private PartitionResultIndex(Map<Uuid, Map<Integer, P>> index) {
+        private PartitionResultIndex(Map<Uuid, Map<Integer, Deque<P>>> index) {
             this.index = index;
         }
 
@@ -220,19 +223,22 @@ public class PersisterStateManager {
             Function<T, List<P>> partitions,
             ToIntFunction<P> partition
         ) {
-            Map<Uuid, Map<Integer, P>> index = new HashMap<>();
+            Map<Uuid, Map<Integer, Deque<P>>> index = new HashMap<>();
             for (T result : results) {
-                Map<Integer, P> byPartition = index.computeIfAbsent(topicId.apply(result), t -> new HashMap<>());
+                Map<Integer, Deque<P>> byPartition = index.computeIfAbsent(topicId.apply(result), t -> new HashMap<>());
                 for (P p : partitions.apply(result)) {
-                    byPartition.put(partition.applyAsInt(p), p);
+                    byPartition.computeIfAbsent(partition.applyAsInt(p), ignored -> new ArrayDeque<>(1)).add(p);
                 }
             }
             return new PartitionResultIndex<>(index);
         }
 
         P get(SharePartitionKey key) {
-            Map<Integer, P> byPartition = index.get(key.topicId());
-            return byPartition == null ? null : byPartition.get(key.partition());
+            Map<Integer, Deque<P>> byPartition = index.get(key.topicId());
+            Deque<P> partitionResults = byPartition == null ? null : byPartition.get(key.partition());
+            if (partitionResults == null) return null;
+            // Older brokers return one result for all entries of a partition.
+            return partitionResults.size() > 1 ? partitionResults.poll() : partitionResults.peek();
         }
     }
 
@@ -1716,6 +1722,17 @@ public class PersisterStateManager {
                     // useful for tests and
                     // other RPCs which might not be batchable
                     if (!handler.isBatchable()) {
+                        // Earlier writes of the same share partition must reach the coordinator first.
+                        List<PersisterStateManagerHandler> earlierWrites = removeWaitingWrites(handler);
+                        if (!earlierWrites.isEmpty()) {
+                            requests.add(new RequestAndCompletionHandler(
+                                time.milliseconds(),
+                                handler.coordinatorNode,
+                                RequestCoalescerHelper.coalesceRequests(handler.partitionKey().groupId(), RPCType.WRITE,
+                                    earlierWrites, cacheHelper.requestHeaderVersion()),
+                                response -> completeCombinedRequest(earlierWrites, response)
+                            ));
+                        }
                         requests.add(new RequestAndCompletionHandler(
                             time.milliseconds(),
                             handler.coordinatorNode,
@@ -1771,15 +1788,7 @@ public class PersisterStateManager {
                                             oldVal.remove(coordNode);
                                             return oldVal;
                                         });
-                                        // Demux the combined response once and share it across the handlers
-                                        // which composed the combined request (KAFKA-20803).
-                                        if (!handlersPerGroup.isEmpty()) {
-                                            PartitionResultIndex<?> sharedResultIndex = handlersPerGroup.get(0).buildResultIndex(response);
-                                            handlersPerGroup.forEach(handler1 -> {
-                                                handler1.sharedResultIndex = sharedResultIndex;
-                                                handler1.onComplete(response);
-                                            });
-                                        }
+                                        completeCombinedRequest(handlersPerGroup, response);
                                         wakeup();
                                     }));
                                 sending.computeIfAbsent(rpcType, key -> new HashSet<>()).add(coordNode);
@@ -1799,6 +1808,35 @@ public class PersisterStateManager {
             } // close of synchronized context
 
             return requests;
+        }
+
+        private List<PersisterStateManagerHandler> removeWaitingWrites(PersisterStateManagerHandler handler) {
+            if (handler.rpcType() != RPCType.WRITE) return List.of();
+            synchronized (nodeMapLock) {
+                Map<RPCType, Map<String, List<PersisterStateManagerHandler>>> waitingByType = nodeRPCMap.get(handler.coordinatorNode);
+                Map<String, List<PersisterStateManagerHandler>> waitingByGroup = waitingByType == null ? null : waitingByType.get(RPCType.WRITE);
+                String groupId = handler.partitionKey().groupId();
+                List<PersisterStateManagerHandler> waiting = waitingByGroup == null ? null : waitingByGroup.get(groupId);
+                if (waiting == null) return List.of();
+                List<PersisterStateManagerHandler> removed = waiting.stream()
+                    .filter(write -> write.partitionKey().equals(handler.partitionKey())).toList();
+                waiting.removeAll(removed);
+                // A request without partitions must not be sent.
+                if (waiting.isEmpty()) waitingByGroup.remove(groupId);
+                return removed;
+            }
+        }
+
+        private void completeCombinedRequest(List<PersisterStateManagerHandler> handlers, ClientResponse response) {
+            // Demux the combined response once and share it across the handlers
+            // which composed the combined request (KAFKA-20803).
+            if (!handlers.isEmpty()) {
+                PartitionResultIndex<?> sharedResultIndex = handlers.get(0).buildResultIndex(response);
+                handlers.forEach(handler -> {
+                    handler.sharedResultIndex = sharedResultIndex;
+                    handler.onComplete(response);
+                });
+            }
         }
 
         public void enqueue(PersisterStateManagerHandler handler) {
