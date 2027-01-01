@@ -112,16 +112,17 @@ class OffsetFetcherUtils {
         Map<TopicPartition, OffsetFetcherUtils.ListOffsetData> fetchedOffsets = new HashMap<>();
         Set<TopicPartition> partitionsToRetry = new HashSet<>();
         Set<String> unauthorizedTopics = new HashSet<>();
+        Map<String, Uuid> currentTopicIds = metadata.topicIds();
 
         for (ListOffsetsResponseData.ListOffsetsTopicResponse topic : listOffsetsResponse.topics()) {
             String topicName = topic.name();
-            if (topic.topicId() != null && !Uuid.ZERO_UUID.equals(topic.topicId())) {
+            if (!Uuid.ZERO_UUID.equals(topic.topicId())) {
                 topicName = topicNamesById.get(topic.topicId());
                 if (topicName == null) {
-                    log.warn("Ignoring ListOffsets response for topic ID {} which was not in the request", topic.topicId());
+                    log.warn("ListOffsets response includes unknown topic ID {}", topic.topicId());
                     continue;
                 }
-                Uuid currentTopicId = metadata.topicIds().get(topicName);
+                Uuid currentTopicId = currentTopicIds.get(topicName);
                 if (currentTopicId != null && !currentTopicId.equals(topic.topicId())) {
                     // The topic was recreated, so the offsets belong to the old topic.
                     log.debug("Topic {} has a new topic ID {}, retrying the ListOffsets request for topic ID {}",

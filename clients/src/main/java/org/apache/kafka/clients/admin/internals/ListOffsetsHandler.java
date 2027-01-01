@@ -86,7 +86,7 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
     @Override
     ListOffsetsRequest.Builder buildBatchedRequest(int brokerId, Set<TopicPartition> keys) {
         Map<String, Uuid> topicIds = ListOffsetsRequest.topicIdsIfAllKnown(keys, partitionLeaderCache::topicId);
-        topicIds.forEach((name, id) -> topicNamesById.put(id, name));
+        topicNamesById.putAll(ListOffsetsRequest.topicNamesById(topicIds));
         Map<String, ListOffsetsTopic> topicsByName = new HashMap<>();
         for (TopicPartition topicPartition : keys) {
             ListOffsetsTopic topic = topicsByName.computeIfAbsent(
@@ -192,6 +192,8 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
         List<TopicPartition> unmapped,
         Set<TopicPartition> retriable
     ) {
+        // UNKNOWN_TOPIC_ID means that the cached topic ID is stale, so look up the metadata again. INCONSISTENT_TOPIC_ID
+        // means that the broker knows the topic ID but its log has not caught up, so it is retried on the same broker.
         if (error == Errors.NOT_LEADER_OR_FOLLOWER || error == Errors.LEADER_NOT_AVAILABLE || error == Errors.UNKNOWN_TOPIC_ID) {
             log.debug(
                 "ListOffsets lookup request for topic partition {} will be retried due to invalid leader metadata {}",
