@@ -19,7 +19,20 @@ package org.apache.kafka.storage.internals.log;
 import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.common.requests.FetchRequest;
 import org.apache.kafka.server.storage.log.FetchIsolation;
+import org.apache.kafka.server.storage.log.RemoteFetchRequester;
 
+import java.util.Optional;
+
+/**
+ * @param requester who issued the fetch, used to attribute remote fetch metrics. Empty if unknown,
+ *                  e.g. for fetches issued by followers or by the broker itself.
+ */
 public record RemoteStorageFetchInfo(int fetchMaxBytes, boolean minOneMessage, TopicIdPartition topicIdPartition,
-                                     FetchRequest.PartitionData fetchInfo, FetchIsolation fetchIsolation) {
+                                     FetchRequest.PartitionData fetchInfo, FetchIsolation fetchIsolation,
+                                     Optional<RemoteFetchRequester> requester) {
+
+    public RemoteStorageFetchInfo(int fetchMaxBytes, boolean minOneMessage, TopicIdPartition topicIdPartition,
+                                  FetchRequest.PartitionData fetchInfo, FetchIsolation fetchIsolation) {
+        this(fetchMaxBytes, minOneMessage, topicIdPartition, fetchInfo, fetchIsolation, Optional.empty());
+    }
 }

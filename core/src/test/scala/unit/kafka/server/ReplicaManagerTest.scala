@@ -76,7 +76,7 @@ import org.apache.kafka.server.partition.AlterPartitionManager
 import org.apache.kafka.server.share.SharePartitionKey
 import org.apache.kafka.server.share.fetch.{DelayedShareFetchGroupKey, DelayedShareFetchKey, ShareFetch}
 import org.apache.kafka.server.share.metrics.ShareGroupMetrics
-import org.apache.kafka.server.storage.log.{FetchIsolation, FetchParams, FetchPartitionData}
+import org.apache.kafka.server.storage.log.{FetchIsolation, FetchParams, FetchPartitionData, RemoteFetchRequester}
 import org.apache.kafka.server.transaction.AddPartitionsToTxnManager
 import org.apache.kafka.server.transaction.AddPartitionsToTxnManager.TransactionSupportedOperation
 import org.apache.kafka.server.transaction.AddPartitionsToTxnManager.TransactionSupportedOperation.{ADD_PARTITION, GENERIC_ERROR_SUPPORTED}
@@ -3440,7 +3440,12 @@ class ReplicaManagerTest {
       val leaderMetadataImage = imageFromTopics(delta.apply())
       replicaManager.applyDelta(delta, leaderMetadataImage)
 
-      val params = new FetchParams(replicaId, 1, 1000, 10, 100, FetchIsolation.LOG_END, Optional.empty)
+      val clientMetadata = if (isFromFollower) Optional.empty[ClientMetadata]() else Optional.of[ClientMetadata](
+        new DefaultClientMetadata("rack-a", "client-id", InetAddress.getByName("localhost"), new KafkaPrincipal(KafkaPrincipal.USER_TYPE, "alice"), "default"))
+      // The requester is set for consumer fetches even when clientMetadata is empty (Fetch v4-10)
+      val requester = if (isFromFollower) Optional.empty[RemoteFetchRequester]() else Optional.of(
+        new RemoteFetchRequester(new KafkaPrincipal(KafkaPrincipal.USER_TYPE, "alice"), "client-id"))
+      val params = new FetchParams(replicaId, 1, 1000, 10, 100, FetchIsolation.LOG_END, clientMetadata, false, requester)
       val fetchOffset = 1
 
       def fetchCallback(responseStatus: Seq[(TopicIdPartition, FetchPartitionData)]): Unit = {
@@ -3468,6 +3473,7 @@ class ReplicaManagerTest {
         assertEquals(topicId, remoteStorageFetchInfo.fetchInfo.topicId)
         assertEquals(startOffset, remoteStorageFetchInfo.fetchInfo.logStartOffset)
         assertEquals(leaderEpoch, remoteStorageFetchInfo.fetchInfo.currentLeaderEpoch.get())
+        assertEquals(requester, remoteStorageFetchInfo.requester)
       }
     } finally {
       replicaManager.shutdown(checkpointHW = false)

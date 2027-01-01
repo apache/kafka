@@ -78,6 +78,15 @@ public class RemoteLogManagerConfigTest {
     }
 
     @Test
+    public void testRemoteFetchPrincipalMetricsTtlHasAMinimum() {
+        long min = RemoteLogManagerConfig.MIN_REMOTE_FETCH_PRINCIPAL_METRICS_TTL_MS;
+        assertThrows(ConfigException.class, () -> new RLMTestConfig(
+            Map.of(RemoteLogManagerConfig.REMOTE_FETCH_PRINCIPAL_METRICS_TTL_MS_PROP, min - 1)).remoteLogManagerConfig());
+        assertEquals(min, new RLMTestConfig(
+            Map.of(RemoteLogManagerConfig.REMOTE_FETCH_PRINCIPAL_METRICS_TTL_MS_PROP, min)).remoteLogManagerConfig().remoteFetchPrincipalMetricsTtlMs());
+    }
+
+    @Test
     public void testRemoteLogManagerFollowerThreadPoolSize() {
         Map<String, Object> props = Map.of(
                 RemoteLogManagerConfig.REMOTE_LOG_MANAGER_THREAD_POOL_SIZE_PROP, 1,

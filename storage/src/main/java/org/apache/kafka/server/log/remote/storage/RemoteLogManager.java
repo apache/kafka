@@ -163,6 +163,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
     private final Function<TopicPartition, Optional<UnifiedLog>> fetchLog;
     private final BiConsumer<TopicPartition, Long> updateRemoteLogStartOffset;
     private final BrokerTopicStats brokerTopicStats;
+    private final RemoteFetchPrincipalMetrics remoteFetchPrincipalMetrics;
     private final Metrics metrics;
 
     private final Plugin<RemoteStorageManager> remoteStorageManagerPlugin;
@@ -249,6 +250,10 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         copyQuotaMetrics = new RLMQuotaMetrics(metrics, "remote-copy-throttle-time", RemoteLogManager.class.getSimpleName(),
             "The %s time in millis remote copies was throttled by a broker", INACTIVE_SENSOR_EXPIRATION_TIME_SECONDS);
 
+        remoteFetchPrincipalMetrics = new RemoteFetchPrincipalMetrics(metrics, rlmConfig.remoteFetchPrincipalMetricsEnabled(),
+            rlmConfig.remoteFetchPrincipalMetricsTopicEnabled(), rlmConfig.remoteFetchPrincipalMetricsClientIdEnabled(),
+            rlmConfig.remoteFetchPrincipalMetricsTtlMs(), rlmConfig.remoteFetchPrincipalMetricsMaxKeys(), time);
+
         indexCache = new RemoteIndexCache(
             rlmConfig.remoteLogIndexFileCacheTotalSizeBytes(),
             rlmConfig.remoteLogIndexFileCacheTtlMs(),
@@ -285,6 +290,28 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
     public void updateCopyQuota(long quota) {
         LOGGER.info("Updating remote copy quota to {} bytes per second", quota);
         rlmCopyQuotaManager.updateQuota(new Quota(quota, true));
+    }
+
+    public void updateFetchPrincipalMetricsEnabled(boolean enabled) {
+        LOGGER.info("Updating remote fetch principal metrics enabled to {}", enabled);
+        remoteFetchPrincipalMetrics.setEnabled(enabled);
+    }
+
+    public void updateFetchPrincipalMetricsTtlMs(long ttlMs) {
+        LOGGER.info("Updating remote fetch principal metrics ttl to {} ms", ttlMs);
+        remoteFetchPrincipalMetrics.updateTtlMs(ttlMs);
+    }
+
+    public void updateFetchPrincipalMetricsMaxKeys(int maxKeys) {
+        LOGGER.info("Updating remote fetch principal metrics max keys to {}", maxKeys);
+        remoteFetchPrincipalMetrics.updateMaxKeys(maxKeys);
+    }
+
+    /**
+     * Records one remote fetch for the requester and returns the recorder to report the bytes of the same read to.
+     */
+    public RemoteFetchPrincipalMetrics.Recorder recordRemoteFetchRequest(RemoteStorageFetchInfo fetchInfo) {
+        return remoteFetchPrincipalMetrics.recordRequest(fetchInfo.topicIdPartition().topic(), fetchInfo.requester(), time.milliseconds());
     }
 
     public void updateFetchQuota(long quota) {
@@ -329,6 +356,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         remoteStorageReaderThreadPool.removeMetrics();
         Utils.closeQuietly(fetchQuotaMetrics, "fetchQuotaMetrics");
         Utils.closeQuietly(copyQuotaMetrics, "copyQuotaMetrics");
+        Utils.closeQuietly(remoteFetchPrincipalMetrics, "remoteFetchPrincipalMetrics");
     }
 
     // Visible for testing
