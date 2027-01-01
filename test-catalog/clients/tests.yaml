@@ -6317,6 +6317,10 @@ org.apache.kafka.common.utils.UtilsTest:
 - testRecursiveDelete
 - testRecursiveDeleteWithDeletedFile
 - testReplaceSuffix
+- testSplitMapping
+- testSplitMappingBlankPart
+- testSplitMappingInvalidPartCount
+- testSplitMappingTrailingSeparator
 - testToLogDateTimeFormat
 - testTryAll
 - testUnion

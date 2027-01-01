@@ -33,11 +33,14 @@ org.apache.kafka.connect.transforms.CastTest:
 - castWholeRecordValueWithSchemaInt8
 - castWholeRecordValueWithSchemaString
 - testCastVersionRetrievedFromAppInfoParser
+- testConfigBlankPartInMapping
 - testConfigEmpty
 - testConfigInvalidMap
 - testConfigInvalidSchemaType
 - testConfigInvalidTargetType
 - testConfigMixWholeAndFieldTransformation
+- testConfigTrailingSeparatorInMapping
+- testConfigTrailingSeparatorInWholeValueCast
 - testUnsupportedTargetType
 org.apache.kafka.connect.transforms.DropHeadersTest:
 - configRejectsEmptyList

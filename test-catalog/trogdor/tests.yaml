@@ -9,7 +9,6 @@ org.apache.kafka.trogdor.agent.AgentTest:
 - testAgentStartShutdown
 - testCreateExpiredWorkerIsNotScheduled
 - testDestroyWorkers
-- testKiboshFaults
 - testWorkerCompletions
 org.apache.kafka.trogdor.basic.BasicPlatformTest:
 - testCreateBasicPlatform
