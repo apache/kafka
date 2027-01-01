@@ -25,7 +25,6 @@ import java.io.BufferedWriter;
 import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 
@@ -109,7 +108,7 @@ public class MessageGeneratorTest {
         typeGenerator.registerMessageType(testResponseSpec);
         typeGenerator.generateAndWrite(new BufferedWriter(new StringWriter()));
 
-        testRequestSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+        testRequestSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                 "{",
                 "  \"apiKey\": 0,",
                 "  \"type\": \"request\",",
@@ -121,7 +120,7 @@ public class MessageGeneratorTest {
                 "    { \"name\": \"field1\", \"type\": \"int32\", \"versions\": \"0+\" }",
                 "  ]",
                 "}")), MessageSpec.class);
-        testResponseSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+        testResponseSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                 "{",
                 "  \"apiKey\": 0,",
                 "  \"type\": \"response\",",

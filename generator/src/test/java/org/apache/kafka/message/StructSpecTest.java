@@ -22,7 +22,7 @@ import com.fasterxml.jackson.databind.exc.ValueInstantiationException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-import java.util.Arrays;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -33,7 +33,7 @@ public class StructSpecTest {
     public void testNamesMustBeUnique() {
         assertEquals("In LeaderAndIsrRequest, field field1 has a duplicate name field1. All field names must be unique.",
             assertThrows(ValueInstantiationException.class,
-                () -> MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                () -> MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                     "{",
                     "  \"type\": \"request\",",
                     "  \"name\": \"LeaderAndIsrRequest\",",
@@ -52,7 +52,7 @@ public class StructSpecTest {
     public void testTagsMustBeUnique() {
         assertEquals("In LeaderAndIsrRequest, field field2 has a duplicate tag ID 0. All tags IDs must be unique.",
             assertThrows(ValueInstantiationException.class,
-                () -> MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                () -> MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                     "{",
                     "  \"type\": \"request\",",
                     "  \"name\": \"LeaderAndIsrRequest\",",

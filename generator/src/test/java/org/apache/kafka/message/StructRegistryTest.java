@@ -20,9 +20,8 @@ package org.apache.kafka.message;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -34,7 +33,7 @@ public class StructRegistryTest {
 
     @Test
     public void testCommonStructs() throws Exception {
-        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                 "{",
                 "  \"type\": \"request\",",
                 "  \"name\": \"LeaderAndIsrRequest\",",
@@ -58,7 +57,7 @@ public class StructRegistryTest {
                 "}")), MessageSpec.class);
         StructRegistry structRegistry = new StructRegistry();
         structRegistry.register(testMessageSpec);
-        assertEquals(Collections.singleton("TestCommonStruct"), structRegistry.commonStructNames());
+        assertEquals(Set.of("TestCommonStruct"), structRegistry.commonStructNames());
         assertFalse(structRegistry.isStructArrayWithKeys(testMessageSpec.fields().get(1)));
         assertFalse(structRegistry.isStructArrayWithKeys(testMessageSpec.fields().get(2)));
         assertTrue(structRegistry.commonStructs().hasNext());
@@ -67,7 +66,7 @@ public class StructRegistryTest {
 
     @Test
     public void testReSpecifiedCommonStructError() throws Exception {
-        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                 "{",
                 "  \"type\": \"request\",",
                 "  \"name\": \"LeaderAndIsrRequest\",",
@@ -99,7 +98,7 @@ public class StructRegistryTest {
 
     @Test
     public void testDuplicateCommonStructError() throws Exception {
-        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                 "{",
                 "  \"type\": \"request\",",
                 "  \"name\": \"LeaderAndIsrRequest\",",
@@ -129,7 +128,7 @@ public class StructRegistryTest {
 
     @Test
     public void testSingleStruct() throws Exception {
-        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                 "{",
                 "  \"type\": \"request\",",
                 "  \"name\": \"LeaderAndIsrRequest\",",

@@ -22,7 +22,7 @@ import org.junit.jupiter.api.Timeout;
 
 import java.io.BufferedWriter;
 import java.io.StringWriter;
-import java.util.Arrays;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -34,7 +34,7 @@ public class MessageDataGeneratorTest {
 
     @Test
     public void testNullDefaults() throws Exception {
-        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                 "{",
                 "  \"type\": \"request\",",
                 "  \"name\": \"FooBar\",",
@@ -56,7 +56,7 @@ public class MessageDataGeneratorTest {
 
     @Test
     public void testNullDefaultsWithDeprecatedVersions() throws Exception {
-        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                 "{",
                 "  \"type\": \"request\",",
                 "  \"name\": \"FooBar\",",
@@ -93,7 +93,7 @@ public class MessageDataGeneratorTest {
     }
 
     private MessageSpec parseSpec(String... lines) throws Exception {
-        return MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(lines)), MessageSpec.class);
+        return MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(lines)), MessageSpec.class);
     }
 
     @Test
@@ -161,7 +161,7 @@ public class MessageDataGeneratorTest {
 
     @Test
     public void testInvalidNullDefaultForInt() throws Exception {
-        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
             "{",
             "  \"type\": \"request\",",
             "  \"name\": \"FooBar\",",
@@ -178,7 +178,7 @@ public class MessageDataGeneratorTest {
 
     @Test
     public void testInvalidNullDefaultForPotentiallyNonNullableArray() throws Exception {
-        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                 "{",
                 "  \"type\": \"request\",",
                 "  \"name\": \"FooBar\",",
@@ -203,7 +203,7 @@ public class MessageDataGeneratorTest {
     public void testInvalidFieldName() {
         assertStringContains("Invalid field name",
             assertThrows(Throwable.class, () ->
-                MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                     "{",
                     "  \"type\": \"request\",",
                     "  \"name\": \"FooBar\",",
@@ -221,7 +221,7 @@ public class MessageDataGeneratorTest {
     public void testInvalidTagWithoutTaggedVersions() {
         assertStringContains("If a tag is specified, taggedVersions must be specified as well.",
             assertThrows(Throwable.class, () -> {
-                MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                     "{",
                     "  \"type\": \"request\",",
                     "  \"name\": \"FooBar\",",
@@ -240,7 +240,7 @@ public class MessageDataGeneratorTest {
     public void testInvalidNegativeTag() {
         assertStringContains("Tags cannot be negative",
             assertThrows(Throwable.class, () ->
-                MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                     "{",
                     "  \"type\": \"request\",",
                     "  \"name\": \"FooBar\",",
@@ -259,7 +259,7 @@ public class MessageDataGeneratorTest {
     public void testInvalidFlexibleVersionsRange() {
         assertStringContains("flexibleVersions must be either none, or an open-ended range",
             assertThrows(Throwable.class, () ->
-                MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                     "{",
                     "  \"type\": \"request\",",
                     "  \"name\": \"FooBar\",",
@@ -277,7 +277,7 @@ public class MessageDataGeneratorTest {
     public void testInvalidSometimesNullableTaggedField() {
         assertStringContains("Either all tagged versions must be nullable, or none must be",
             assertThrows(Throwable.class, () ->
-                MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                     "{",
                     "  \"type\": \"request\",",
                     "  \"name\": \"FooBar\",",
@@ -296,7 +296,7 @@ public class MessageDataGeneratorTest {
     public void testInvalidTaggedVersionsNotASubsetOfVersions() {
         assertStringContains("taggedVersions must be a subset of versions",
             assertThrows(Throwable.class, () ->
-                MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                     "{",
                     "  \"type\": \"request\",",
                     "  \"name\": \"FooBar\",",
@@ -315,7 +315,7 @@ public class MessageDataGeneratorTest {
     public void testInvalidTaggedVersionsWithoutTag() {
         assertStringContains("Please specify a tag, or remove the taggedVersions",
             assertThrows(Throwable.class, () ->
-                MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                     "{",
                     "  \"type\": \"request\",",
                     "  \"name\": \"FooBar\",",
@@ -334,7 +334,7 @@ public class MessageDataGeneratorTest {
     public void testInvalidTaggedVersionsRange() {
         assertStringContains("taggedVersions must be either none, or an open-ended range",
             assertThrows(Throwable.class, () ->
-                MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                     "{",
                     "  \"type\": \"request\",",
                     "  \"name\": \"FooBar\",",
@@ -353,7 +353,7 @@ public class MessageDataGeneratorTest {
     public void testDuplicateTags() {
         assertStringContains("duplicate tag",
             assertThrows(Throwable.class, () ->
-                MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                     "{",
                     "  \"type\": \"request\",",
                     "  \"name\": \"FooBar\",",
@@ -372,7 +372,7 @@ public class MessageDataGeneratorTest {
 
     @Test
     public void testInvalidNullDefaultForNullableStruct() throws Exception {
-        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
             "{",
             "  \"type\": \"request\",",
             "  \"name\": \"FooBar\",",
@@ -395,7 +395,7 @@ public class MessageDataGeneratorTest {
 
     @Test
     public void testInvalidNullDefaultForPotentiallyNonNullableStruct() throws Exception {
-        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+        MessageSpec testMessageSpec = MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
             "{",
             "  \"type\": \"request\",",
             "  \"name\": \"FooBar\",",

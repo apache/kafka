@@ -23,7 +23,7 @@ import org.apache.kafka.message.MessageSpec;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-import java.util.Arrays;
+import java.util.List;
 
 import static org.apache.kafka.message.checker.CheckerTestUtils.toMessage;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -151,7 +151,7 @@ public class EvolutionVerifierTest {
         assertEquals("Field field2 in  message1 has versions 1+, but the message versions are only 0.",
             assertThrows(EvolutionException.class,
                 () -> EvolutionVerifier.verifyVersionsMatchTopLevelMessage("message1",
-                    MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                    MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                     "{",
                     "  \"type\": \"request\",",
                     "  \"name\": \"LeaderAndIsrRequest\",",
@@ -170,7 +170,7 @@ public class EvolutionVerifierTest {
         assertEquals("Field field1 in  message1 has nullableVersions 1+, but the message versions are only 0.",
             assertThrows(EvolutionException.class,
                 () -> EvolutionVerifier.verifyVersionsMatchTopLevelMessage("message1",
-                    MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                    MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                     "{",
                     "  \"type\": \"request\",",
                     "  \"name\": \"LeaderAndIsrRequest\",",
@@ -189,7 +189,7 @@ public class EvolutionVerifierTest {
         assertEquals("Field field1 in  message1 has taggedVersions 1+, but the message versions are only 0.",
             assertThrows(EvolutionException.class,
                 () -> EvolutionVerifier.verifyVersionsMatchTopLevelMessage("message1",
-                    MessageGenerator.JSON_SERDE.readValue(String.join("", Arrays.asList(
+                    MessageGenerator.JSON_SERDE.readValue(String.join("", List.of(
                     "{",
                     "  \"type\": \"request\",",
                     "  \"name\": \"LeaderAndIsrRequest\",",
