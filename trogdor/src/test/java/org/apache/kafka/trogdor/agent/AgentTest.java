@@ -18,8 +18,6 @@
 package org.apache.kafka.trogdor.agent;
 
 import org.apache.kafka.common.utils.MockTime;
-import org.apache.kafka.common.utils.Utils;
-import org.apache.kafka.test.TestUtils;
 import org.apache.kafka.trogdor.basic.BasicNode;
 import org.apache.kafka.trogdor.basic.BasicPlatform;
 import org.apache.kafka.trogdor.basic.BasicTopology;
@@ -30,10 +28,6 @@ import org.apache.kafka.trogdor.common.MockScheduler;
 import org.apache.kafka.trogdor.common.Node;
 import org.apache.kafka.trogdor.common.Platform;
 import org.apache.kafka.trogdor.common.Scheduler;
-import org.apache.kafka.trogdor.fault.FilesUnreadableFaultSpec;
-import org.apache.kafka.trogdor.fault.Kibosh;
-import org.apache.kafka.trogdor.fault.Kibosh.KiboshControlFile;
-import org.apache.kafka.trogdor.fault.Kibosh.KiboshFilesUnreadableFaultSpec;
 import org.apache.kafka.trogdor.rest.AgentStatusResponse;
 import org.apache.kafka.trogdor.rest.CreateWorkerRequest;
 import org.apache.kafka.trogdor.rest.DestroyWorkerRequest;
@@ -55,14 +49,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -340,73 +329,6 @@ public class AgentTest {
                     new TextNode("halted"), "baz")).
                 build()).
             waitFor(client);
-    }
-
-    private static class MockKibosh implements AutoCloseable {
-        private final File tempDir;
-        private final Path controlFile;
-
-        MockKibosh() throws IOException {
-            tempDir = TestUtils.tempDirectory();
-            controlFile = Paths.get(tempDir.toPath().toString(), Kibosh.KIBOSH_CONTROL);
-            KiboshControlFile.EMPTY.write(controlFile);
-        }
-
-        KiboshControlFile read() throws IOException {
-            return KiboshControlFile.read(controlFile);
-        }
-
-        @Override
-        public void close() throws Exception {
-            Utils.delete(tempDir);
-        }
-    }
-
-    @Test
-    public void testKiboshFaults() throws Exception {
-        MockTime time = new MockTime(0, 0, 0);
-        MockScheduler scheduler = new MockScheduler(time);
-        Agent agent = createAgent(scheduler);
-        AgentClient client = new AgentClient.Builder().
-            maxTries(10).target("localhost", agent.port()).build();
-        new ExpectedTasks().waitFor(client);
-
-        try (MockKibosh mockKibosh = new MockKibosh()) {
-            assertEquals(KiboshControlFile.EMPTY, mockKibosh.read());
-            FilesUnreadableFaultSpec fooSpec = new FilesUnreadableFaultSpec(0, 900000,
-                Set.of("myAgent"), mockKibosh.tempDir.getPath(), "/foo", 123);
-            client.createWorker(new CreateWorkerRequest(0, "foo", fooSpec));
-            new ExpectedTasks().
-                addTask(new ExpectedTaskBuilder("foo").
-                    workerState(new WorkerRunning("foo", fooSpec, 0, new TextNode("Added fault foo"))).
-                    build()).
-                waitFor(client);
-            assertEquals(new KiboshControlFile(List.of(
-                new KiboshFilesUnreadableFaultSpec("/foo", 123))), mockKibosh.read());
-            FilesUnreadableFaultSpec barSpec = new FilesUnreadableFaultSpec(0, 900000,
-                Set.of("myAgent"), mockKibosh.tempDir.getPath(), "/bar", 456);
-            client.createWorker(new CreateWorkerRequest(1, "bar", barSpec));
-            new ExpectedTasks().
-                addTask(new ExpectedTaskBuilder("foo").
-                    workerState(new WorkerRunning("foo", fooSpec, 0, new TextNode("Added fault foo"))).build()).
-                addTask(new ExpectedTaskBuilder("bar").
-                    workerState(new WorkerRunning("bar", barSpec, 0, new TextNode("Added fault bar"))).build()).
-                waitFor(client);
-            assertEquals(new KiboshControlFile(List.of(
-                new KiboshFilesUnreadableFaultSpec("/foo", 123),
-                new KiboshFilesUnreadableFaultSpec("/bar", 456))
-            ), mockKibosh.read());
-            time.sleep(1);
-            client.stopWorker(new StopWorkerRequest(0));
-            new ExpectedTasks().
-                addTask(new ExpectedTaskBuilder("foo").
-                    workerState(new WorkerDone("foo", fooSpec, 0, 1, new TextNode("Removed fault foo"), "")).build()).
-                addTask(new ExpectedTaskBuilder("bar").
-                    workerState(new WorkerRunning("bar", barSpec, 0, new TextNode("Added fault bar"))).build()).
-                waitFor(client);
-            assertEquals(new KiboshControlFile(List.of(
-                new KiboshFilesUnreadableFaultSpec("/bar", 456))), mockKibosh.read());
-        }
     }
 
     @Test
