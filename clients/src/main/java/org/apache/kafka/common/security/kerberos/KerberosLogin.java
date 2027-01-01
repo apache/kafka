@@ -151,7 +151,7 @@ public class KerberosLogin extends AbstractLogin {
                     long expiry = tgt.getEndTime().getTime();
                     Date expiryDate = new Date(expiry);
                     if (isUsingTicketCache && tgt.getRenewTill() != null && tgt.getRenewTill().getTime() < expiry) {
-                        log.warn("The TGT cannot be renewed beyond the next expiry date: {}." +
+                        log.warn("The TGT cannot be renewed beyond the next expiry date: {}. " +
                             "This process will not be able to authenticate new SASL connections after that " +
                             "time (for example, it will not be able to authenticate a new connection with a Kafka " +
                             "Broker).  Ask your system administrator to either increase the " +
@@ -182,7 +182,7 @@ public class KerberosLogin extends AbstractLogin {
                     }
                     nextRefreshDate = new Date(nextRefresh);
                     if (nextRefresh > expiry) {
-                        log.error("[Principal={}]: Next refresh: {} is later than expiry {}. This may indicate a clock skew problem." +
+                        log.error("[Principal={}]: Next refresh: {} is later than expiry {}. This may indicate a clock skew problem. " +
                             "Check that this host and the KDC hosts' clocks are in sync. Exiting refresh thread.",
                             principal, nextRefreshDate, expiryDate);
                         return;

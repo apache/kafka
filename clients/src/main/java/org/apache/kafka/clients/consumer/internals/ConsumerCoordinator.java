@@ -818,7 +818,7 @@ public final class ConsumerCoordinator extends AbstractCoordinator {
             revokedPartitions.addAll(subscriptions.assignedPartitions());
 
             if (!revokedPartitions.isEmpty()) {
-                log.info("Giving away all assigned partitions as lost since generation/memberID has been reset," +
+                log.info("Giving away all assigned partitions as lost since generation/memberID has been reset, " +
                     "indicating that consumer is in old state or no longer part of the group");
                 exception = rebalanceListenerInvoker.invokePartitionsLost(revokedPartitions);
 

@@ -526,7 +526,7 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
         callbackResult.whenComplete((result, error) -> {
             if (error != null) {
                 log.error("onPartitionsLost callback invocation failed while releasing assignment" +
-                        "after member failed with fatal error.", error);
+                        " after member failed with fatal error.", error);
             }
             clearAssignment();
         });
