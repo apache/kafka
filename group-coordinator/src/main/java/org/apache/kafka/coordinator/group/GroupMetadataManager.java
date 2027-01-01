@@ -9070,10 +9070,6 @@ public class GroupMetadataManager {
         // New heartbeat shall be scheduled with new member id.
         rescheduleClassicGroupMemberHeartbeat(group, newMember);
 
-        int oldRebalanceTimeoutMs = newMember.rebalanceTimeoutMs();
-        int oldSessionTimeoutMs = newMember.sessionTimeoutMs();
-        JoinGroupRequestProtocolCollection oldProtocols = newMember.supportedProtocols();
-
         group.updateMember(
             newMember,
             request.protocols(),
@@ -9096,24 +9092,28 @@ public class GroupMetadataManager {
                 CompletableFuture<Void> appendFuture = new CompletableFuture<>();
                 appendFuture.whenComplete((__, t) -> {
                     if (t != null) {
+                        // We failed to write the new member id of the static member. The replacement is not reverted
+                        // because the record may still be committed if the write timed out, and the group may have
+                        // changed while the write was pending. The member can retry with UNKNOWN_MEMBER_ID to get
+                        // a new member id.
                         log.warn("[GroupId {}] Failed to persist metadata for static member {} with " +
-                            "group instance id {} due to {}. Reverting to old member id {}.",
-                            group.groupId(), newMemberId, groupInstanceId, t.getMessage(), oldMemberId);
+                            "group instance id {} due to {}.",
+                            group.groupId(), newMemberId, groupInstanceId, t.getMessage());
 
-                        group.completeJoinFuture(newMember, new JoinGroupResponseData()
-                            .setMemberId(UNKNOWN_MEMBER_ID)
-                            .setGenerationId(group.generationId())
-                            .setProtocolName(group.protocolName().orElse(null))
-                            .setProtocolType(group.protocolType().orElse(null))
-                            .setLeader(currentLeader)
-                            .setSkipAssignment(false)
-                            .setErrorCode(appendGroupMetadataErrorToResponseError(Errors.forException(t)).code()));
+                        if (group.completeJoinFuture(newMember,
+                            new JoinGroupResponseData()
+                                .setMemberId(UNKNOWN_MEMBER_ID)
+                                .setGenerationId(group.generationId())
+                                .setProtocolName(group.protocolName().orElse(null))
+                                .setProtocolType(group.protocolType().orElse(null))
+                                .setLeader(currentLeader)
+                                .setSkipAssignment(false)
+                                .setErrorCode(appendGroupMetadataErrorToResponseError(Errors.forException(t)).code()))) {
 
-                        // Failed to persist the member id of the given static member, revert the update of the static member in the group.
-                        group.updateMember(newMember, oldProtocols, oldRebalanceTimeoutMs, oldSessionTimeoutMs, null);
-                        ClassicGroupMember oldMember = group.replaceStaticMember(groupInstanceId, newMemberId, oldMemberId);
-                        rescheduleClassicGroupMemberHeartbeat(group, oldMember);
-
+                            // Reset the session timeout of the member. If its session expired while it was awaiting
+                            // the join response, the expiration was ignored and no new session timeout was scheduled.
+                            rescheduleClassicGroupMemberHeartbeat(group, newMember);
+                        }
                     } else if (JoinGroupRequest.supportsSkippingAssignment(context.requestVersion())) {
                         boolean isLeader = group.isLeader(newMemberId);
 
