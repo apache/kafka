@@ -396,7 +396,8 @@ public class ClientQuotaManager {
             int throttleTimeMs
     ) {
         if (throttleTimeMs > 0) {
-            var clientSensors = recordThrottleTime(session, clientId, throttleTimeMs);
+            var clientSensors = getOrCreateQuotaSensors(session, clientId);
+            clientSensors.throttleTimeSensor().record(throttleTimeMs);
             var throttledChannel = new ThrottledChannel(time, throttleTimeMs, throttleCallback);
             delayQueue.add(throttledChannel);
             delayQueueSensor.record();
@@ -412,12 +413,9 @@ public class ClientQuotaManager {
      * @param session request session
      * @param clientId request client id
      * @param throttleTimeMs Duration in milliseconds of the throttle time
-     * @return the sensors of the client
      */
-    public ClientSensors recordThrottleTime(Session session, String clientId, int throttleTimeMs) {
-        var clientSensors = getOrCreateQuotaSensors(session, clientId);
-        clientSensors.throttleTimeSensor().record(throttleTimeMs);
-        return clientSensors;
+    public void recordThrottleTime(Session session, String clientId, int throttleTimeMs) {
+        getOrCreateQuotaSensors(session, clientId).throttleTimeSensor().record(throttleTimeMs);
     }
 
     /**
