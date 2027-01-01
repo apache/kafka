@@ -197,8 +197,16 @@ public interface Consumer<K, V> extends Closeable {
 
     /**
      * See {@link KafkaConsumer#clientInstanceId(Duration)}
+     * @deprecated Since 4.5, to be removed in Kafka 5.0. Use {@link #clientInstanceId()} instead.
      */
+    @Deprecated(since = "4.5", forRemoval = true)
+    @SuppressWarnings("removal")
     Uuid clientInstanceId(Duration timeout);
+
+    /**
+     * See {@link KafkaConsumer#clientInstanceId()}
+     */
+    Uuid clientInstanceId();
 
     /**
      * @see KafkaConsumer#metrics()

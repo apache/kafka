@@ -16,10 +16,6 @@
 
 set -ex
 
-# The version of Kibosh to use for testing.
-# If you update this, also update tests/docker/Dockerfile
-export KIBOSH_VERSION=8841dd392e6fbf02986e2fb1f1ebf04df344b65a
-
 path_to_jdk_cache() {
   jdk_version=$1
   echo "/tmp/jdk-${jdk_version}.tar.gz"
@@ -116,22 +112,8 @@ get_kafka() {
     fi
 }
 
-# Install Kibosh
-apt-get update -y && apt-get install -y git cmake pkg-config libfuse-dev ca-certificates
-update-ca-certificates --fresh
-pushd /opt
-rm -rf /opt/kibosh
-git clone -q  https://github.com/confluentinc/kibosh.git
-pushd "/opt/kibosh"
-git reset --hard $KIBOSH_VERSION
-mkdir "/opt/kibosh/build"
-pushd "/opt/kibosh/build"
-../configure && make -j 2
-popd
-popd
-popd
-
 # Install iperf
+apt-get update -y
 apt-get install -y iperf traceroute
 
 # Test multiple Kafka versions

@@ -457,8 +457,14 @@ public class TestingMetricsInterceptingAdminClient extends AdminClient {
     }
 
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(final Duration timeout) {
         return adminDelegate.clientInstanceId(timeout);
+    }
+
+    @Override
+    public Uuid clientInstanceId() {
+        return adminDelegate.clientInstanceId();
     }
 
     @Override
