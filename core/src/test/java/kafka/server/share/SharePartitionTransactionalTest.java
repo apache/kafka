@@ -421,6 +421,28 @@ class SharePartitionTransactionalTest {
         assertEquals(0, sharePartition.deliveryCompleteCount());
     }
 
+    @ParameterizedTest
+    @ValueSource(longs = {12, 20})
+    void testRefusedStagingBelowLogStartOffsetDoesNotHoldBackFetches(long logStartOffset) throws Exception {
+        initialize();
+        AcquiredRecords acquired = acquire().acquiredRecords().get(0);
+        CompletableFuture<Void> write = new CompletableFuture<>();
+        when(persister.writeFencedState(any(), any(), eq(TRANSACTION), eq(42L), eq((short) 7))).thenReturn(write);
+        CompletableFuture<Void> staged = stage(acknowledgements(acquired, (byte) 1));
+        timer.advanceClock(31000);
+        sharePartition.updateCacheAndOffsets(logStartOffset);
+        if (logStartOffset == 20) {
+            assertEquals(5, acquire(20).count());
+        }
+
+        write.completeExceptionally(Errors.PRODUCER_FENCED.exception());
+
+        assertFutureThrows(ProducerFencedException.class, staged);
+        assertEquals(logStartOffset, sharePartition.startOffset());
+        assertEquals(logStartOffset == 20 ? 25 : 12, sharePartition.nextFetchOffset());
+        assertEquals(0, sharePartition.deliveryCompleteCount());
+    }
+
     @Test
     void testCompletionHintReadsStateOnlyForHeldTransactions() {
         initialize();
@@ -651,12 +673,16 @@ class SharePartitionTransactionalTest {
     }
 
     private ShareAcquiredRecords acquire() {
+        return acquire(10);
+    }
+
+    private ShareAcquiredRecords acquire(long offset) {
         MemoryRecords records;
-        try (MemoryRecordsBuilder builder = memoryRecordsBuilder(10L, 5)) {
+        try (MemoryRecordsBuilder builder = memoryRecordsBuilder(offset, 5)) {
             records = builder.build();
         }
-        return sharePartition.acquire(MEMBER, ShareAcquireMode.RECORD_LIMIT, 100, 5, 10,
-            new FetchPartitionData(Errors.NONE, 15, 0, records, Optional.empty(), OptionalLong.empty(),
+        return sharePartition.acquire(MEMBER, ShareAcquireMode.RECORD_LIMIT, 100, 5, offset,
+            new FetchPartitionData(Errors.NONE, offset + 5, 0, records, Optional.empty(), OptionalLong.empty(),
                 Optional.empty(), OptionalInt.empty(), false), FetchIsolation.HIGH_WATERMARK);
     }
 

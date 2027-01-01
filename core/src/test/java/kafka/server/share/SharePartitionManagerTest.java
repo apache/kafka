@@ -3171,6 +3171,37 @@ public class SharePartitionManagerTest {
     }
 
     @Test
+    public void testLateWriteFailureKeepsNewerSharePartition() {
+        TopicIdPartition tp = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
+        SharePartitionKey key = new SharePartitionKey("grp", tp);
+        SharePartition evicted = mock(SharePartition.class);
+        SharePartition newer = mock(SharePartition.class);
+        CompletableFuture<Void> lateWrite = new CompletableFuture<>();
+        when(evicted.acknowledge(any(), any())).thenReturn(lateWrite);
+        when(newer.acknowledge(any(), any())).thenReturn(CompletableFuture.failedFuture(Errors.NOT_LEADER_OR_FOLLOWER.exception()));
+        SharePartitionCache partitionCache = new SharePartitionCache();
+        partitionCache.put(key, evicted);
+        sharePartitionManager = SharePartitionManagerBuilder.builder()
+            .withPartitionCache(partitionCache)
+            .withBrokerTopicStats(brokerTopicStats)
+            .build();
+        Map<TopicIdPartition, List<ShareAcknowledgementBatch>> acknowledgements = Map.of(tp,
+            List.of(new ShareAcknowledgementBatch(0, 0, List.of((byte) 1))));
+        var result = sharePartitionManager.acknowledge("member", "grp", acknowledgements);
+        partitionCache.put(key, newer);
+
+        lateWrite.completeExceptionally(Errors.NOT_LEADER_OR_FOLLOWER.exception());
+
+        assertEquals(Errors.NOT_LEADER_OR_FOLLOWER.code(), result.join().get(tp).errorCode());
+        assertEquals(newer, partitionCache.get(key));
+        verify(newer, never()).markFenced();
+
+        sharePartitionManager.acknowledge("member", "grp", acknowledgements).join();
+        assertTrue(partitionCache.isEmpty());
+        verify(newer).markFenced();
+    }
+
+    @Test
     public void testTransactionCompletionReachesCachedSharePartitions() {
         SharePartition sp0 = mock(SharePartition.class);
         SharePartition sp1 = mock(SharePartition.class);

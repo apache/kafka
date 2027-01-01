@@ -880,7 +880,11 @@ public class SharePartition implements AutoCloseable {
                 released = true;
             }
         }
-        if (released) maybeUpdateCachedStateAndOffsets();
+        if (released) {
+            // The log start offset can have moved over the records while they were staged.
+            archiveRecords(0, startOffset, cachedState, RecordState.AVAILABLE, false);
+            maybeUpdateCachedStateAndOffsets();
+        }
         return released;
     }
 

@@ -402,7 +402,7 @@ public class SharePartitionManager implements AutoCloseable {
                 CompletableFuture<Throwable> future = new CompletableFuture<>();
                 sharePartition.acknowledge(memberId, acknowledgePartitionBatches).whenComplete((result, throwable) -> {
                     if (throwable != null) {
-                        fencedSharePartitionHandler().accept(sharePartitionKey, throwable);
+                        removeFencedSharePartition(sharePartitionKey, sharePartition, throwable);
                         future.complete(throwable);
                         return;
                     }
@@ -513,7 +513,7 @@ public class SharePartitionManager implements AutoCloseable {
             acknowledgedGaps.whenComplete((ignored, throwable) -> {
                 if (throwable != null) {
                     log.debug("Failed to acknowledge gaps for share partition with key {}", key, throwable);
-                    fencedSharePartitionHandler().accept(key, throwable);
+                    removeFencedSharePartition(key, sharePartition, throwable);
                 }
             });
             if (records.isEmpty()) {
@@ -640,7 +640,7 @@ public class SharePartitionManager implements AutoCloseable {
                 CompletableFuture<Throwable> future = new CompletableFuture<>();
                 sharePartition.releaseAcquiredRecords(memberId).whenComplete((result, throwable) -> {
                     if (throwable != null) {
-                        fencedSharePartitionHandler().accept(sharePartitionKey, throwable);
+                        removeFencedSharePartition(sharePartitionKey, sharePartition, throwable);
                         future.complete(throwable);
                         return;
                     }
@@ -1035,8 +1035,7 @@ public class SharePartitionManager implements AutoCloseable {
      */
     private BiConsumer<SharePartitionKey, Throwable> fencedSharePartitionHandler() {
         return (sharePartitionKey, throwable) -> {
-            if (throwable instanceof NotLeaderOrFollowerException || throwable instanceof FencedStateEpochException ||
-                throwable instanceof GroupIdNotFoundException || throwable instanceof UnknownTopicOrPartitionException) {
+            if (isFenced(throwable)) {
                 log.info("The share partition with key {} is fenced: {}", sharePartitionKey, throwable.getMessage());
                 // The share partition is fenced hence remove the partition from map and let the client retry.
                 // But surface the error to the client so client might take some action i.e. re-fetch
@@ -1044,6 +1043,23 @@ public class SharePartitionManager implements AutoCloseable {
                 removeSharePartitionFromCache(sharePartitionKey, partitionCache, metadataProvider, delayedRequestNotifier);
             }
         };
+    }
+
+    /**
+     * Handles the failure of a state write. The write can outlive its share partition, so a newer instance for the
+     * same key is left in the cache.
+     */
+    private void removeFencedSharePartition(SharePartitionKey sharePartitionKey, SharePartition sharePartition, Throwable throwable) {
+        if (isFenced(throwable)) {
+            log.info("The share partition with key {} is fenced: {}", sharePartitionKey, throwable.getMessage());
+            closeRemovedSharePartition(sharePartitionKey, partitionCache.remove(sharePartitionKey, sharePartition),
+                metadataProvider, delayedRequestNotifier);
+        }
+    }
+
+    private static boolean isFenced(Throwable throwable) {
+        return throwable instanceof NotLeaderOrFollowerException || throwable instanceof FencedStateEpochException ||
+            throwable instanceof GroupIdNotFoundException || throwable instanceof UnknownTopicOrPartitionException;
     }
 
     private SharePartitionKey sharePartitionKey(String groupId, TopicIdPartition topicIdPartition) {
