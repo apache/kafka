@@ -48,7 +48,7 @@ type: docs
   * The Cast transformation (`org.apache.kafka.connect.transforms.Cast`) now fails configuration validation with a `ConfigException` when a `spec` entry has an empty field name, such as `:int8`. Previously, such an entry was silently accepted without casting any field. Check the `spec` of any Cast transformation before upgrading.
   * The `Authorizer#aclCount` method is deprecated and will be removed in Kafka 5.0. Custom authorizers should implement `Monitorable` to register their own metrics instead. `StandardAuthorizer` no longer overrides this method, so `StandardAuthorizer#aclCount` now returns `-1`. For further details, please refer to [KIP-1342](https://cwiki.apache.org/confluence/x/i5QmGQ).
   * `kafka-delete-records.sh` now exits with status 1 if it fails to delete records for any partition ([KAFKA-21816](https://issues.apache.org/jira/browse/KAFKA-21816)). Previously, it printed the error but exited with status 0.
-
+  * Client metrics subscription (KIP-714) `match` config patterns are now required to be valid RE2/J syntax when creating a subscription or changing its `match` value. A pre-existing `match` pattern that only compiles under java.util.regex (e.g. one relying on backreferences or lookaround) is still matched via a deprecated fallback, which logs a warning on every broker that loads it. This fallback will be removed in Kafka 5.0, so such patterns should be migrated to valid RE2/J syntax before then. For further details, please refer to [KAFKA-15677](https://issues.apache.org/jira/browse/KAFKA-15677).
 ## Upgrading to 4.4.0
 
 ### Upgrading Servers to 4.4.0 from any version 3.3.x through 4.3.0
