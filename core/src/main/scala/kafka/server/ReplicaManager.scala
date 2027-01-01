@@ -822,22 +822,28 @@ class ReplicaManager(val config: KafkaConfig,
     appendResults: Map[TopicIdPartition, LogAppendResult]
   ): Unit = {
     actionQueue.add {
-      () => appendResults.foreach { case (topicIdPartition, result) =>
-        val requestKey = new TopicPartitionOperationKey(topicIdPartition.topicPartition)
-        result.logAppendSummary.leaderHwChange match {
-          case LeaderHwChange.INCREASED =>
-            // some delayed operations may be unblocked after HW changed
-            delayedProducePurgatory.checkAndComplete(requestKey)
-            delayedFetchPurgatory.checkAndComplete(requestKey)
-            delayedDeleteRecordsPurgatory.checkAndComplete(requestKey)
-            if (topicIdPartition.topicId != Uuid.ZERO_UUID) delayedShareFetchPurgatory.checkAndComplete(new DelayedShareFetchPartitionKey(
-              topicIdPartition.topicId, topicIdPartition.partition))
-          case LeaderHwChange.SAME =>
-            // probably unblock some follower fetch requests since log end offset has been updated
-            delayedFetchPurgatory.checkAndComplete(requestKey)
-          case LeaderHwChange.NONE =>
-          // nothing
+      () => {
+        val fetchKeys = new util.ArrayList[TopicPartitionOperationKey](appendResults.size)
+        appendResults.foreach { case (topicIdPartition, result) =>
+          val requestKey = new TopicPartitionOperationKey(topicIdPartition.topicPartition)
+          result.logAppendSummary.leaderHwChange match {
+            case LeaderHwChange.INCREASED =>
+              // some delayed operations may be unblocked after HW changed
+              delayedProducePurgatory.checkAndComplete(requestKey)
+              fetchKeys.add(requestKey)
+              delayedDeleteRecordsPurgatory.checkAndComplete(requestKey)
+              if (topicIdPartition.topicId != Uuid.ZERO_UUID) delayedShareFetchPurgatory.checkAndComplete(new DelayedShareFetchPartitionKey(
+                topicIdPartition.topicId, topicIdPartition.partition))
+            case LeaderHwChange.SAME =>
+              // probably unblock some follower fetch requests since log end offset has been updated
+              fetchKeys.add(requestKey)
+            case LeaderHwChange.NONE =>
+            // nothing
+          }
         }
+        // A delayed fetch goes through all of its partitions in every check, so check it once for the whole request
+        // rather than once for each appended partition.
+        delayedFetchPurgatory.checkAndCompleteAll(fetchKeys)
       }
     }
   }

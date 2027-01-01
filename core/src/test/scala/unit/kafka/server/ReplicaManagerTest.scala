@@ -69,7 +69,7 @@ import org.apache.kafka.server.log.remote.TopicPartitionLog
 import org.apache.kafka.server.log.remote.storage._
 import org.apache.kafka.server.metrics.{KafkaMetricsGroup, KafkaYammerMetrics}
 import org.apache.kafka.server.network.BrokerEndPoint
-import org.apache.kafka.server.purgatory.{DelayedDeleteRecords, DelayedFetch, DelayedOperationPurgatory, DelayedProduce, DelayedRemoteFetch, DelayedRemoteListOffsets}
+import org.apache.kafka.server.purgatory.{DelayedDeleteRecords, DelayedFetch, DelayedOperationPurgatory, DelayedProduce, DelayedRemoteFetch, DelayedRemoteListOffsets, TopicPartitionOperationKey}
 import org.apache.kafka.server.quota.{ReplicaQuota, ReplicationQuotaManager}
 import org.apache.kafka.server.{HostedPartition, PartitionFetchState, ReplicaManager => JReplicaManager}
 import org.apache.kafka.server.partition.AlterPartitionManager
@@ -1670,6 +1670,44 @@ class ReplicaManagerTest {
       assertTrue(followerResult.hasFired)
 
       assertEquals(fetchOffset, followerResult.assertFired.highWatermark)
+    } finally {
+      replicaManager.shutdown(checkpointHW = false)
+    }
+  }
+
+  @Test
+  def testAppendToMultiplePartitionsChecksDelayedFetchOnce(): Unit = {
+    val replicaManager = setupReplicaManagerWithMockedPurgatories(new MockTimer(time))
+    try {
+      val partitions = List(0, 1, 2)
+      val delta = topicsCreateDelta(0, isStartIdLeader = true, partitions = partitions, topicName = topic, topicId = topicId)
+      replicaManager.applyDelta(delta, imageFromTopics(delta.apply()))
+      val topicIdPartitions = partitions.map(p => new TopicIdPartition(topicId, p, topic))
+
+      var checks = 0
+      val params = new FetchParams(1, 1, 1000, Int.MaxValue, Int.MaxValue, FetchIsolation.LOG_END, Optional.empty())
+      val delayedFetch = new DelayedFetch(params, new util.LinkedHashMap(), replicaManager, UNBOUNDED_QUOTA, _ => ()) {
+        override def tryComplete(): Boolean = {
+          checks += 1
+          super.tryComplete()
+        }
+      }
+      replicaManager.delayedFetchPurgatory.tryCompleteElseWatch(delayedFetch,
+        topicIdPartitions.map(tp => new TopicPartitionOperationKey(tp.topicPartition)).asJava)
+      checks = 0
+
+      replicaManager.appendRecords(
+        timeout = 1000,
+        requiredAcks = 1,
+        internalTopicsAllowed = false,
+        origin = AppendOrigin.CLIENT,
+        entriesPerPartition = topicIdPartitions.map(_ -> TestUtils.singletonRecords("message".getBytes)).toMap,
+        responseCallback = responses => responses.forEach((_, response) => assertEquals(Errors.NONE, response.error))
+      )
+      replicaManager.tryCompleteActions()
+
+      assertEquals(1, checks)
+      assertFalse(delayedFetch.isCompleted)
     } finally {
       replicaManager.shutdown(checkpointHW = false)
     }
