@@ -54,6 +54,7 @@ import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.errors.InvalidTopicException;
 import org.apache.kafka.common.errors.InvalidTxnStateException;
 import org.apache.kafka.common.errors.RecordTooLargeException;
+import org.apache.kafka.common.errors.SerializationException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.apache.kafka.common.header.Headers;
@@ -2939,6 +2940,34 @@ public class KafkaProducerTest {
         assertNotNull(kafkaException.get());
         assertEquals("KafkaProducer.flush() invocation inside a callback is not permitted because it may lead to deadlock.",
             kafkaException.get().getMessage());
+    }
+
+    @Test
+    public void testSendWithMismatchedSerializers() {
+        Map<String, Object> configs = Map.of(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9000");
+
+        Time time = new MockTime(1);
+        MetadataResponse initialUpdateResponse = RequestTestUtils.metadataUpdateWith(1, singletonMap("topic", 1));
+        ProducerMetadata metadata = newMetadata(0, 0, Long.MAX_VALUE);
+
+        MockClient client = new MockClient(time, metadata);
+        client.updateMetadata(initialUpdateResponse);
+
+        @SuppressWarnings("unchecked")
+        Serializer<Object> serializer = (Serializer<Object>) (Serializer<?>) new StringSerializer();
+        try (Producer<Object, Object> producer = kafkaProducer(configs, serializer, serializer, metadata, client, null, time)) {
+            SerializationException keyException = assertThrows(SerializationException.class,
+                () -> producer.send(new ProducerRecord<>("topic", 1, "value")));
+            assertEquals("Can't serialize key of class java.lang.Integer using class " +
+                StringSerializer.class.getName() + " specified in key.serializer", keyException.getMessage());
+            assertInstanceOf(ClassCastException.class, keyException.getCause());
+
+            SerializationException valueException = assertThrows(SerializationException.class,
+                () -> producer.send(new ProducerRecord<>("topic", "key", 1L)));
+            assertEquals("Can't serialize value of class java.lang.Long using class " +
+                StringSerializer.class.getName() + " specified in value.serializer", valueException.getMessage());
+            assertInstanceOf(ClassCastException.class, valueException.getCause());
+        }
     }
 
     @Test
