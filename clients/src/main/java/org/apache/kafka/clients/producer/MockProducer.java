@@ -155,7 +155,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
     }
 
     @Override
-    public void initTransactions(boolean keepPreparedTxn) {
+    public synchronized void initTransactions(boolean keepPreparedTxn) {
         verifyNotClosed();
         verifyNotFenced();
         if (this.transactionInitialized) {
@@ -172,7 +172,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
     }
 
     @Override
-    public void beginTransaction() throws ProducerFencedException {
+    public synchronized void beginTransaction() throws ProducerFencedException {
         verifyNotClosed();
         verifyNotFenced();
         verifyTransactionsInitialized();
@@ -192,7 +192,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
     }
 
     @Override
-    public void sendOffsetsToTransaction(Map<TopicPartition, OffsetAndMetadata> offsets,
+    public synchronized void sendOffsetsToTransaction(Map<TopicPartition, OffsetAndMetadata> offsets,
                                          ConsumerGroupMetadata groupMetadata) throws ProducerFencedException {
         Objects.requireNonNull(groupMetadata);
         verifyNotClosed();
@@ -214,7 +214,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
     }
 
     @Override
-    public PreparedTxnState prepareTransaction() throws ProducerFencedException {
+    public synchronized PreparedTxnState prepareTransaction() throws ProducerFencedException {
         verifyNotClosed();
         verifyNotFenced();
         verifyTransactionsInitialized();
@@ -226,7 +226,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
     }
 
     @Override
-    public void commitTransaction() throws ProducerFencedException {
+    public synchronized void commitTransaction() throws ProducerFencedException {
         verifyNotClosed();
         verifyNotFenced();
         verifyTransactionsInitialized();
@@ -252,7 +252,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
     }
 
     @Override
-    public void abortTransaction() throws ProducerFencedException {
+    public synchronized void abortTransaction() throws ProducerFencedException {
         verifyNotClosed();
         verifyNotFenced();
         verifyTransactionsInitialized();
@@ -271,7 +271,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
     }
 
     @Override
-    public void completeTransaction(PreparedTxnState preparedTxnState) throws ProducerFencedException {
+    public synchronized void completeTransaction(PreparedTxnState preparedTxnState) throws ProducerFencedException {
         verifyNotClosed();
         verifyNotFenced();
         verifyTransactionsInitialized();
@@ -303,13 +303,13 @@ public class MockProducer<K, V> implements Producer<K, V> {
         }
     }
 
-    private void verifyTransactionsInitialized() {
+    private synchronized void verifyTransactionsInitialized() {
         if (!this.transactionInitialized) {
             throw new IllegalStateException("MockProducer hasn't been initialized for transactions.");
         }
     }
 
-    private void verifyTransactionInFlight() {
+    private synchronized void verifyTransactionInFlight() {
         if (!this.transactionInFlight) {
             throw new IllegalStateException("There is no open transaction.");
         }
@@ -526,7 +526,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
      *
      * @return {@code true} if transactions have been initialized, {@code false} otherwise
      */
-    public boolean transactionInitialized() {
+    public synchronized boolean transactionInitialized() {
         return this.transactionInitialized;
     }
 
@@ -535,7 +535,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
      *
      * @return {@code true} if a transaction is in progress, {@code false} otherwise
      */
-    public boolean transactionInFlight() {
+    public synchronized boolean transactionInFlight() {
         return this.transactionInFlight;
     }
 
@@ -544,7 +544,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
      *
      * @return {@code true} if the transaction was committed, {@code false} otherwise
      */
-    public boolean transactionCommitted() {
+    public synchronized boolean transactionCommitted() {
         return this.transactionCommitted;
     }
 
@@ -553,7 +553,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
      *
      * @return {@code true} if the transaction was aborted, {@code false} otherwise
      */
-    public boolean transactionAborted() {
+    public synchronized boolean transactionAborted() {
         return this.transactionAborted;
     }
 
@@ -562,7 +562,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
      *
      * @return {@code true} if there are no pending completions, {@code false} otherwise
      */
-    public boolean flushed() {
+    public synchronized boolean flushed() {
         return this.completions.isEmpty();
     }
 
@@ -571,7 +571,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
      *
      * @return {@code true} if offsets were sent in the current transaction, {@code false} otherwise
      */
-    public boolean sentOffsets() {
+    public synchronized boolean sentOffsets() {
         return this.sentOffsets;
     }
 
@@ -580,7 +580,7 @@ public class MockProducer<K, V> implements Producer<K, V> {
      *
      * @return The commit count
      */
-    public long commitCount() {
+    public synchronized long commitCount() {
         return this.commitCount;
     }
 
