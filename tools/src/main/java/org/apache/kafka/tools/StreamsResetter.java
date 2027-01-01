@@ -384,14 +384,19 @@ public class StreamsResetter {
     public void resetOffsetsFromResetPlan(final Consumer<byte[], byte[]> client,
                                           final Set<TopicPartition> inputTopicPartitions,
                                           final Map<TopicPartition, Long> topicPartitionsAndOffset) {
-        final Map<TopicPartition, Long> endOffsets = client.endOffsets(inputTopicPartitions);
-        final Map<TopicPartition, Long> beginningOffsets = client.beginningOffsets(inputTopicPartitions);
+        // Only reset the input partitions that the plan names. An input partition missing from the plan
+        // keeps its current offset, and a plan entry for any other partition is ignored.
+        final Map<TopicPartition, Long> plannedOffsets = new HashMap<>(topicPartitionsAndOffset);
+        plannedOffsets.keySet().retainAll(inputTopicPartitions);
+
+        final Map<TopicPartition, Long> endOffsets = client.endOffsets(plannedOffsets.keySet());
+        final Map<TopicPartition, Long> beginningOffsets = client.beginningOffsets(plannedOffsets.keySet());
 
         final Map<TopicPartition, Long> validatedTopicPartitionsAndOffset =
-            checkOffsetRange(topicPartitionsAndOffset, beginningOffsets, endOffsets);
+            checkOffsetRange(plannedOffsets, beginningOffsets, endOffsets);
 
-        for (final TopicPartition topicPartition : inputTopicPartitions) {
-            client.seek(topicPartition, validatedTopicPartitionsAndOffset.get(topicPartition));
+        for (final Map.Entry<TopicPartition, Long> entry : validatedTopicPartitionsAndOffset.entrySet()) {
+            client.seek(entry.getKey(), entry.getValue());
         }
     }
 

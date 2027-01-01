@@ -254,6 +254,33 @@ public class StreamsResetterTest {
     }
 
     @Test
+    public void testResetUsingPlanKeepsPositionOfInputPartitionMissingFromPlan() {
+        final TopicPartition otherPartition = new TopicPartition(TOPIC, 1);
+        consumer.assign(List.of(topicPartition, otherPartition));
+        consumer.updateEndOffsets(Map.of(topicPartition, 4L, otherPartition, 4L));
+        consumer.updateBeginningOffsets(Map.of(topicPartition, 0L, otherPartition, 0L));
+        consumer.seek(otherPartition, 1L);
+
+        streamsResetter.resetOffsetsFromResetPlan(consumer, Set.of(topicPartition, otherPartition), Map.of(topicPartition, 3L));
+
+        assertEquals(3L, consumer.position(topicPartition));
+        assertEquals(1L, consumer.position(otherPartition));
+    }
+
+    @Test
+    public void testResetUsingPlanIgnoresPartitionThatIsNotAnInputPartition() {
+        consumer.updateEndOffsets(Map.of(topicPartition, 4L));
+        consumer.updateBeginningOffsets(Map.of(topicPartition, 0L));
+
+        final Map<TopicPartition, Long> topicPartitionsAndOffset = Map.of(
+            topicPartition, 3L,
+            new TopicPartition("not-an-input-topic", 0), 2L);
+        streamsResetter.resetOffsetsFromResetPlan(consumer, inputTopicPartitions, topicPartitionsAndOffset);
+
+        assertEquals(3L, consumer.position(topicPartition));
+    }
+
+    @Test
     public void shouldSeekToEndOffset() {
         final Map<TopicPartition, Long> endOffsets = new HashMap<>();
         endOffsets.put(topicPartition, 3L);
