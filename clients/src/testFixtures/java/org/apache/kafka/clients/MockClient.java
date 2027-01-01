@@ -786,7 +786,7 @@ public class MockClient implements KafkaClient {
         }
 
         boolean notThrottled(long now) {
-            return now > throttledUntilMs;
+            return now >= throttledUntilMs;
         }
 
         boolean isBackingOff(long now) {
