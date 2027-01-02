@@ -151,6 +151,12 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
 
     private final TimelineObject<Boolean> hasSubscriptionMetadataRecord;
 
+    /**
+     * The time at which the group became empty, or -1 if it is not empty or the time is unknown,
+     * for example when the group became empty before this was recorded.
+     */
+    private final TimelineObject<Long> emptyStateTimestamp;
+
     public ConsumerGroup(
         LogContext logContext,
         SnapshotRegistry snapshotRegistry,
@@ -168,6 +174,7 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
         this.subscribedRegularExpressions = new TimelineHashMap<>(snapshotRegistry, 0);
         this.resolvedRegularExpressions = new TimelineHashMap<>(snapshotRegistry, 0);
         this.hasSubscriptionMetadataRecord = new TimelineObject<>(snapshotRegistry, false);
+        this.emptyStateTimestamp = new TimelineObject<>(snapshotRegistry, -1L);
     }
 
     /**
@@ -861,7 +868,21 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
      */
     @Override
     public Optional<OffsetExpirationCondition> offsetExpirationCondition() {
-        return Optional.of(new OffsetExpirationConditionImpl(offsetAndMetadata -> offsetAndMetadata.commitTimestampMs));
+        // As for classic groups, the retention of an empty group starts when it became empty.
+        // Offsets committed after that, for example by an admin client, keep their commit time.
+        long emptyTimestampMs = isEmpty() ? emptyStateTimestamp.get() : -1L;
+        return Optional.of(new OffsetExpirationConditionImpl(
+            offsetAndMetadata -> Math.max(offsetAndMetadata.commitTimestampMs, emptyTimestampMs))
+        );
+    }
+
+    /**
+     * Sets the time at which the group became empty.
+     *
+     * @param timestampMs The time at which the group became empty, or -1 if it is not empty.
+     */
+    public void setEmptyStateTimestamp(long timestampMs) {
+        emptyStateTimestamp.set(timestampMs);
     }
 
     @Override
