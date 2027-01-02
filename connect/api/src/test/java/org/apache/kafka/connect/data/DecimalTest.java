@@ -22,8 +22,11 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.Map;
 
+import org.apache.kafka.connect.errors.DataException;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class DecimalTest {
     private static final int TEST_SCALE = 2;
@@ -58,5 +61,25 @@ public class DecimalTest {
 
         converted = Decimal.toLogical(schema, TEST_BYTES_NEGATIVE);
         assertEquals(TEST_DECIMAL_NEGATIVE, converted);
+    }
+
+    @Test
+    public void testFromLogicalRescalesWhenExtract() {
+        // KAFKA-9067: a value with fewer digits after the decimal point than the schema's scale
+        // can be rescaled without losing precision (1.5 at scale 1 == 1.50 at scale 2).
+        Schema schema = Decimal.schema(TEST_SCALE);
+        BigDecimal lowerScaleValue = new BigDecimal(new BigInteger("15"), 1); //1.5, scale 1
+        byte[] encoded = Decimal.fromLogical(schema, lowerScaleValue);
+        byte[] expected = Decimal.fromLogical(schema, new BigDecimal(new BigInteger("150"), TEST_SCALE)); //1.50, scale 2
+        assertArrayEquals(expected, encoded);
+    }
+
+    @Test
+    public void testFromLogicalThrowsWhenRescaleWouldLosePrecision() {
+        // A value whose scale is larger than the schema's scale cannot be rescaled down
+        // without rounding, so this mmust fail loudly instead of silently truncating.
+        Schema schema = Decimal.schema(TEST_SCALE);
+        BigDecimal higherScaleValue = new BigDecimal(new BigInteger("1555"), 3); //1.555, scale 3assertEquals("Decimal value has mismatching scale for given Decimal schema. Schema has scale 2, value has scale 3.", e.getMessage());
+        assertThrows(DataException.class, () -> Decimal.fromLogical(schema, higherScaleValue));
     }
 }
