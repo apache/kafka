@@ -415,6 +415,9 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
 
     private String lastMissingClientTagsDetail = null;
 
+    // The heartbeat request state and the heartbeat state track only this request.
+    private NetworkClientDelegate.UnsentRequest latestRequest = null;
+
     /**
      * Timer for tracking the time since the last consumer poll.  If the timer expires, the consumer will stop
      * sending heartbeat until the next poll.
@@ -644,6 +647,8 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
     }
 
     private NetworkClientDelegate.UnsentRequest makeHeartbeatRequestAndHandleResponse(final long currentTimeMs) {
+        // The member epoch is set to the leave epoch before the heartbeat to leave is built.
+        final boolean isLeaveRequest = membershipManager.memberEpoch() < 0;
         NetworkClientDelegate.UnsentRequest request = makeHeartbeatRequest(currentTimeMs);
         return request.whenComplete((response, exception) -> {
             // Handle unexpected errors when processing a HB response, so that
@@ -652,9 +657,13 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
             try {
                 if (response != null) {
                     metricsManager.recordRequestLatency(response.requestLatencyMs());
-                    onResponse((StreamsGroupHeartbeatResponse) response.responseBody(), completionTimeMs);
+                }
+                if (request != latestRequest) {
+                    logger.debug("Ignoring the result of a StreamsGroupHeartbeatRequest because a newer one was sent");
+                } else if (response != null) {
+                    onResponse((StreamsGroupHeartbeatResponse) response.responseBody(), completionTimeMs, isLeaveRequest);
                 } else {
-                    onFailure(exception, completionTimeMs);
+                    onFailure(exception, completionTimeMs, isLeaveRequest);
                 }
             } catch (Throwable t) {
                 onUnexpectedResponseHandlingError(t, completionTimeMs);
@@ -679,7 +688,7 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
             }
             heartbeatState.reset();
             handleFatalFailure(new KafkaException(errorMessage, error));
-            membershipManager.onFatalHeartbeatFailure();
+            membershipManager.onFatalHeartbeatFailure(false);
         } catch (final Throwable t) {
             logger.error("Unexpected error while failing the member after an unexpected error handling "
                 + "StreamsGroupHeartbeatRequest", t);
@@ -691,6 +700,7 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
             new StreamsGroupHeartbeatRequest.Builder(this.heartbeatState.buildRequestData()),
             coordinatorRequestManager.coordinator()
         );
+        latestRequest = request;
         heartbeatRequestState.onSendAttempt(currentTimeMs);
         membershipManager.onHeartbeatRequestGenerated();
         metricsManager.recordHeartbeatSentMs(currentTimeMs);
@@ -698,12 +708,24 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
         return request;
     }
 
-    private void onResponse(final StreamsGroupHeartbeatResponse response, long currentTimeMs) {
+    private void onResponse(final StreamsGroupHeartbeatResponse response, long currentTimeMs, final boolean isLeaveRequest) {
         if (Errors.forCode(response.data().errorCode()) == Errors.NONE) {
             onSuccessResponse(response, currentTimeMs);
+        } else if (isLeaveRequest) {
+            onLeaveErrorResponse(response, currentTimeMs);
         } else {
             onErrorResponse(response, currentTimeMs);
         }
+    }
+
+    private void onLeaveErrorResponse(final StreamsGroupHeartbeatResponse response, final long currentTimeMs) {
+        heartbeatState.reset();
+        heartbeatRequestState.onFailedAttempt(currentTimeMs);
+        // The member may have subscribed again before this response arrives, so errors in
+        // the response to the leave must not affect the current membership.
+        logger.info("StreamsGroupHeartbeatRequest to leave the group {} failed due to {}: {}",
+            membershipManager.groupId(), Errors.forCode(response.data().errorCode()), response.data().errorMessage());
+        membershipManager.onFatalHeartbeatFailure(true);
     }
 
     private void onSuccessResponse(final StreamsGroupHeartbeatResponse response, final long currentTimeMs) {
@@ -722,7 +744,7 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
             heartbeatRequestState.onFailedAttempt(currentTimeMs);
             heartbeatState.reset();
             handleFatalFailure(new KafkaException(errorMessage));
-            membershipManager.onFatalHeartbeatFailure();
+            membershipManager.onFatalHeartbeatFailure(false);
             return;
         }
 
@@ -919,7 +941,7 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
                 logger.error("StreamsGroupHeartbeatRequest failed due to unexpected error {}: {}", error, errorMessage);
                 handleFatalFailure(error.exception(errorMessage));
         }
-        membershipManager.onFatalHeartbeatFailure();
+        membershipManager.onFatalHeartbeatFailure(false);
     }
 
     private void logInfo(final String message,
@@ -931,7 +953,7 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
             response.data().errorMessage());
     }
 
-    private void onFailure(final Throwable exception, final long responseTimeMs) {
+    private void onFailure(final Throwable exception, final long responseTimeMs, final boolean isLeaveRequest) {
         heartbeatRequestState.onFailedAttempt(responseTimeMs);
         heartbeatState.reset();
         if (exception instanceof RetriableException) {
@@ -940,7 +962,7 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
                 heartbeatRequestState.remainingBackoffMs(responseTimeMs),
                 exception.getMessage());
             logger.debug(message);
-            membershipManager.onRetriableHeartbeatFailure();
+            membershipManager.onRetriableHeartbeatFailure(isLeaveRequest);
         } else {
             if (exception instanceof UnsupportedVersionException) {
                 logger.error("StreamsGroupHeartbeatRequest failed because of an unsupported version exception: {}",
@@ -951,7 +973,7 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
                     exception.getMessage());
                 handleFatalFailure(exception);
             }
-            membershipManager.onFatalHeartbeatFailure();
+            membershipManager.onFatalHeartbeatFailure(isLeaveRequest);
         }
     }
 

@@ -2139,7 +2139,29 @@ public class StreamsMembershipManagerTest {
         membershipManager.onHeartbeatRequestGenerated();
         assertFalse(groupLeft.isDone());
 
-        membershipManager.onRetriableHeartbeatFailure();
+        membershipManager.onRetriableHeartbeatFailure(true);
+
+        assertTrue(groupLeft.isDone());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testFailureOfOlderHeartbeatDoesNotCompleteLeaveInFlight(final boolean retriable) {
+        joining();
+        final CompletableFuture<Void> groupLeft = leavingAtMemberEpochZero();
+        membershipManager.onHeartbeatRequestGenerated();
+        verifyInStateUnsubscribed(membershipManager);
+
+        if (retriable) {
+            membershipManager.onRetriableHeartbeatFailure(false);
+        } else {
+            membershipManager.onFatalHeartbeatFailure(false);
+        }
+
+        assertFalse(groupLeft.isDone());
+        verifyInStateUnsubscribed(membershipManager);
+
+        membershipManager.onRetriableHeartbeatFailure(true);
 
         assertTrue(groupLeft.isDone());
     }
@@ -2175,9 +2197,9 @@ public class StreamsMembershipManagerTest {
         assertEquals(0L, failedRebalancesTotalBefore);
 
         if (retriable) {
-            membershipManager.onRetriableHeartbeatFailure();
+            membershipManager.onRetriableHeartbeatFailure(false);
         } else {
-            membershipManager.onFatalHeartbeatFailure();
+            membershipManager.onFatalHeartbeatFailure(false);
         }
 
         final double failedRebalancesTotalAfter = (double) metrics.metric(failedRebalanceTotalMetricName).metricValue();
