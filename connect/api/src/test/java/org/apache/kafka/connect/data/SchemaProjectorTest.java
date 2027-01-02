@@ -386,6 +386,21 @@ public class SchemaProjectorTest {
     }
 
     @Test
+    public void testProjectMapWithCollidingKeys() {
+        Schema source = SchemaBuilder.map(Schema.INT32_SCHEMA, Schema.OPTIONAL_STRING_SCHEMA).build();
+        Schema target = SchemaBuilder.map(Schema.FLOAT32_SCHEMA, Schema.OPTIONAL_STRING_SCHEMA).build();
+        // Adjacent integers at 2^24 can round to the same float.
+        int key = 1 << 24;
+        Map<Integer, String> values = new HashMap<>();
+        values.put(key, null);
+        values.put(key + 1, null);
+        assertThrows(SchemaProjectorException.class, () -> SchemaProjector.project(source, values, target));
+
+        Map<Integer, String> distinct = Map.of(key, "a", key + 2, "b");
+        assertEquals(Map.of((float) key, "a", (float) (key + 2), "b"), SchemaProjector.project(source, distinct, target));
+    }
+
+    @Test
     public void testMapProjection() {
         Schema source = SchemaBuilder.map(Schema.INT32_SCHEMA, Schema.INT32_SCHEMA).optional().build();
 
