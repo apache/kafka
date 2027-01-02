@@ -276,8 +276,8 @@ public abstract class RestServerConfig extends AbstractConfig {
 
             // validate header name and header value pair
             String header = configTokens[1];
-            String[] headerTokens = header.trim().split(":");
-            if (headerTokens.length != 2) {
+            String[] headerTokens = header.trim().split(":", 2);
+            if (headerTokens.length != 2 || headerTokens[1].isEmpty()) {
                 throw new ConfigException(
                         String.format("Invalid format of header name and header value pair '%s'. "
                                 + "Expected: '[header name]:[header value]'", header));

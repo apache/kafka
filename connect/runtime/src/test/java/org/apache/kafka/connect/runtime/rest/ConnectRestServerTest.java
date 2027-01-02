@@ -451,10 +451,18 @@ public class ConnectRestServerTest {
     @Test
     public void testValidCustomizedHttpResponseHeaders() throws IOException  {
         String headerConfig =
-                "add X-XSS-Protection: 1; mode=block, \"add Cache-Control: no-cache, no-store, must-revalidate\"";
+                "add X-XSS-Protection: 1; mode=block, \"add Cache-Control: no-cache, no-store, must-revalidate\", "
+                        + "set Content-Location: https://example.invalid:8443/item, "
+                        + "add Location: urn:example:item:42, "
+                        + "set Content-Security-Policy: default-src https:; connect-src https://example.invalid:8443, "
+                        + "\"set Link: <https://example.invalid:8443/item>; rel=next, <urn:example:item:42>; rel=prev\"";
         Map<String, String> expectedHeaders = new HashMap<>();
         expectedHeaders.put("X-XSS-Protection", "1; mode=block");
         expectedHeaders.put("Cache-Control", "no-cache, no-store, must-revalidate");
+        expectedHeaders.put("Content-Location", "https://example.invalid:8443/item");
+        expectedHeaders.put("Location", "urn:example:item:42");
+        expectedHeaders.put("Content-Security-Policy", "default-src https:; connect-src https://example.invalid:8443");
+        expectedHeaders.put("Link", "<https://example.invalid:8443/item>; rel=next, <urn:example:item:42>; rel=prev");
         checkCustomizedHttpResponseHeaders(headerConfig, expectedHeaders);
     }
 
