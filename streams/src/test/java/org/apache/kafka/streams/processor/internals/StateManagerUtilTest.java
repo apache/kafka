@@ -40,6 +40,8 @@ import org.slf4j.Logger;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 
@@ -49,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mockStatic;
@@ -195,6 +198,66 @@ public class StateManagerUtilTest {
         }
 
         verify(stateDirectory).unlock(taskId);
+    }
+
+    @Test
+    public void shouldMarkStateStoresToBeWipedBeforeClosingThem() throws IOException {
+        final File taskDir = TestUtils.tempDirectory("state_store");
+        final Path wipePending = taskDir.toPath().resolve(StateManagerUtil.WIPE_PENDING_FILE_NAME);
+        Files.createFile(taskDir.toPath().resolve("store"));
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateDirectory.lock(taskId)).thenReturn(true);
+        when(stateManager.baseDir()).thenReturn(taskDir);
+        doAnswer(invocation -> {
+            assertTrue(Files.exists(wipePending));
+            return null;
+        }).when(stateManager).close();
+
+        StateManagerUtil.closeStateManager(logger,
+            "logPrefix:", false, true, false, stateManager, stateDirectory, TaskType.ACTIVE);
+
+        verify(stateManager).close();
+        assertFalse(taskDir.exists());
+    }
+
+    @Test
+    public void shouldKeepMarkerUntilStateStoresAreWiped() throws IOException {
+        final File taskDir = TestUtils.tempDirectory("state_store");
+        final Path wipePending = taskDir.toPath().resolve(StateManagerUtil.WIPE_PENDING_FILE_NAME);
+        final File store = Files.createFile(taskDir.toPath().resolve("store")).toFile();
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateDirectory.lock(taskId)).thenReturn(true);
+        when(stateManager.baseDir()).thenReturn(taskDir);
+
+        try (MockedStatic<Utils> utils = mockStatic(Utils.class)) {
+            utils.when(() -> Utils.delete(store)).thenThrow(new IOException("Deletion failed"));
+
+            assertThrows(ProcessorStateException.class, () -> StateManagerUtil.closeStateManager(logger,
+                "logPrefix:", false, true, false, stateManager, stateDirectory, TaskType.ACTIVE));
+
+            utils.verify(() -> Utils.delete(taskDir), never());
+        }
+
+        assertTrue(Files.exists(wipePending));
+    }
+
+    @Test
+    public void shouldWipeStateStoresBeforeRegisteringThemIfWipeIsPending() throws IOException {
+        final File taskDir = TestUtils.tempDirectory("state_store");
+        Files.createFile(taskDir.toPath().resolve("store"));
+        Files.createFile(taskDir.toPath().resolve(StateManagerUtil.WIPE_PENDING_FILE_NAME));
+        final List<StateStore> stateStores = singletonList(new MockKeyValueStore("store", true));
+        when(topology.stateStores()).thenReturn(stateStores);
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateDirectory.lock(taskId)).thenReturn(true);
+        when(stateDirectory.getOrCreateDirectoryForTask(taskId)).thenReturn(taskDir);
+        when(stateDirectory.directoryForTaskIsEmpty(taskId)).thenAnswer(invocation -> !taskDir.exists());
+
+        StateManagerUtil.registerStateStores(logger,
+            "logPrefix:", topology, stateManager, stateDirectory, processorContext);
+
+        verify(stateManager).registerStateStores(stateStores, processorContext);
+        verify(stateManager).initializeStoreOffsets(true);
     }
 
     @Test
