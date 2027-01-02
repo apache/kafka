@@ -38,6 +38,11 @@ import java.util.GregorianCalendar;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.TimeZone;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import static org.apache.kafka.connect.transforms.util.Requirements.requireStruct;
@@ -384,6 +389,33 @@ public class TimestampConverterTest {
 
         assertEquals(Timestamp.SCHEMA, transformed.valueSchema());
         assertEquals(DATE_PLUS_TIME.getTime(), transformed.value());
+    }
+
+    @Test
+    public void testConcurrentStringParsing() throws Exception {
+        xformValue.configure(Map.of(
+                TimestampConverter.TARGET_TYPE_CONFIG, "unix",
+                TimestampConverter.FORMAT_CONFIG, "yyyy-MM-dd HH:mm:ss.SSS"));
+        SourceRecord epoch = createRecordSchemaless("1970-01-01 00:00:00.000");
+        SourceRecord later = createRecordWithSchema(Schema.STRING_SCHEMA, "1970-01-02 00:00:01.234");
+        CyclicBarrier start = new CyclicBarrier(2);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> other = executor.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                for (int i = 0; i < 200; i++) {
+                    assertEquals(0L, xformValue.apply(epoch).value());
+                }
+                return null;
+            });
+            start.await(10, TimeUnit.SECONDS);
+            for (int i = 0; i < 200; i++) {
+                assertEquals(DATE_PLUS_TIME_UNIX, xformValue.apply(later).value());
+            }
+            other.get(10, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     // Null-value conversions with schema

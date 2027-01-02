@@ -140,7 +140,9 @@ public abstract class TimestampConverter<R extends ConnectRecord<R>> implements 
                 if (!(orig instanceof String))
                     throw new DataException("Expected string timestamp to be a String, but found " + orig.getClass());
                 try {
-                    return config.format.parse((String) orig);
+                    synchronized (config.format) {
+                        return config.format.parse((String) orig);
+                    }
                 } catch (ParseException e) {
                     throw new DataException("Could not parse timestamp: value (" + orig + ") does not match pattern ("
                             + config.format.toPattern() + ")", e);
