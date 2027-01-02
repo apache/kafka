@@ -219,6 +219,23 @@ public class ExtractFieldTest {
 
     @ParameterizedTest
     @MethodSource("data")
+    public void testNullParentWithDefault(boolean replaceNullWithDefault, Object expectedValue) {
+        xformValue.configure(Map.of(
+                FieldSyntaxVersion.FIELD_SYNTAX_VERSION_CONFIG, FieldSyntaxVersion.V2.name(),
+                "field", "user.id",
+                "replace.null.with.default", replaceNullWithDefault));
+
+        SchemaBuilder user = SchemaBuilder.struct().optional().field("id", Schema.OPTIONAL_INT32_SCHEMA);
+        user.defaultValue(new Struct(user).put("id", 42));
+        Schema schema = SchemaBuilder.struct().field("user", user.build()).build();
+        Struct value = new Struct(schema).put("user", null);
+        SinkRecord record = new SinkRecord("test", 0, null, null, schema, value, 0);
+
+        assertEquals(expectedValue, xformValue.apply(record).value());
+    }
+
+    @ParameterizedTest
+    @MethodSource("data")
     public void testUnsetOptionalField(boolean replaceNullWithDefault, Object expectedValue) {
 
         Map<String, Object> config = new HashMap<>();
