@@ -18,7 +18,7 @@
 package kafka.server
 
 import kafka.utils.TestUtils
-import org.apache.kafka.common.config.ConfigResource
+import org.apache.kafka.common.config.{ConfigException, ConfigResource}
 import org.apache.kafka.common.config.ConfigResource.Type.{BROKER, BROKER_LOGGER, CLIENT_METRICS, GROUP, TOPIC}
 import org.apache.kafka.common.config.TopicConfig.{REMOTE_LOG_STORAGE_ENABLE_CONFIG, SEGMENT_BYTES_CONFIG, SEGMENT_JITTER_MS_CONFIG, SEGMENT_MS_CONFIG}
 import org.apache.kafka.common.errors.{InvalidConfigurationException, InvalidRequestException, InvalidTopicException}
@@ -125,6 +125,60 @@ class ControllerConfigurationValidatorTest {
     assertEquals("Invalid negative broker ID.",
       assertThrows(classOf[InvalidRequestException], () => validator.validate(
         new ConfigResource(BROKER, "-1"), config, emptyMap())). getMessage)
+  }
+
+  @Test
+  def testValidBrokerConfigs(): Unit = {
+    validator.validate(new ConfigResource(BROKER, ""),
+      util.Map.of("min.insync.replicas", "2", "log.retention.ms", "1000", "custom.config", "foo"), emptyMap())
+    validator.validate(new ConfigResource(BROKER, "1"),
+      util.Map.of("listener.name.external.ssl.keystore.location", "/tmp/keystore.jks"), emptyMap())
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = Array("", "1"))
+  def testInvalidBrokerConfigValue(name: String): Unit = {
+    assertEquals("Invalid value garbage for configuration min.insync.replicas: Not a number of type INT",
+      assertThrows(classOf[ConfigException], () => validator.validate(new ConfigResource(BROKER, name),
+        util.Map.of("min.insync.replicas", "garbage"), emptyMap())).getMessage)
+  }
+
+  @Test
+  def testUnresolvedBrokerConfigVariable(): Unit = {
+    assertThrows(classOf[ConfigException], () => validator.validate(new ConfigResource(BROKER, ""),
+      util.Map.of("log.retention.ms", s"$${env:NOPE}"), emptyMap()))
+  }
+
+  @Test
+  def testBrokerConfigResolvedByConfigProviderIsNotValidated(): Unit = {
+    val providers = util.Map.of("config.providers", "file", "config.providers.file.class", "com.example.NotOnController")
+    val configs = new util.HashMap[String, String](providers)
+    configs.put("log.retention.ms", s"$${file:/tmp/broker.properties:retention}")
+    validator.validate(new ConfigResource(BROKER, ""), configs, emptyMap())
+    // The providers can also be stored already
+    validator.validate(new ConfigResource(BROKER, ""), configs, providers)
+
+    configs.put("min.insync.replicas", "garbage")
+    assertThrows(classOf[ConfigException], () => validator.validate(new ConfigResource(BROKER, ""), configs, emptyMap()))
+  }
+
+  @Test
+  def testInvalidStoredBrokerConfigDoesNotBlockOtherChanges(): Unit = {
+    val stored = util.Map.of("min.insync.replicas", "garbage")
+    validator.validate(new ConfigResource(BROKER, ""),
+      util.Map.of("min.insync.replicas", "garbage", "log.retention.ms", "1000"), stored)
+    validator.validate(new ConfigResource(BROKER, ""), util.Map.of("min.insync.replicas", "2"), stored)
+    validator.validate(new ConfigResource(BROKER, ""), emptyMap(), stored)
+  }
+
+  @Test
+  def testBrokerConfigsThatCannotBeUpdatedAreRejected(): Unit = {
+    assertEquals("Cannot update these configs dynamically: [process.roles]",
+      assertThrows(classOf[ConfigException], () => validator.validate(new ConfigResource(BROKER, "1"),
+        util.Map.of("process.roles", "broker"), emptyMap())).getMessage)
+    assertEquals("Cannot update these configs at default cluster level, broker id must be specified: [listeners]",
+      assertThrows(classOf[ConfigException], () => validator.validate(new ConfigResource(BROKER, ""),
+        util.Map.of("listeners", "PLAINTEXT://:9092"), emptyMap())).getMessage)
   }
 
   @Test

@@ -18,13 +18,15 @@
 package kafka.server
 
 import java.util
-import org.apache.kafka.common.config.ConfigResource
+import java.util.Properties
+import org.apache.kafka.common.config.{AbstractConfig, ConfigResource, ConfigTransformer}
 import org.apache.kafka.common.config.ConfigResource.Type.{BROKER, CLIENT_METRICS, GROUP, TOPIC}
 import org.apache.kafka.controller.ConfigurationValidator
 import org.apache.kafka.common.errors.{InvalidConfigurationException, InvalidRequestException}
 import org.apache.kafka.common.internals.Topic
 import org.apache.kafka.coordinator.group.GroupConfig
 import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig
+import org.apache.kafka.server.config.{DynamicBrokerConfig => JDynamicBrokerConfig}
 import org.apache.kafka.server.metrics.ClientMetricsConfigs
 import org.apache.kafka.storage.internals.log.LogConfig
 
@@ -37,8 +39,7 @@ import scala.collection.mutable
  *
  * For changes to BROKER resources, the forwarding broker performs an extra validation step
  * in {@link kafka.server.ConfigAdminManager#preprocess()} before sending the change to
- * the controller. Therefore, the validation here is just a kind of sanity check, which
- * should never fail under normal conditions.
+ * the controller. Changes sent directly to the controller are only validated here.
  *
  * This validator does not handle changes to BROKER_LOGGER resources. Despite being bundled
  * in the same RPC, BROKER_LOGGER is not really a dynamic configuration in the same sense
@@ -77,6 +78,27 @@ class ControllerConfigurationValidator(
         throw new InvalidRequestException("Invalid negative broker ID.")
       }
     }
+  }
+
+  /**
+   * Validate the names and values of the dynamic broker configs that are added or changed. Configs that are already
+   * stored are not validated again, so that an invalid stored value does not block other changes.
+   */
+  private def validateBrokerConfigs(
+    name: String,
+    newConfigs: util.Map[String, String],
+    oldConfigs: util.Map[String, String]
+  ): Unit = {
+    // The controller may not have access to what a config provider reads, for example a file on the broker.
+    val hasConfigProviders = newConfigs.containsKey(AbstractConfig.CONFIG_PROVIDERS_CONFIG)
+    val changedConfigs = new Properties()
+    newConfigs.forEach((key, value) => {
+      val resolvedByProvider = hasConfigProviders && ConfigTransformer.DEFAULT_PATTERN.matcher(value).find()
+      if (value != oldConfigs.get(key) && !resolvedByProvider) {
+        changedConfigs.put(key, value)
+      }
+    })
+    JDynamicBrokerConfig.validateConfigs(changedConfigs, changedConfigs, name.nonEmpty)
   }
 
   private def validateGroupName(
@@ -138,7 +160,9 @@ class ControllerConfigurationValidator(
         val filteredConfigs = filterAndValidateNullConfigs(newConfigs, "topic")
         LogConfig.validate(oldConfigs, filteredConfigs, kafkaConfig.extractLogConfigMap,
           kafkaConfig.remoteLogManagerConfig.isRemoteStorageSystemEnabled())
-      case BROKER => validateBrokerName(resource.name())
+      case BROKER =>
+        validateBrokerName(resource.name())
+        validateBrokerConfigs(resource.name(), newConfigs, oldConfigs)
       case CLIENT_METRICS =>
         val filteredConfigs = filterAndValidateNullConfigs(newConfigs, "client metrics")
         ClientMetricsConfigs.validate(resource.name(), filteredConfigs)
