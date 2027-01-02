@@ -17,7 +17,10 @@
 
 package org.apache.kafka.streams.kstream.internals;
 
+import org.apache.kafka.common.header.Headers;
+import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.serialization.Serdes;
+import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.streams.KeyValue;
@@ -25,6 +28,7 @@ import org.apache.kafka.streams.KeyValueTimestamp;
 import org.apache.kafka.streams.StreamsBuilder;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.TestInputTopic;
+import org.apache.kafka.streams.TestOutputTopic;
 import org.apache.kafka.streams.TopologyTestDriver;
 import org.apache.kafka.streams.TopologyTestDriverBuilder;
 import org.apache.kafka.streams.kstream.Consumed;
@@ -34,16 +38,21 @@ import org.apache.kafka.streams.kstream.KStream;
 import org.apache.kafka.streams.kstream.Materialized;
 import org.apache.kafka.streams.kstream.Merger;
 import org.apache.kafka.streams.kstream.Named;
+import org.apache.kafka.streams.kstream.Produced;
 import org.apache.kafka.streams.kstream.SessionWindowedKStream;
 import org.apache.kafka.streams.kstream.SessionWindows;
 import org.apache.kafka.streams.kstream.Windowed;
 import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.api.Processor;
+import org.apache.kafka.streams.processor.api.ProcessorContext;
+import org.apache.kafka.streams.processor.api.Record;
 import org.apache.kafka.streams.state.KeyValueIterator;
 import org.apache.kafka.streams.state.SessionStore;
 import org.apache.kafka.streams.state.internals.ChangeLoggingSessionBytesStore;
 import org.apache.kafka.streams.state.internals.ChangeLoggingSessionBytesStoreWithHeaders;
 import org.apache.kafka.streams.state.internals.MeteredSessionStore;
 import org.apache.kafka.streams.state.internals.WrappedStateStore;
+import org.apache.kafka.streams.test.TestRecord;
 import org.apache.kafka.test.MockAggregator;
 import org.apache.kafka.test.MockApiProcessorSupplier;
 import org.apache.kafka.test.MockInitializer;
@@ -55,6 +64,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -431,6 +441,98 @@ public class SessionWindowedKStreamImplTest {
                 assertInstanceOf(ChangeLoggingSessionBytesStoreWithHeaders.class, changeLogging);
             } else {
                 assertInstanceOf(ChangeLoggingSessionBytesStore.class, changeLogging);
+            }
+        }
+    }
+
+    static Stream<Arguments> emitStrategyCachingAndHeaders() {
+        return Stream.of(
+            Arguments.of(EmitStrategy.StrategyType.ON_WINDOW_UPDATE, false, false),
+            Arguments.of(EmitStrategy.StrategyType.ON_WINDOW_UPDATE, false, true),
+            Arguments.of(EmitStrategy.StrategyType.ON_WINDOW_UPDATE, true, false),
+            Arguments.of(EmitStrategy.StrategyType.ON_WINDOW_UPDATE, true, true),
+            Arguments.of(EmitStrategy.StrategyType.ON_WINDOW_CLOSE, false, false),
+            Arguments.of(EmitStrategy.StrategyType.ON_WINDOW_CLOSE, false, true)
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("emitStrategyCachingAndHeaders")
+    public void shouldPropagateHeadersInSessionWindowAggregate(final EmitStrategy.StrategyType inputType,
+                                                             final boolean enableCaching,
+                                                             final boolean withHeaders) {
+        final StreamsBuilder localBuilder = new StreamsBuilder();
+        final Properties localProps = StreamsTestUtils.getStreamsConfig(Serdes.String(), Serdes.String());
+        StreamsTestUtils.maybeSetDslStoreFormatHeaders(localProps, withHeaders);
+        if (!enableCaching) {
+            localProps.put(StreamsConfig.STATESTORE_CACHE_MAX_BYTES_CONFIG, 0);
+        }
+
+        final String outputTopicName = "output";
+        localBuilder.stream(TOPIC, Consumed.with(Serdes.String(), Serdes.String()))
+            .process(() -> new Processor<String, String, String, String>() {
+                private ProcessorContext<String, String> context;
+
+                @Override
+                public void init(final ProcessorContext<String, String> context) {
+                    this.context = context;
+                }
+
+                @Override
+                public void process(final Record<String, String> record) {
+                    record.headers().add("proc-header", record.value().getBytes(StandardCharsets.UTF_8));
+                    context.forward(record);
+                }
+            })
+            .groupByKey(Grouped.with(Serdes.String(), Serdes.String()))
+            .windowedBy(SessionWindows.ofInactivityGapWithNoGrace(ofMillis(500)))
+            .emitStrategy(EmitStrategy.StrategyType.forType(inputType))
+            .aggregate(
+                MockInitializer.STRING_INIT,
+                MockAggregator.TOSTRING_ADDER,
+                sessionMerger,
+                Materialized.with(Serdes.String(), Serdes.String())
+            )
+            .toStream()
+            .map((key, value) -> new KeyValue<>(key.key(), value))
+            .to(outputTopicName, Produced.with(Serdes.String(), Serdes.String()));
+
+        try (final TopologyTestDriver driver = new TopologyTestDriverBuilder(localBuilder.build()).withConfig(localProps).build()) {
+            final TestInputTopic<String, String> inputTopic =
+                driver.createInputTopic(TOPIC, new StringSerializer(), new StringSerializer());
+            final TestOutputTopic<String, String> outputTopic =
+                driver.createOutputTopic(outputTopicName, new StringDeserializer(), new StringDeserializer());
+
+            inputTopic.pipeInput(new TestRecord<>("1", "1", new RecordHeaders().add("in-header", "h1".getBytes(StandardCharsets.UTF_8)), 10L));
+            inputTopic.pipeInput(new TestRecord<>("1", "2", new RecordHeaders().add("in-header", "h2".getBytes(StandardCharsets.UTF_8)), 15L));
+            inputTopic.pipeInput(new TestRecord<>("1", "3", new RecordHeaders().add("in-header", "h3".getBytes(StandardCharsets.UTF_8)), 600L));
+
+            final List<TestRecord<String, String>> records = outputTopic.readRecordsToList();
+            final Headers expectedH1 = new RecordHeaders()
+                .add("in-header", "h1".getBytes(StandardCharsets.UTF_8))
+                .add("proc-header", "1".getBytes(StandardCharsets.UTF_8));
+            final Headers expectedH2 = new RecordHeaders()
+                .add("in-header", "h2".getBytes(StandardCharsets.UTF_8))
+                .add("proc-header", "2".getBytes(StandardCharsets.UTF_8));
+            final Headers expectedH3 = new RecordHeaders()
+                .add("in-header", "h3".getBytes(StandardCharsets.UTF_8))
+                .add("proc-header", "3".getBytes(StandardCharsets.UTF_8));
+
+            if (inputType == EmitStrategy.StrategyType.ON_WINDOW_CLOSE) {
+                assertEquals(
+                    Collections.singletonList(new TestRecord<>("1", "0+0+1+2", expectedH3, 15L)),
+                    records
+                );
+            } else {
+                assertEquals(
+                    asList(
+                        new TestRecord<>("1", "0+1", expectedH1, 10L),
+                        new TestRecord<>("1", null, expectedH2, 10L),
+                        new TestRecord<>("1", "0+0+1+2", expectedH2, 15L),
+                        new TestRecord<>("1", "0+3", expectedH3, 600L)
+                    ),
+                    records
+                );
             }
         }
     }
