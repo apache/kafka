@@ -44,15 +44,17 @@ import java.util.concurrent.CompletionStage;
  *    otherwise return the REQUEST_TIMED_OUT error.
  * 2. Check that the cluster supports kraft.version 1, otherwise return the UNSUPPORTED_VERSION error.
  * 3. Check that there are no uncommitted voter changes, otherwise return the REQUEST_TIMED_OUT error.
- * 4. Check that the voter being removed is part of the current voter set, otherwise return the
+ * 4. Check that the voter being removed is not the only voter, otherwise return the INVALID_REQUEST
+ *    error.
+ * 5. Check that the voter being removed is part of the current voter set, otherwise return the
  *    VOTER_NOT_FOUND error.
- * 5. Append the updated VotersRecord to the log. The KRaft internal listener will read this
+ * 6. Append the updated VotersRecord to the log. The KRaft internal listener will read this
  *    uncommitted record from the log and remove the voter from the set of voters.
- * 6. Wait for the VotersRecord to commit using the majority of the new set of voters, see
+ * 7. Wait for the VotersRecord to commit using the majority of the new set of voters, see
  *    {@link #highWatermarkUpdated}. Return a REQUEST_TIMED_OUT error if it doesn't commit in
  *    time, see {@link ChangeVoterHandlerState#maybeExpirePendingOperation}.
- * 7. Send the RemoveVoter successful response to the client.
- * 8. Resign the leadership if the leader is not in the new voter set.
+ * 8. Send the RemoveVoter successful response to the client.
+ * 9. Resign the leadership if the leader is not in the new voter set.
  *
  * Unlike {@link AddVoterHandler} and {@link UpdateVoterHandler}, this operation does not need to
  * contact the removed voter, so the VotersRecord is appended synchronously within
@@ -172,9 +174,23 @@ public final class RemoveVoterHandler {
             );
         }
 
+        // Check that removing the voter would not result in an empty set of voters
+        VoterSet voters = votersEntry.get().value();
+        if (voters.isOnlyVoter(voterKey)) {
+            return CompletableFuture.completedFuture(
+                RaftUtil.removeVoterResponse(
+                    Errors.INVALID_REQUEST,
+                    String.format(
+                        "Cannot remove voter %s because it is the only voter",
+                        voterKey
+                    )
+                )
+            );
+        }
+
         // Remove the voter from the set of voters, returning VOTER_NOT_FOUND if it isn't a
         // current voter
-        Optional<VoterSet> newVoters = votersEntry.get().value().removeVoter(voterKey);
+        Optional<VoterSet> newVoters = voters.removeVoter(voterKey);
         if (newVoters.isEmpty()) {
             return CompletableFuture.completedFuture(
                 RaftUtil.removeVoterResponse(
@@ -182,7 +198,7 @@ public final class RemoveVoterHandler {
                     String.format(
                         "Cannot remove voter %s from the set of voters %s",
                         voterKey,
-                        votersEntry.get().value().voterKeys()
+                        voters.voterKeys()
                     )
                 )
             );
