@@ -81,6 +81,7 @@ public class RecordAccumulator {
     protected final int batchSize;
     protected final Compression compression;
     private final int lingerMs;
+    private final long retryBackoffMs;
     private final ExponentialBackoff retryBackoff;
     private final int deliveryTimeoutMs;
     private final long partitionAvailabilityTimeoutMs;  // latency threshold for marking partition temporary unavailable
@@ -140,6 +141,7 @@ public class RecordAccumulator {
         this.batchSize = batchSize;
         this.compression = compression;
         this.lingerMs = lingerMs;
+        this.retryBackoffMs = retryBackoffMs;
         this.retryBackoff = new ExponentialBackoff(retryBackoffMs,
                 CommonClientConfigs.RETRY_BACKOFF_EXP_BASE,
                 retryBackoffMaxMs,
@@ -702,7 +704,9 @@ public class RecordAccumulator {
      * Add the leader to the ready nodes if the batch is ready
      *
      * @param exhausted 'true' is the buffer pool is exhausted
+     * @param part The partition
      * @param leader The leader for the partition
+     * @param baseSequence The base sequence of the batch, or RecordBatch.NO_SEQUENCE if none has been assigned yet
      * @param waitedTimeMs How long batch waited
      * @param backingOff Is backing off
      * @param backoffAttempts Number of attempts for calculating backoff delay
@@ -711,7 +715,7 @@ public class RecordAccumulator {
      * @param readyNodes The set of ready nodes (to be filled in)
      * @return The delay for next check
      */
-    private long batchReady(boolean exhausted, Node leader,
+    private long batchReady(boolean exhausted, TopicPartition part, Node leader, int baseSequence,
                             long waitedTimeMs, boolean backingOff, int backoffAttempts,
                             boolean full, long nextReadyCheckDelayMs, Set<Node> readyNodes) {
         long timeToWaitMs = backingOff ? retryBackoff.backoff(backoffAttempts > 0 ? backoffAttempts - 1 : 0) : lingerMs;
@@ -724,7 +728,15 @@ public class RecordAccumulator {
                 || flushInProgress()
                 || transactionCompleting;
         if (sendable && !backingOff) {
-            readyNodes.add(leader);
+            if (shouldStopDrainBatchesForPartition(part, baseSequence)) {
+                // The batch is sendable but drain() would not take it. Reporting the leader as ready would make
+                // the sender loop without sending anything until the batch is released, so check again after a
+                // back-off instead. The partition must still be checked periodically rather than left to the next
+                // wakeup: the batch may only be released by a request timeout, which is detected while polling.
+                nextReadyCheckDelayMs = Math.min(retryBackoffMs, nextReadyCheckDelayMs);
+            } else {
+                readyNodes.add(leader);
+            }
         } else {
             long timeLeftMs = Math.max(timeToWaitMs - waitedTimeMs, 0);
             // Note that this results in a conservative estimate since an un-sendable partition may have
@@ -792,6 +804,7 @@ public class RecordAccumulator {
             Deque<ProducerBatch> deque = entry.getValue();
 
             boolean checkBatchReady = false;
+            int baseSequence = RecordBatch.NO_SEQUENCE;
             long waitedTimeMs = 0;
             boolean backingOff = false;
             int backoffAttempts = 0;
@@ -824,6 +837,7 @@ public class RecordAccumulator {
                 // Check batch ready as a short-circuit to avoid expensive per-batch computation.
                 checkBatchReady = leader != null && !readyNodes.contains(leader) && !isMuted(part);
                 if (checkBatchReady) {
+                    baseSequence = batch.baseSequence();
                     waitedTimeMs = batch.waitedTimeMs(nowMs);
                     batch.maybeUpdateLeaderEpoch(metadataSnapshot.leaderEpochFor(part));
                     backingOff = shouldBackoff(batch.hasLeaderChangedForTheOngoingRetry(), batch, waitedTimeMs);
@@ -855,7 +869,7 @@ public class RecordAccumulator {
                 }
 
                 if (checkBatchReady) {
-                    nextReadyCheckDelayMs = batchReady(exhausted, leader, waitedTimeMs, backingOff,
+                    nextReadyCheckDelayMs = batchReady(exhausted, part, leader, baseSequence, waitedTimeMs, backingOff,
                         backoffAttempts, full, nextReadyCheckDelayMs, readyNodes);
                 }
             }
@@ -936,7 +950,15 @@ public class RecordAccumulator {
         return shouldBackoff;
     }
 
-    private boolean shouldStopDrainBatchesForPartition(ProducerBatch first, TopicPartition tp) {
+    /**
+     * Check whether the first batch of the partition has to stay in the queue for now because of the state of the
+     * idempotent or transactional producer. Both ready() and drain() rely on this, so that a partition which cannot
+     * be drained does not make its leader ready.
+     *
+     * @param tp The partition
+     * @param baseSequence The base sequence of the first batch, or RecordBatch.NO_SEQUENCE if none has been assigned yet
+     */
+    private boolean shouldStopDrainBatchesForPartition(TopicPartition tp, int baseSequence) {
         ProducerIdAndEpoch producerIdAndEpoch;
         if (transactionManager != null) {
             if (!transactionManager.isSendToPartitionAllowed(tp))
@@ -947,7 +969,7 @@ public class RecordAccumulator {
                 // we cannot send the batch until we have refreshed the producer id
                 return true;
 
-            if (!first.hasSequence()) {
+            if (baseSequence == RecordBatch.NO_SEQUENCE) {
                 if (transactionManager.hasInflightBatches(tp) && transactionManager.hasStaleProducerIdAndEpoch(tp)) {
                     // Don't drain any new batches while the partition has in-flight batches with a different epoch
                     // and/or producer ID. Otherwise, a batch with a new epoch and sequence number
@@ -955,20 +977,24 @@ public class RecordAccumulator {
                     return true;
                 }
 
-                if (transactionManager.hasUnresolvedSequence(first.topicPartition))
+                if (transactionManager.hasUnresolvedSequence(tp))
                     // Don't drain any new batches while the state of previous sequence numbers
                     // is unknown. The previous batches would be unknown if they were aborted
                     // on the client after being sent to the broker at least once.
                     return true;
+
+                // Don't assign a sequence to a new batch while that could push the partition's oldest in-flight batch
+                // out of the broker's deduplication window. Retries already have a sequence and are already counted,
+                // so they are exempt; they are serialised below by the `firstInFlightSequence` check.
+                return transactionManager.wouldExceedBrokerDeduplicationWindow(tp);
             }
 
-            int firstInFlightSequence = transactionManager.firstInFlightSequence(first.topicPartition);
+            int firstInFlightSequence = transactionManager.firstInFlightSequence(tp);
             // If the queued batch already has an assigned sequence, then it is being retried.
             // In this case, we wait until the next immediate batch is ready and drain that.
             // We only move on when the next in line batch is complete (either successfully or due to
             // a fatal broker error). This effectively reduces our in flight request count to 1.
-            return firstInFlightSequence != RecordBatch.NO_SEQUENCE && first.hasSequence()
-                    && first.baseSequence() != firstInFlightSequence;
+            return firstInFlightSequence != RecordBatch.NO_SEQUENCE && baseSequence != firstInFlightSequence;
         }
         return false;
     }
@@ -1010,11 +1036,9 @@ public class RecordAccumulator {
                 if (shouldBackoff(first.hasLeaderChangedForTheOngoingRetry(), first, first.waitedTimeMs(now)))
                     continue;
 
-                // Don't assign a sequence to a new batch while that could push the partition's oldest in-flight batch
-                // out of the broker's deduplication window. Retries already have a sequence and are already counted,
-                // so they are exempt; they are serialised below by the `firstInFlightSequence` check.
-                if (transactionManager != null && !first.hasSequence()
-                        && transactionManager.wouldExceedBrokerDeduplicationWindow(tp)) {
+                // Skip the partition rather than stop draining the node: the other partitions of the node must not
+                // wait for this one, and ready() does not report this partition as sendable either.
+                if (shouldStopDrainBatchesForPartition(tp, first.baseSequence())) {
                     continue;
                 }
 
@@ -1022,9 +1046,6 @@ public class RecordAccumulator {
                     // there is a rare case that a single batch size is larger than the request size due to
                     // compression; in this case we will still eventually send this batch in a single request
                     break;
-                } else {
-                    if (shouldStopDrainBatchesForPartition(first, tp))
-                        break;
                 }
 
                 batch = deque.pollFirst();
