@@ -33,7 +33,7 @@ import org.apache.kafka.clients.consumer.internals.ShareAcquireMode
 import org.apache.kafka.common.{DirectoryId, IsolationLevel, Node, TopicIdPartition, TopicPartition, Uuid}
 import org.apache.kafka.common.compress.Compression
 import org.apache.kafka.common.config.TopicConfig
-import org.apache.kafka.common.errors.InvalidPidMappingException
+import org.apache.kafka.common.errors.{InvalidPidMappingException, KafkaStorageException}
 import org.apache.kafka.common.internals.Topic
 import org.apache.kafka.common.message.{DeleteRecordsResponseData, FetchResponseData, ShareFetchResponseData}
 import org.apache.kafka.common.message.OffsetForLeaderEpochResponseData.EpochEndOffset
@@ -99,6 +99,7 @@ import org.mockito.{ArgumentCaptor, ArgumentMatchers, Mockito}
 
 import java.io.{ByteArrayInputStream, File}
 import java.net.InetAddress
+import java.nio.channels.ClosedChannelException
 import java.nio.file.{Files, Paths}
 import java.util
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference}
@@ -5702,6 +5703,141 @@ class ReplicaManagerTest {
       replicaManager.shutdown(checkpointHW = false)
       mockLogMgr.shutdown()
     }
+  }
+
+  @Test
+  def testDeletingPartitionDuringLogDirMoveResumesCleaning(): Unit = {
+    withLogDirMoveInProgress { (replicaManager, tp, image, _, _) =>
+      val deleteDelta = topicsDeleteDelta(image.topics)
+      replicaManager.applyDelta(deleteDelta, imageFromTopics(deleteDelta.apply()))
+      assertEquals(new HostedPartition.None[Partition], replicaManager.getPartition(tp))
+
+      // The log cleaner tracks partitions by name, so a pause that is left behind also affects a recreated topic.
+      createPartitionWithNewTopicId(replicaManager, tp)
+      assertFalse(isCleaningPaused(replicaManager, tp))
+    }
+  }
+
+  @Test
+  def testFailureOfDestinationDirDuringLogDirMoveResumesCleaning(): Unit = {
+    withLogDirMoveInProgress { (replicaManager, tp, _, _, destinationDir) =>
+      replicaManager.handleLogDirFailure(destinationDir, notifyController = false)
+
+      val partition = replicaManager.getPartitionOrException(tp)
+      assertTrue(partition.futureLog.isEmpty)
+      assertTrue(partition.log.isDefined)
+      assertFalse(isCleaningPaused(replicaManager, tp))
+    }
+  }
+
+  @Test
+  def testFailureOfSourceDirDuringLogDirMoveResumesCleaning(): Unit = {
+    withLogDirMoveInProgress { (replicaManager, tp, _, sourceDir, _) =>
+      replicaManager.handleLogDirFailure(sourceDir, notifyController = false)
+      assertTrue(replicaManager.getPartition(tp).isInstanceOf[HostedPartition.Offline[Partition]])
+
+      // A topic with the same name but a different ID can be created while the old partition is offline.
+      createPartitionWithNewTopicId(replicaManager, tp)
+      assertFalse(isCleaningPaused(replicaManager, tp))
+    }
+  }
+
+  @Test
+  def testFailureOfSourceDirDuringFutureReplicaPromotionResumesCleaning(): Unit = {
+    withLogDirMoveInProgress { (replicaManager, tp, _, sourceDir, _) =>
+      // The future replica replaces the current one in the log manager, but the source log can't be renamed for deletion.
+      val partition = replicaManager.getPartitionOrException(tp)
+      Utils.delete(partition.localLogOrException.dir)
+      assertThrows(classOf[KafkaStorageException], () => partition.maybeReplaceCurrentWithFutureReplica())
+      assertTrue(partition.futureLog.isDefined)
+
+      replicaManager.handleLogDirFailure(sourceDir, notifyController = false)
+      assertTrue(replicaManager.getPartition(tp).isInstanceOf[HostedPartition.Offline[Partition]])
+      assertFalse(isCleaningPaused(replicaManager, tp))
+    }
+  }
+
+  @Test
+  def testMarkPartitionOfflineDuringLogDirMoveResumesCleaning(): Unit = {
+    withLogDirMoveInProgress { (replicaManager, tp, _, _, _) =>
+      replicaManager.markPartitionOffline(tp)
+
+      assertFalse(isCleaningPaused(replicaManager, tp))
+      verify(replicaManager.replicaAlterLogDirsManager).removeFetcherForPartitions(Set(tp))
+    }
+  }
+
+  /**
+   * Runs the given function while a partition is being moved to another log directory. The move never completes
+   * because the ReplicaAlterLogDirsManager is mocked.
+   *
+   * @param f receives the replica manager, the partition, the metadata image and the source and destination directories
+   */
+  private def withLogDirMoveInProgress(f: (ReplicaManager, TopicPartition, MetadataImage, String, String) => Unit): Unit = {
+    val tp = new TopicPartition("foo", 0)
+    val props = TestUtils.createBrokerConfig(0)
+    props.put("log.dirs", Seq.fill(2)(TestUtils.tempDir().getAbsolutePath).mkString(","))
+    // The broker halts if the metadata log directory fails, so keep it separate from the directories under test.
+    props.put("metadata.log.dir", TestUtils.tempDir().getAbsolutePath)
+    val config = KafkaConfig.fromProps(props)
+    val logManager = TestUtils.createLogManager(config.logDirs.asScala.map(new File(_)), cleanerConfig = new CleanerConfig(true))
+    logManager.startup(util.Set.of)
+    val replicaManager = new ReplicaManager(
+      metrics = metrics,
+      config = config,
+      time = time,
+      scheduler = new MockScheduler(time),
+      logManager = logManager,
+      quotaManagers = quotaManager,
+      metadataCache = new KRaftMetadataCache(config.brokerId, () => KRaftVersion.KRAFT_VERSION_0),
+      logDirFailureChannel = new LogDirFailureChannel(config.logDirs.size),
+      alterPartitionManager = alterPartitionManager) {
+
+      override protected def createReplicaAlterLogDirsManager(
+        quotaManager: ReplicationQuotaManager,
+        brokerTopicStats: BrokerTopicStats
+      ): ReplicaAlterLogDirsManager = mock(classOf[ReplicaAlterLogDirsManager])
+    }
+
+    try {
+      val delta = topicsCreateDelta(0, isStartIdLeader = true)
+      val image = imageFromTopics(delta.apply())
+      replicaManager.applyDelta(delta, image)
+      assertFalse(isCleaningPaused(replicaManager, tp))
+
+      val sourceDir = replicaManager.localLogOrException(tp).parentDir
+      val destinationDir = config.logDirs.asScala.filterNot(_ == sourceDir).head
+      assertEquals(Map(tp -> Errors.NONE), replicaManager.alterReplicaLogDirs(Map(tp -> destinationDir)))
+      assertEquals(destinationDir, replicaManager.futureLocalLogOrException(tp).parentDir)
+      assertTrue(isCleaningPaused(replicaManager, tp))
+
+      f(replicaManager, tp, image, sourceDir, destinationDir)
+    } finally {
+      replicaManager.shutdown(checkpointHW = false)
+      try logManager.shutdown()
+      catch {
+        case _: ClosedChannelException => // the lock of a failed log directory has already been released
+      }
+    }
+  }
+
+  private def createPartitionWithNewTopicId(replicaManager: ReplicaManager, tp: TopicPartition): Unit = {
+    val newTopicId = Uuid.randomUuid()
+    // The broker refuses to create a log while it has an offline log directory, unless the directory is unassigned.
+    val delta = topicsCreateDelta(0, isStartIdLeader = true, directoryIds = List.fill(2)(DirectoryId.UNASSIGNED),
+      topicName = tp.topic, topicId = newTopicId)
+    replicaManager.applyDelta(delta, imageFromTopics(delta.apply()))
+    assertEquals(Optional.of(newTopicId), replicaManager.localLogOrException(tp).topicId)
+  }
+
+  /**
+   * Returns true if log retention skips the given partition, which must not be compacted.
+   */
+  private def isCleaningPaused(replicaManager: ReplicaManager, tp: TopicPartition): Boolean = {
+    val cleaner = replicaManager.logManager.cleaner
+    val deletableLogs = cleaner.pauseCleaningForNonCompactedPartitions()
+    cleaner.resumeCleaning(deletableLogs.keySet)
+    !deletableLogs.containsKey(tp)
   }
 
   @Test
