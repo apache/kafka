@@ -574,5 +574,10 @@ public class ClientsTestUtils {
         public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer consumer) {
             callsToRevoked += 1;
         }
+
+        @Override
+        public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer consumer) {
+            onPartitionsRevoked(partitions, consumer);
+        }
     }
 }

@@ -271,6 +271,11 @@ public class PlaintextConsumerAssignorsTest {
                     public void onPartitionsAssigned(Collection<TopicPartition> assigned, RebalanceConsumer rebalanceConsumer) {
                         metadata.set(rebalanceConsumer.groupMetadata());
                     }
+
+                    @Override
+                    public void onPartitionsLost(Collection<TopicPartition> revoked, RebalanceConsumer rebalanceConsumer) {
+                        onPartitionsRevoked(revoked, rebalanceConsumer);
+                    }
                 };
                 var poller1 = startPolling(pollers, consumer1, List.of("topic1"), listener);
                 TestUtils.waitForCondition(() -> {

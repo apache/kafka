@@ -3299,5 +3299,10 @@ public class ConsumerMembershipManagerTest {
         public void reset() {
             sleepMs = 0;
         }
+
+        @Override
+        public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+            onPartitionsRevoked(partitions, rebalanceConsumer);
+        }
     }
 }

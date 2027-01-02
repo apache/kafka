@@ -37,24 +37,6 @@ public class RebalanceListenerTest {
     private static final Collection<TopicPartition> PARTITIONS = List.of(TP0, TP1);
 
     @Test
-    public void testRebalanceListenerOnPartitionsLostDefaultsToOnPartitionsRevoked() {
-        List<Collection<TopicPartition>> revokedCalls = new ArrayList<>();
-
-        RebalanceListener listener = new RebalanceListener() {
-            @Override
-            public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer consumer) {}
-            @Override
-            public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer consumer) {
-                revokedCalls.add(partitions);
-            }
-        };
-
-        listener.onPartitionsLost(PARTITIONS, mock(RebalanceConsumer.class));
-        assertEquals(1, revokedCalls.size());
-        assertEquals(PARTITIONS, revokedCalls.get(0));
-    }
-
-    @Test
     public void testRebalanceListenerOverridingOnPartitionsLostBypassesDefault() {
         List<Collection<TopicPartition>> revokedCalls = new ArrayList<>();
         List<Collection<TopicPartition>> lostCalls = new ArrayList<>();
@@ -89,6 +71,11 @@ public class RebalanceListenerTest {
             public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer consumer) {
                 capturedConsumers.add(consumer);
             }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer consumer) {
+                onPartitionsRevoked(partitions, consumer);
+            }
         };
 
         RebalanceConsumer rc = mock(RebalanceConsumer.class);
@@ -107,6 +94,11 @@ public class RebalanceListenerTest {
             @Override
             public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer consumer) {
                 throw expected;
+            }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer consumer) {
+                onPartitionsRevoked(partitions, consumer);
             }
         };
 

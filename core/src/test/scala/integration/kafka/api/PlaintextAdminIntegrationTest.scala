@@ -3786,6 +3786,7 @@ class PlaintextAdminIntegrationTest extends BaseAdminIntegrationTest {
           var started = false
           consumer.setRebalanceListener(new RebalanceListener {
             override def onPartitionsRevoked(partitions: util.Collection[TopicPartition], rebalanceConsumer: RebalanceConsumer): Unit = {}
+            override def onPartitionsLost(partitions: util.Collection[TopicPartition], rebalanceConsumer: RebalanceConsumer): Unit = {}
             override def onPartitionsAssigned(partitions: util.Collection[TopicPartition], rebalanceConsumer: RebalanceConsumer): Unit = {
               if (!started) {
                 startLatch.countDown()

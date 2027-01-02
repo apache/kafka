@@ -1545,6 +1545,11 @@ public class MirrorConnectorsIntegrationBaseTest {
             public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer consumer) {
                 joinedGroup.set(true);
             }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer consumer) {
+                onPartitionsRevoked(partitions, consumer);
+            }
         };
 
         Timer warmupTimer = Time.SYSTEM.timer(60_000);

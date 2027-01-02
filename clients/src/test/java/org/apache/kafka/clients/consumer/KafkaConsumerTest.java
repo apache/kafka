@@ -2367,6 +2367,11 @@ public class KafkaConsumerTest {
                 for (TopicPartition partition : partitions)
                     rebalanceConsumer.seek(partition, 0);
             }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                onPartitionsRevoked(partitions, rebalanceConsumer);
+            }
         };
 
         consumer.setRebalanceListener(listener);
@@ -3362,6 +3367,11 @@ public class KafkaConsumerTest {
                 // set initial position so we don't need a lookup
                 for (TopicPartition partition : partitions)
                     rebalanceConsumer.seek(partition, 0);
+            }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                onPartitionsRevoked(partitions, rebalanceConsumer);
             }
         };
     }

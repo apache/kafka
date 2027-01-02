@@ -127,6 +127,11 @@ public class ConsumerIntegrationTest {
                     count++;
                     if (count == 1) throw new IllegalArgumentException("temporary error");
                 }
+
+                @Override
+                public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                    onPartitionsRevoked(partitions, rebalanceConsumer);
+                }
             });
             consumer.subscribe(List.of(topic));
 
@@ -173,6 +178,11 @@ public class ConsumerIntegrationTest {
                 @Override
                 public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
                     throw new IllegalArgumentException("always failed");
+                }
+
+                @Override
+                public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                    onPartitionsRevoked(partitions, rebalanceConsumer);
                 }
             });
             consumer.subscribe(List.of(topic));

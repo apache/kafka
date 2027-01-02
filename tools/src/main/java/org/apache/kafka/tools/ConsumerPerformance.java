@@ -246,6 +246,11 @@ public class ConsumerPerformance {
         }
 
         @Override
+        public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer consumer) {
+            onPartitionsRevoked(partitions, consumer);
+        }
+
+        @Override
         public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer consumer) {
             if (assignedPartitions.isEmpty()) {
                 long elapsedMs = System.currentTimeMillis() - joinStartMs;

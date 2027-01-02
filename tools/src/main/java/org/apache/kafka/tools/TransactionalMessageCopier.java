@@ -327,6 +327,11 @@ public class TransactionalMessageCopier {
                 }
 
                 @Override
+                public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                    onPartitionsRevoked(partitions, rebalanceConsumer);
+                }
+
+                @Override
                 public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
                     remainingMessages.set(partitions.stream()
                         .mapToLong(partition -> messagesRemaining(consumer, partition)).sum());

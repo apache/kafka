@@ -69,6 +69,11 @@ public class ConsumerAssignmentPoller extends ShutdownableThread {
                 if (userRebalanceListener != null)
                     userRebalanceListener.onPartitionsRevoked(partitions, rebalanceConsumer);
             }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                onPartitionsRevoked(partitions, rebalanceConsumer);
+            }
         };
 
         if (partitionsToAssign.isEmpty()) {
