@@ -594,9 +594,11 @@ public final class GroupConfig extends AbstractConfig {
      * configs of the group from being altered.
      * <p>
      * The check uses the current value of group.share.max.release.backoff.ms on the controller, which
-     * validates the change. A broker's value can differ from it, for example briefly while a change to it
-     * is being applied, or when it is updated for that broker only. This is fine, because a broker also
-     * caps the values to its own current value whenever it uses them.
+     * validates the change. It can only be updated as a cluster-wide default, not for a single node, so
+     * the result does not depend on which controller is active. A broker's value can still differ from it,
+     * for example briefly while a change to it is being applied, or when the static configs of the nodes
+     * differ. This is fine, because a broker also caps the values to its own current value whenever it
+     * uses them.
      *
      * @param parsed                 The parsed group config overrides.
      * @param newGroupConfig         The new unparsed group config overrides.

@@ -1086,7 +1086,7 @@ class DynamicBrokerConfigTest {
   @Test
   def testDynamicShareGroupConfig(): Unit = {
     assertTrue(JDynamicBrokerConfig.ALL_DYNAMIC_CONFIGS.contains(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG))
-    assertEquals("cluster-wide", JDynamicBrokerConfig.dynamicConfigUpdateModes().get(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG))
+    assertEquals("cluster-wide-only", JDynamicBrokerConfig.dynamicConfigUpdateModes().get(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG))
 
     val origProps = TestUtils.createBrokerConfig(0, port = 8181)
     origProps.put(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, "30000")
@@ -1108,6 +1108,30 @@ class DynamicBrokerConfigTest {
     // An invalid value is rejected.
     props.put(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, "3600001")
     assertThrows(classOf[ConfigException], () => config.dynamicConfig.validate(props, perBrokerConfig = false))
+  }
+
+  @Test
+  def testShareGroupMaxReleaseBackoffCannotBeSetForSingleBroker(): Unit = {
+    val config = KafkaConfig(TestUtils.createBrokerConfig(0, port = 8181))
+    config.dynamicConfig.initialize(None)
+    val defaultProps = new Properties()
+    defaultProps.put(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, "10000")
+    config.dynamicConfig.updateDefaultConfig(defaultProps)
+    assertEquals(10000, config.shareGroupConfig.shareGroupMaxReleaseBackoffMs())
+
+    // A value for a single broker is rejected when an alter is validated.
+    val brokerProps = new Properties()
+    brokerProps.put(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, "5000")
+    val e = assertThrows(classOf[ConfigException], () => config.dynamicConfig.validate(brokerProps, perBrokerConfig = true))
+    assertTrue(e.getMessage.contains(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG), e.getMessage)
+
+    // If it is stored anyway, for example by an alter sent to the controller, it is ignored, while the other
+    // configs for the broker are applied.
+    brokerProps.put(ServerConfigs.NUM_IO_THREADS_CONFIG, "16")
+    config.dynamicConfig.updateBrokerConfig(0, brokerProps)
+    assertEquals(Map(ServerConfigs.NUM_IO_THREADS_CONFIG -> "16"), config.dynamicConfig.currentDynamicBrokerConfigs)
+    assertEquals("16", config.originals.get(ServerConfigs.NUM_IO_THREADS_CONFIG))
+    assertEquals(10000, config.shareGroupConfig.shareGroupMaxReleaseBackoffMs())
   }
 
   @Test
