@@ -542,7 +542,7 @@ public class StandbyTaskTest {
             taskId,
             Collections.singleton(partition),
             topology,
-            new TopologyConfig(config).getTaskConfig(),
+            new TopologyConfig(config),
             streamsMetrics,
             stateManager,
             stateDirectory,

@@ -760,7 +760,7 @@ public class StreamThread extends Thread implements ProcessingThread {
             .flatMap(t -> t.repartitionSourceTopics.keySet().stream())
             .collect(Collectors.toSet());
 
-        for (final Map.Entry<TopologyMetadata.Subtopology, InternalTopologyBuilder.TopicsInfo> topicsInfoEntry : internalTopologyBuilder.subtopologyToTopicsInfo()
+        for (final Map.Entry<Integer, InternalTopologyBuilder.TopicsInfo> topicsInfoEntry : internalTopologyBuilder.subtopologyToTopicsInfo()
             .entrySet()) {
 
             final HashSet<String> allSourceTopics = new HashSet<>(topicsInfoEntry.getValue().sourceTopics);
@@ -789,7 +789,7 @@ public class StreamThread extends Thread implements ProcessingThread {
                         e.getValue().properties(defaultTopicConfigs, windowChangeLogAdditionalRetention))));
 
             subtopologies.put(
-                String.valueOf(topicsInfoEntry.getKey().nodeGroupId),
+                String.valueOf(topicsInfoEntry.getKey()),
                 new StreamsRebalanceData.Subtopology(
                     sourceTopics,
                     repartitionSinkTopics,

@@ -28,7 +28,6 @@ import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.assignment.AssignmentConfigs;
 import org.apache.kafka.streams.processor.assignment.ProcessId;
 import org.apache.kafka.streams.processor.internals.InternalTopicManager;
-import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
 import org.apache.kafka.test.MockClientSupplier;
 import org.apache.kafka.test.MockInternalTopicManager;
 
@@ -87,7 +86,7 @@ public class TaskAssignorConvergenceTest {
 
         public final Map<TaskId, Set<TopicPartition>> partitionsForTask;
         public final Map<TaskId, Set<TopicPartition>> changelogPartitionsForTask;
-        public final Map<Subtopology, Set<TaskId>> tasksForTopicGroup;
+        public final Map<Integer, Set<TaskId>> tasksForTopicGroup;
         public final Cluster fullMetadata;
         public final Map<ProcessId, Map<String, Optional<String>>> racksForProcessConsumer;
         public final InternalTopicManager internalTopicManager;
@@ -107,7 +106,7 @@ public class TaskAssignorConvergenceTest {
             final Set<PartitionInfo> partitionInfoSet = new HashSet<>();
             final Map<TaskId, Set<TopicPartition>> partitionsForTask = new HashMap<>();
             final Map<TaskId, Set<TopicPartition>> changelogPartitionsForTask = new HashMap<>();
-            final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = new HashMap<>();
+            final Map<Integer, Set<TaskId>> tasksForTopicGroup = new HashMap<>();
 
             while (remainingStatelessTasks > 0) {
                 final int partitions = Math.min(remainingStatelessTasks, partitionCountSupplier.get());
@@ -121,7 +120,7 @@ public class TaskAssignorConvergenceTest {
                     nodeIndex++;
 
                     partitionsForTask.put(taskId, Set.of(new TopicPartition(TOPIC_PREFIX + "_" + subtopology, i)));
-                    tasksForTopicGroup.computeIfAbsent(new Subtopology(subtopology), k -> new HashSet<>()).add(taskId);
+                    tasksForTopicGroup.computeIfAbsent(subtopology, k -> new HashSet<>()).add(taskId);
                 }
                 subtopology++;
             }
@@ -145,7 +144,7 @@ public class TaskAssignorConvergenceTest {
 
                     partitionsForTask.put(taskId, Set.of(new TopicPartition(TOPIC_PREFIX + "_" + subtopology, i)));
                     changelogPartitionsForTask.put(taskId, Set.of(new TopicPartition(changelogTopicName, i)));
-                    tasksForTopicGroup.computeIfAbsent(new Subtopology(subtopology), k -> new HashSet<>()).add(taskId);
+                    tasksForTopicGroup.computeIfAbsent(subtopology, k -> new HashSet<>()).add(taskId);
 
                     final int changelogNodeIndex = random.nextInt(nodes.size());
                     replica = getRandomReplica(nodes, changelogNodeIndex, i);
@@ -193,7 +192,7 @@ public class TaskAssignorConvergenceTest {
                         final Cluster fullMetadata,
                         final Map<TaskId, Set<TopicPartition>> partitionsForTask,
                         final Map<TaskId, Set<TopicPartition>> changelogPartitionsForTask,
-                        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup,
+                        final Map<Integer, Set<TaskId>> tasksForTopicGroup,
                         final Map<ProcessId, Map<String, Optional<String>>> racksForProcessConsumer,
                         final InternalTopicManager internalTopicManager) {
             this.statelessTasks = statelessTasks;

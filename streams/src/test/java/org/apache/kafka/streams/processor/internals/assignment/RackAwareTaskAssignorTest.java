@@ -27,7 +27,6 @@ import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.assignment.AssignmentConfigs;
 import org.apache.kafka.streams.processor.assignment.ProcessId;
-import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
 import org.apache.kafka.test.MockClientSupplier;
 import org.apache.kafka.test.MockInternalTopicManager;
 
@@ -522,9 +521,9 @@ public class RackAwareTaskAssignorTest {
     @MethodSource("paramStoreType")
     public void shouldOptimizeActiveTasks(final boolean stateful, final String assignmentStrategy) {
         setUp(stateful);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1))
         );
         final RackAwareTaskAssignor assignor = new RackAwareTaskAssignor(
             getClusterForAllTopics(),
@@ -664,9 +663,9 @@ public class RackAwareTaskAssignorTest {
     @MethodSource("paramStoreType")
     public void shouldOptimizeActiveTasksWithMoreClients(final boolean stateful, final String assignmentStrategy) {
         setUp(stateful);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0)),
+            mkEntry(1, Set.of(TASK_1_0))
         );
         final RackAwareTaskAssignor assignor = new RackAwareTaskAssignor(
             getClusterForAllTopics(),
@@ -716,9 +715,9 @@ public class RackAwareTaskAssignorTest {
     @MethodSource("paramStoreType")
     public void shouldOptimizeActiveTasksWithMoreClientsWithMoreThanOneTask(final boolean stateful, final String assignmentStrategy) {
         setUp(stateful);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1)),
+            mkEntry(1, Set.of(TASK_1_0))
         );
         final RackAwareTaskAssignor assignor = new RackAwareTaskAssignor(
             getClusterForAllTopics(),
@@ -768,9 +767,9 @@ public class RackAwareTaskAssignorTest {
     @MethodSource("paramStoreType")
     public void shouldBalanceAssignmentWithMoreCost(final boolean stateful, final String assignmentStrategy) {
         setUp(stateful);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_1))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1)),
+            mkEntry(1, Set.of(TASK_1_1))
         );
         final RackAwareTaskAssignor assignor = new RackAwareTaskAssignor(
             getClusterForAllTopics(),

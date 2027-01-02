@@ -20,7 +20,7 @@ import org.apache.kafka.clients.consumer.internals.AutoOffsetResetStrategy;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.StreamsConfig;
-import org.apache.kafka.streams.TopologyConfig.TaskConfig;
+import org.apache.kafka.streams.TopologyConfig;
 import org.apache.kafka.streams.errors.TopologyException;
 import org.apache.kafka.streams.internals.StreamsConfigUtils;
 import org.apache.kafka.streams.internals.StreamsConfigUtils.ProcessingMode;
@@ -36,7 +36,6 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -95,8 +94,8 @@ public class TopologyMetadata {
         paused.set(false);
     }
 
-    public TaskConfig taskConfig() {
-        return builder.topologyConfigs().getTaskConfig();
+    public TopologyConfig topologyConfig() {
+        return builder.topologyConfigs();
     }
 
     public void buildAndRewriteTopology() {
@@ -218,7 +217,7 @@ public class TopologyMetadata {
     /**
      * @return    map of all subtopologies to topics info
      */
-    public Map<Subtopology, TopicsInfo> subtopologyTopicsInfoMap() {
+    public Map<Integer, TopicsInfo> subtopologyTopicsInfoMap() {
         return builder.subtopologyToTopicsInfo();
     }
 
@@ -240,35 +239,5 @@ public class TopologyMetadata {
 
     public InternalTopologyBuilder builder() {
         return builder;
-    }
-
-    public static class Subtopology implements Comparable<Subtopology> {
-        final int nodeGroupId;
-
-        public Subtopology(final int nodeGroupId) {
-            this.nodeGroupId = nodeGroupId;
-        }
-
-        @Override
-        public boolean equals(final Object o) {
-            if (this == o) {
-                return true;
-            }
-            if (o == null || getClass() != o.getClass()) {
-                return false;
-            }
-            final Subtopology that = (Subtopology) o;
-            return nodeGroupId == that.nodeGroupId;
-        }
-
-        @Override
-        public int hashCode() {
-            return Objects.hash(nodeGroupId);
-        }
-
-        @Override
-        public int compareTo(final Subtopology other) {
-            return Integer.compare(nodeGroupId, other.nodeGroupId);
-        }
     }
 }

@@ -28,7 +28,6 @@ import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.assignment.AssignmentConfigs;
 import org.apache.kafka.streams.processor.assignment.ProcessId;
 import org.apache.kafka.streams.processor.internals.InternalTopicManager;
-import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -84,7 +83,7 @@ public class RackAwareTaskAssignor {
     private final Cluster fullMetadata;
     private final Map<TaskId, Set<TopicPartition>> partitionsForTask;
     private final Map<TaskId, Set<TopicPartition>> changelogPartitionsForTask;
-    private final Map<Subtopology, Set<TaskId>> tasksForTopicGroup;
+    private final Map<Integer, Set<TaskId>> tasksForTopicGroup;
     private final AssignmentConfigs assignmentConfigs;
     private final Map<TopicPartition, Set<String>> racksForPartition;
     private final Map<ProcessId, String> rackForProcess;
@@ -96,7 +95,7 @@ public class RackAwareTaskAssignor {
     public RackAwareTaskAssignor(final Cluster fullMetadata,
                                  final Map<TaskId, Set<TopicPartition>> partitionsForTask,
                                  final Map<TaskId, Set<TopicPartition>> changelogPartitionsForTask,
-                                 final Map<Subtopology, Set<TaskId>> tasksForTopicGroup,
+                                 final Map<Integer, Set<TaskId>> tasksForTopicGroup,
                                  final Map<ProcessId, Map<String, Optional<String>>> racksForProcessConsumer,
                                  final InternalTopicManager internalTopicManager,
                                  final AssignmentConfigs assignmentConfigs,

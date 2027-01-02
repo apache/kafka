@@ -27,7 +27,7 @@ import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.metrics.Sensor;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.internals.LogContext;
-import org.apache.kafka.streams.TopologyConfig.TaskConfig;
+import org.apache.kafka.streams.TopologyConfig;
 import org.apache.kafka.streams.errors.DeserializationExceptionHandler;
 import org.apache.kafka.streams.errors.ErrorHandlerContext;
 import org.apache.kafka.streams.errors.LockException;
@@ -133,7 +133,7 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
                       final Set<TopicPartition> inputPartitions,
                       final ProcessorTopology topology,
                       final Consumer<byte[], byte[]> mainConsumer,
-                      final TaskConfig config,
+                      final TopologyConfig config,
                       final StreamsMetricsImpl streamsMetrics,
                       final StateDirectory stateDirectory,
                       final ThreadCache cache,
@@ -201,7 +201,7 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
         resetOffsetsForPartitions = new HashSet<>();
         partitionsToResume = new HashSet<>();
 
-        recordQueueCreator = new RecordQueueCreator(this.logContext, config.timestampExtractor, config.deserializationExceptionHandler);
+        recordQueueCreator = new RecordQueueCreator(this.logContext, config.timestampExtractorSupplier.get(), config.deserializationExceptionHandlerSupplier.get());
 
         recordInfo = new RecordInfo();
 
@@ -240,7 +240,7 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
         }
         timeCurrentIdlingStarted = Optional.empty();
         lastNotReadyLogTime = Optional.empty();
-        processingExceptionHandler = config.processingExceptionHandler;
+        processingExceptionHandler = config.processingExceptionHandlerSupplier.get();
     }
 
     // create queues for each assigned partition and associate them

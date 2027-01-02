@@ -45,7 +45,6 @@ import org.apache.kafka.streams.processor.assignment.TaskAssignor.TaskAssignment
 import org.apache.kafka.streams.processor.assignment.TaskInfo;
 import org.apache.kafka.streams.processor.assignment.TaskTopicPartition;
 import org.apache.kafka.streams.processor.internals.InternalTopologyBuilder.TopicsInfo;
-import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
 import org.apache.kafka.streams.processor.internals.assignment.AssignmentInfo;
 import org.apache.kafka.streams.processor.internals.assignment.AssignorConfiguration;
 import org.apache.kafka.streams.processor.internals.assignment.AssignorConfiguration.AssignmentListener;
@@ -418,11 +417,11 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
 
             // construct the assignment of tasks to clients
 
-            final Map<Subtopology, TopicsInfo> topicGroups = taskManager.topologyMetadata().subtopologyTopicsInfoMap();
+            final Map<Integer, TopicsInfo> topicGroups = taskManager.topologyMetadata().subtopologyTopicsInfoMap();
 
             final Set<String> allSourceTopics = new HashSet<>();
-            final Map<Subtopology, Set<String>> sourceTopicsByGroup = new HashMap<>();
-            for (final Map.Entry<Subtopology, TopicsInfo> entry : topicGroups.entrySet()) {
+            final Map<Integer, Set<String>> sourceTopicsByGroup = new HashMap<>();
+            for (final Map.Entry<Integer, TopicsInfo> entry : topicGroups.entrySet()) {
                 allSourceTopics.addAll(entry.getValue().sourceTopics);
                 sourceTopicsByGroup.put(entry.getKey(), entry.getValue().sourceTopics);
             }
@@ -488,11 +487,11 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
      */
     private ApplicationState buildApplicationState(final TopologyMetadata topologyMetadata,
                                                    final Map<ProcessId, ClientMetadata> clientMetadataMap,
-                                                   final Map<Subtopology, TopicsInfo> topicGroups,
+                                                   final Map<Integer, TopicsInfo> topicGroups,
                                                    final Cluster cluster) {
-        final Map<Subtopology, Set<String>> sourceTopicsByGroup = new HashMap<>();
-        final Map<Subtopology, Set<String>> changelogTopicsByGroup = new HashMap<>();
-        for (final Map.Entry<Subtopology, TopicsInfo> entry : topicGroups.entrySet()) {
+        final Map<Integer, Set<String>> sourceTopicsByGroup = new HashMap<>();
+        final Map<Integer, Set<String>> changelogTopicsByGroup = new HashMap<>();
+        for (final Map.Entry<Integer, TopicsInfo> entry : topicGroups.entrySet()) {
             final Set<String> sourceTopics = entry.getValue().sourceTopics;
             final Set<String> changelogTopics = entry.getValue().changelogTopics();
             sourceTopicsByGroup.put(entry.getKey(), sourceTopics);
@@ -633,15 +632,10 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
 
     /**
      * Computes and assembles all repartition topic metadata then creates the topics if necessary. Also verifies
-     * that all user input topics of each topology have been created ahead of time. If any such source topics are
-     * missing from a NamedTopology, the assignor will skip distributing its tasks until they have been created
-     * and invoke the exception handler (without killing the thread) once for each topology to alert the user of
-     * the missing topics.
-     * <p>
-     * For regular applications without named topologies, the assignor will instead send a shutdown signal to
-     * all clients so the user can identify and resolve the problem.
+     * that all user input topics have been created ahead of time.
      *
      * @return application metadata such as partition info of repartition topics, missing external topics, etc
+     * @throws MissingSourceTopicException if any user input topics are missing
      */
     private RepartitionTopics prepareRepartitionTopics(final Cluster metadata) {
         final RepartitionTopics repartitionTopics = new RepartitionTopics(
@@ -673,7 +667,7 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
      * @param fullMetadata the cluster metadata
      */
     private void populateTasksForMaps(final Map<TopicPartition, TaskId> taskForPartition,
-                                      final Map<Subtopology, Set<TaskId>> tasksForTopicGroup,
+                                      final Map<Integer, Set<TaskId>> tasksForTopicGroup,
                                       final Set<String> allSourceTopics,
                                       final Map<TaskId, Set<TopicPartition>> partitionsForTask,
                                       final Cluster fullMetadata) {
@@ -691,7 +685,7 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
             }
             allAssignedPartitions.addAll(partitions);
 
-            tasksForTopicGroup.computeIfAbsent(new Subtopology(id.subtopology()), k -> new HashSet<>()).add(id);
+            tasksForTopicGroup.computeIfAbsent(id.subtopology(), k -> new HashSet<>()).add(id);
         }
 
         checkAllPartitions(allSourceTopics, partitionsForTask, allAssignedPartitions, fullMetadata);
@@ -730,7 +724,7 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
     private UserTaskAssignmentListener assignTasksToClients(final Cluster fullMetadata,
                                                             final GroupSubscription groupSubscription,
                                                             final Set<String> allSourceTopics,
-                                                            final Map<Subtopology, TopicsInfo> topicGroups,
+                                                            final Map<Integer, TopicsInfo> topicGroups,
                                                             final Map<ProcessId, ClientMetadata> clientMetadataMap,
                                                             final Map<TaskId, Set<TopicPartition>> partitionsForTask,
                                                             final Map<ProcessId, Map<String, Optional<String>>> racksForProcessConsumer,
@@ -740,7 +734,7 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
         }
 
         final Map<TopicPartition, TaskId> taskForPartition = new HashMap<>();
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = new HashMap<>();
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = new HashMap<>();
         populateTasksForMaps(taskForPartition, tasksForTopicGroup, allSourceTopics, partitionsForTask, fullMetadata);
 
         final ChangelogTopics changelogTopics = new ChangelogTopics(

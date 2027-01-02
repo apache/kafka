@@ -17,7 +17,6 @@
 package org.apache.kafka.streams.processor.internals;
 
 import org.apache.kafka.streams.StreamsConfig;
-import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
 import org.apache.kafka.streams.processor.internals.testutil.DummyStreamsConfig;
 
 import org.junit.jupiter.api.Test;
@@ -26,7 +25,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -50,17 +48,5 @@ public class TopologyMetadataTest {
 
         topologyMetadata.resume();
         assertFalse(topologyMetadata.isPaused());
-    }
-
-    @Test
-    public void testSubtopologyCompare() {
-        Subtopology subtopology1 = new Subtopology(0);
-        Subtopology subtopology2 = new Subtopology(1);
-
-        assertTrue(subtopology1.compareTo(subtopology2) < 0);
-
-        subtopology1 = new Subtopology(0);
-        subtopology2 = new Subtopology(0);
-        assertEquals(0, subtopology1.compareTo(subtopology2));
     }
 }

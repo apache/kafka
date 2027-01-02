@@ -244,7 +244,7 @@ class ActiveTaskCreator {
             inputPartitions,
             topology,
             consumer,
-            topologyMetadata.taskConfig(),
+            topologyMetadata.topologyConfig(),
             streamsMetrics,
             stateDirectory,
             cache,
