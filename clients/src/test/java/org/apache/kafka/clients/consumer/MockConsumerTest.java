@@ -18,6 +18,7 @@ package org.apache.kafka.clients.consumer;
 
 import org.apache.kafka.clients.consumer.internals.AutoOffsetResetStrategy;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.record.TimestampType;
 
@@ -35,6 +36,8 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
@@ -579,5 +582,16 @@ public class MockConsumerTest {
         consumer.subscribe(List.of("test"));
         consumer.rebalance(List.of(tp0));
         assertEquals(List.of(tp0), assigned);
+    }
+
+    @Test
+    public void testWakeupFromAnotherThreadDuringPoll() {
+        consumer.assign(List.of(new TopicPartition("test", 0)));
+        consumer.schedulePollTask(() -> {
+            // wakeup() has to return while this thread is still inside poll()
+            var wakeup = CompletableFuture.runAsync(consumer::wakeup);
+            assertDoesNotThrow(() -> wakeup.get(10, TimeUnit.SECONDS));
+        });
+        assertThrows(WakeupException.class, () -> consumer.poll(Duration.ofMillis(1)));
     }
 }
