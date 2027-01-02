@@ -25,6 +25,7 @@ import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData.Altera
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,12 +47,13 @@ public class RuntimeLoggerManagerTest {
             setValue("TRACE")));
     }
 
-    @Test
-    public void testValidateDeleteLogLevelConfig() {
+    @ParameterizedTest
+    @NullAndEmptySource
+    public void testValidateDeleteLogLevelConfig(String value) {
         MANAGER.validateLogLevelConfigs(List.of(new AlterableConfig().
             setName(LOG.getName()).
             setConfigOperation(OpType.DELETE.id()).
-            setValue("")));
+            setValue(value)));
     }
 
     @ParameterizedTest

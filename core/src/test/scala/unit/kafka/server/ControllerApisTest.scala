@@ -19,7 +19,7 @@ package kafka.server
 
 import kafka.network.RequestChannel
 import org.apache.kafka.server.quota.QuotaFactory.QuotaManagers
-import org.apache.kafka.clients.admin.AlterConfigOp
+import org.apache.kafka.clients.admin.{AlterConfigOp, ConfigEntry}
 import org.apache.kafka.common.Uuid.ZERO_UUID
 import org.apache.kafka.common.acl.AclOperation
 import org.apache.kafka.common.config.{ConfigResource, TopicConfig}
@@ -636,24 +636,15 @@ class ControllerApisTest {
   def testIncrementalAlterConfigsWithNullValue(opType: AlterConfigOp.OpType): Unit = {
     val invalidResource = new ConfigResource(ConfigResource.Type.TOPIC, "invalid")
     val validResource = new ConfigResource(ConfigResource.Type.TOPIC, "valid")
-    val requestData = new IncrementalAlterConfigsRequestData().setValidateOnly(true).setResources(
-      new AlterConfigsResourceCollection(util.Arrays.asList(
-        new AlterConfigsResource().
-          setResourceName(invalidResource.name()).
-          setResourceType(invalidResource.`type`().id()).
-          setConfigs(new AlterableConfigCollection(util.Arrays.asList(new AlterableConfig().
-            setName(TopicConfig.CLEANUP_POLICY_CONFIG).
-            setValue(null).
-            setConfigOperation(opType.id())))),
-        // DELETE does not need a value, so null is allowed.
-        new AlterConfigsResource().
-          setResourceName(validResource.name()).
-          setResourceType(validResource.`type`().id()).
-          setConfigs(new AlterableConfigCollection(util.Arrays.asList(new AlterableConfig().
-            setName(TopicConfig.CLEANUP_POLICY_CONFIG).
-            setValue(null).
-            setConfigOperation(AlterConfigOp.OpType.DELETE.id())))))))
-    val request = buildRequest(new IncrementalAlterConfigsRequest.Builder(requestData).build(0))
+    val loggerResource = new ConfigResource(ConfigResource.Type.BROKER_LOGGER, nodeId.toString)
+    val loggerName = LoggerFactory.getLogger(classOf[ControllerApisTest]).getName
+    val cleanupPolicy = new ConfigEntry(TopicConfig.CLEANUP_POLICY_CONFIG, null)
+    val configs = util.Map.of[ConfigResource, util.Collection[AlterConfigOp]](
+      invalidResource, util.List.of(new AlterConfigOp(cleanupPolicy, opType)),
+      loggerResource, util.List.of(new AlterConfigOp(new ConfigEntry(loggerName, null), opType)),
+      validResource, util.List.of(new AlterConfigOp(cleanupPolicy, AlterConfigOp.OpType.DELETE)))
+    val request = buildRequest(new IncrementalAlterConfigsRequest.Builder(
+      util.List.of(invalidResource, loggerResource, validResource), configs, true).build(0))
     val controller = spy(new MockController.Builder().build())
     controllerApis = createControllerApis(None, controller)
     controllerApis.handleIncrementalAlterConfigs(request).get()
@@ -668,18 +659,11 @@ class ControllerApisTest {
     val capturedResponse = ArgumentCaptor.forClass(classOf[AbstractResponse])
     verify(requestChannel).sendResponse(ArgumentMatchers.eq(request), capturedResponse.capture())
     val response = capturedResponse.getValue.asInstanceOf[IncrementalAlterConfigsResponse]
-    assertEquals(Set(
-      new AlterConfigsResourceResponse().
-        setResourceName(invalidResource.name()).
-        setResourceType(invalidResource.`type`().id()).
-        setErrorCode(INVALID_REQUEST.code()).
-        setErrorMessage("Null value not supported for : cleanup.policy"),
-      new AlterConfigsResourceResponse().
-        setResourceName(validResource.name()).
-        setResourceType(validResource.`type`().id()).
-        setErrorCode(NONE.code()).
-        setErrorMessage(null)),
-      response.data().responses().asScala.toSet)
+    assertEquals(3, response.data().responses().size())
+    assertEquals(util.Map.of(
+      invalidResource, new ApiError(INVALID_REQUEST, "Null value not supported for : cleanup.policy"),
+      loggerResource, new ApiError(INVALID_REQUEST, s"Null value not supported for : $loggerName"),
+      validResource, ApiError.NONE), IncrementalAlterConfigsResponse.fromResponseData(response.data()))
   }
 
   @ParameterizedTest
