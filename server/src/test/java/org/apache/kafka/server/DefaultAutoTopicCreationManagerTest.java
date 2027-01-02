@@ -672,6 +672,11 @@ public class DefaultAutoTopicCreationManagerTest {
         // Verify a second request was sent (retry allowed after back-off expires)
         assertEquals(2, topicCreator.withPrincipalCallCount(),
                 "Should have called createTopicWithPrincipal twice");
+        var retryRequest = topicCreator.getWithPrincipalCalls().get(1).request().build();
+        assertEquals(
+            List.of(topics.get("test-topic")),
+            retryRequest.data().topics().valuesList()
+        );
     }
 
     @Test
