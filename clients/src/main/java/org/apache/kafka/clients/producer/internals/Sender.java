@@ -528,6 +528,11 @@ public class Sender implements Runnable {
             transactionManager.setInFlightCorrelationId(clientRequest.correlationId());
             client.poll(retryBackoffMs, time.milliseconds());
             return true;
+        } catch (AuthenticationException e) {
+            // The handler has already been removed from the pending queue. Put it back so that
+            // TransactionManager#authenticationFailed handles it along with any other pending requests.
+            transactionManager.retry(nextRequestHandler);
+            throw e;
         } catch (IOException e) {
             log.debug("Disconnect from {} while trying to send request {}. Going " +
                     "to back off and retry.", targetNode, requestBuilder, e);

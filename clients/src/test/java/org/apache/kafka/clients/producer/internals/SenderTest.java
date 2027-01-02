@@ -26,6 +26,8 @@ import org.apache.kafka.clients.MetadataSnapshot;
 import org.apache.kafka.clients.MockClient;
 import org.apache.kafka.clients.NetworkClient;
 import org.apache.kafka.clients.NodeApiVersions;
+import org.apache.kafka.clients.consumer.ConsumerGroupMetadata;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.Cluster;
@@ -43,6 +45,7 @@ import org.apache.kafka.common.errors.InvalidRequestException;
 import org.apache.kafka.common.errors.InvalidTxnStateException;
 import org.apache.kafka.common.errors.NetworkException;
 import org.apache.kafka.common.errors.RecordTooLargeException;
+import org.apache.kafka.common.errors.SslAuthenticationException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.apache.kafka.common.errors.TransactionAbortableException;
@@ -636,6 +639,144 @@ public class SenderTest {
         assertTrue(transactionManager.hasProducerId());
         assertEquals(producerId, transactionManager.producerIdAndEpoch().producerId);
         assertEquals((short) 0, transactionManager.producerIdAndEpoch().epoch);
+    }
+
+    @Test
+    public void testIdempotentInitProducerIdAuthenticationFailure() throws Exception {
+        final long producerId = 424242L;
+        client = spy(client);
+        TransactionManager transactionManager = createTransactionManager();
+        setupWithTransactionState(transactionManager);
+        Future<RecordMetadata> future = appendToAccumulator(tp0);
+
+        Node node = metadata.fetch().nodes().get(0);
+        SslAuthenticationException exception = new SslAuthenticationException("SSL handshake failed");
+        client.delayReady(node, REQUEST_TIMEOUT);
+        when(client.authenticationException(node)).thenReturn(exception);
+
+        sender.runOnce();
+
+        // The authentication failure is not fatal for an idempotent producer: InitProducerId remains
+        // pending so that it can be retried.
+        assertFalse(transactionManager.hasFatalError());
+        assertFalse(transactionManager.hasProducerId());
+        assertTrue(transactionManager.hasPendingRequests());
+        assertFalse(future.isDone());
+
+        // Once the connection recovers, InitProducerId is retried and the batch is sent.
+        client.delayReady(node, 0);
+        when(client.authenticationException(node)).thenReturn(null);
+        prepareAndReceiveInitProducerId(producerId, Errors.NONE);
+        assertTrue(transactionManager.hasProducerId());
+        assertFalse(transactionManager.hasPendingRequests());
+
+        sender.runOnce();
+        client.respond(produceResponse(tp0, 0, Errors.NONE, 0));
+        sender.runOnce();
+        assertTrue(future.isDone());
+        assertEquals(0, future.get().offset());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testTransactionalInitProducerIdAuthenticationFailure(boolean coordinatorKnown) {
+        client = spy(client);
+        TransactionManager transactionManager = new TransactionManager(new LogContext(), "testAuthenticationFailure",
+                60000, 100L, new ApiVersions(), metadata, false);
+        setupWithTransactionState(transactionManager);
+        TransactionalRequestResult result = transactionManager.initializeTransactions(false);
+        // Queue FindCoordinator while keeping InitProducerId pending.
+        sender.runOnce();
+
+        if (coordinatorKnown) {
+            prepareFindCoordinatorResponse(Errors.NONE, transactionManager.transactionalId());
+            sender.runOnce();
+            assertNotNull(transactionManager.coordinator(CoordinatorType.TRANSACTION));
+        }
+
+        Node node = metadata.fetch().nodes().get(0);
+        client.disconnect(node.idString());
+        client.delayReady(node, REQUEST_TIMEOUT);
+        SslAuthenticationException exception = new SslAuthenticationException("SSL handshake failed");
+        when(client.authenticationException(node)).thenReturn(exception);
+
+        sender.runOnce();
+
+        assertTrue(transactionManager.hasFatalError());
+        assertSame(exception, transactionManager.lastError());
+        assertFalse(transactionManager.hasPendingRequests());
+        assertTrue(result.isCompleted());
+        assertSame(exception, assertThrows(SslAuthenticationException.class,
+                () -> result.await(0, TimeUnit.MILLISECONDS, "Initialization should have failed")));
+        assertFalse(transactionManager.hasProducerId());
+        assertFalse(client.hasInFlightRequests());
+    }
+
+    @Test
+    public void testTransactionalEndTxnAuthenticationFailure() {
+        client = spy(client);
+        TransactionManager transactionManager = new TransactionManager(new LogContext(), "testAuthenticationFailure",
+                60000, 100L, new ApiVersions(), metadata, false);
+        setupWithTransactionState(transactionManager);
+        doInitTransactions(transactionManager, new ProducerIdAndEpoch(123456L, (short) 0));
+
+        transactionManager.beginTransaction();
+        transactionManager.maybeAddPartition(tp0);
+        client.prepareResponse(buildAddPartitionsToTxnResponseData(0, Collections.singletonMap(tp0, Errors.NONE)));
+        sender.runOnce();
+        assertTrue(transactionManager.transactionContainsPartition(tp0));
+
+        // EndTxn is the only pending request, so nothing else would fail the commit if the
+        // dequeued handler were dropped.
+        TransactionalRequestResult result = transactionManager.beginCommit();
+        Node node = metadata.fetch().nodes().get(0);
+        client.disconnect(node.idString());
+        client.delayReady(node, REQUEST_TIMEOUT);
+        SslAuthenticationException exception = new SslAuthenticationException("SSL handshake failed");
+        when(client.authenticationException(node)).thenReturn(exception);
+
+        sender.runOnce();
+
+        assertTrue(transactionManager.hasFatalError());
+        assertSame(exception, transactionManager.lastError());
+        assertFalse(transactionManager.hasPendingRequests());
+        assertTrue(result.isCompleted());
+        assertSame(exception, assertThrows(SslAuthenticationException.class,
+                () -> result.await(0, TimeUnit.MILLISECONDS, "Commit should have failed")));
+        assertFalse(client.hasInFlightRequests());
+    }
+
+    @Test
+    public void testTransactionalAuthenticationFailureWithMultiplePendingRequests() {
+        client = spy(client);
+        TransactionManager transactionManager = new TransactionManager(new LogContext(), "testAuthenticationFailure",
+                60000, 100L, new ApiVersions(), metadata, false);
+        setupWithTransactionState(transactionManager);
+        doInitTransactions(transactionManager, new ProducerIdAndEpoch(123456L, (short) 0));
+
+        // AddOffsetsToTxn and EndTxn are both pending, each with its own result. The former is dequeued for sending
+        // when the authentication failure happens, while the latter remains in the queue.
+        transactionManager.beginTransaction();
+        TransactionalRequestResult sendOffsetsResult = transactionManager.sendOffsetsToTransaction(
+                Collections.singletonMap(tp0, new OffsetAndMetadata(1L)), new ConsumerGroupMetadata("group"));
+        TransactionalRequestResult commitResult = transactionManager.beginCommit();
+
+        Node node = metadata.fetch().nodes().get(0);
+        client.disconnect(node.idString());
+        client.delayReady(node, REQUEST_TIMEOUT);
+        SslAuthenticationException exception = new SslAuthenticationException("SSL handshake failed");
+        when(client.authenticationException(node)).thenReturn(exception);
+
+        sender.runOnce();
+
+        assertTrue(transactionManager.hasFatalError());
+        assertSame(exception, transactionManager.lastError());
+        assertFalse(transactionManager.hasPendingRequests());
+        assertTrue(sendOffsetsResult.isCompleted());
+        assertSame(exception, sendOffsetsResult.error());
+        assertTrue(commitResult.isCompleted());
+        assertSame(exception, commitResult.error());
+        assertFalse(client.hasInFlightRequests());
     }
 
     /**

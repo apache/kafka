@@ -1007,8 +1007,16 @@ public class TransactionManager {
     }
 
     synchronized void authenticationFailed(AuthenticationException e) {
+        // An idempotent producer only sends InitProducerId. Leave it pending so that it is retried, subject to the
+        // reconnect backoff. Batches meanwhile stay in the accumulator until they are sent or expire, as they do for
+        // a non-idempotent producer.
+        if (!isTransactional())
+            return;
+
         for (TxnRequestHandler request : pendingRequests)
-            request.fatalError(e);
+            request.fail(e);
+        pendingRequests.clear();
+        transitionToFatalError(e);
     }
 
     synchronized void failPendingRequests(RuntimeException exception) {
