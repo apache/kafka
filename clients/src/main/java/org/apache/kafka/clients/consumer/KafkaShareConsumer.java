@@ -97,7 +97,7 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  * When a consumer in a share-group fetches records using {@link #poll(Duration)}, it receives available records from any
  * of the topic-partitions that match its subscriptions. Records are acquired for delivery to this consumer with a
  * time-limited <i>acquisition lock</i>. While a record is acquired, it is not available for another consumer. By default,
- * the lock duration is 30 seconds, but it can also be controlled using the group {@code group.share.record.lock.duration.ms}
+ * the lock duration is 30 seconds, but it can also be controlled using the group {@code share.record.lock.duration.ms}
  * configuration property. The idea is that the lock is automatically released once the lock duration has elapsed, and
  * then the record is available to be given to another consumer. The consumer which holds the lock can deal with it in
  * the following ways:
@@ -113,7 +113,7 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  * The cluster limits the number of records acquired for consumers for each topic-partition in a share group. Once the limit
  * is reached, fetching records will temporarily yield no further records until the number of acquired records reduces,
  * as naturally happens when the locks time out. This limit is controlled by the broker configuration property
- * {@code group.share.record.lock.partition.limit}. By limiting the duration of the acquisition lock and automatically
+ * {@code group.share.partition.max.record.locks}. By limiting the duration of the acquisition lock and automatically
  * releasing the locks, the broker ensures delivery progresses even in the presence of consumer failures.
  * <p>
  * The consumer can choose to use implicit or explicit acknowledgement of the records it processes by using the
@@ -253,7 +253,7 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  * information to Kafka.
  *
  * <h3>Reading Transactional Records</h3>
- * The way that share groups handle transactional records is controlled by the {@code group.share.isolation.level}
+ * The way that share groups handle transactional records is controlled by the group {@code share.isolation.level}
  * configuration property. In a share group, the isolation level applies to the entire share group, not just individual
  * consumers.
  * <p>
