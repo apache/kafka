@@ -764,6 +764,9 @@ class Partition(val topicPartition: TopicPartition,
    * Update the follower's state in the leader based on the last fetch request. See
    * [[Replica.updateFetchStateOrThrow()]] for details.
    *
+   * The update is rejected with a NotLeaderOrFollowerException if `fetchLeaderEpoch`, the leader epoch in which the
+   * records were read, is not the current leader epoch.
+   *
    * This method is visible for performance testing (see `UpdateFollowerFetchStateBenchmark`)
    */
   def updateFollowerFetchState(
@@ -772,7 +775,8 @@ class Partition(val topicPartition: TopicPartition,
     followerStartOffset: Long,
     followerFetchTimeMs: Long,
     leaderEndOffset: Long,
-    brokerEpoch: Long
+    brokerEpoch: Long,
+    fetchLeaderEpoch: Int
   ): Unit = {
     // No need to calculate low watermark if there is no delayed DeleteRecordsRequest
     val oldLeaderLW = if (delayedOperations.numDelayedDelete > 0) lowWatermarkIfLeader else -1L
@@ -781,6 +785,12 @@ class Partition(val topicPartition: TopicPartition,
     // Apply read lock here to avoid the race between ISR updates and the fetch requests from rebooted follower. It
     // could break the broker epoch checks in the ISR expansion.
     inReadLock[Exception](leaderIsrUpdateLock, () => {
+      // The leader epoch may have changed since the records were read. The replica state was reset for the new epoch,
+      // so it must not be updated with the result of a fetch from an older epoch.
+      if (fetchLeaderEpoch != leaderEpoch) {
+        throw new NotLeaderOrFollowerException(s"Received stale fetch state update for $topicPartition from replica " +
+          s"${replica.brokerId}. leader epoch=$fetchLeaderEpoch vs expected=$leaderEpoch")
+      }
       replica.updateFetchStateOrThrow(
         followerFetchOffsetMetadata,
         followerStartOffset,
@@ -1300,7 +1310,7 @@ class Partition(val topicPartition: TopicPartition,
 
     if (fetchParams.isFromFollower) {
       // Check that the request is from a valid replica before doing the read
-      val (replica, logReadInfo) = inReadLock(leaderIsrUpdateLock, () => {
+      val (replica, logReadInfo, fetchLeaderEpoch) = inReadLock(leaderIsrUpdateLock, () => {
         val localLog = localLogWithEpochOrThrow(
           fetchPartitionData.currentLeaderEpoch,
           fetchParams.fetchOnlyLeader
@@ -1310,7 +1320,7 @@ class Partition(val topicPartition: TopicPartition,
           fetchPartitionData
         )
         val logReadInfo = readFromLocalLog(localLog)
-        (replica, logReadInfo)
+        (replica, logReadInfo, leaderEpoch)
       })
 
       if (updateFetchState && !logReadInfo.divergingEpoch.isPresent) {
@@ -1320,7 +1330,8 @@ class Partition(val topicPartition: TopicPartition,
           followerStartOffset = fetchPartitionData.logStartOffset,
           followerFetchTimeMs = fetchTimeMs,
           leaderEndOffset = logReadInfo.logEndOffset,
-          fetchParams.replicaEpoch
+          brokerEpoch = fetchParams.replicaEpoch,
+          fetchLeaderEpoch = fetchLeaderEpoch
         )
       }
 

@@ -1467,7 +1467,7 @@ class PartitionTest extends AbstractPartitionTest {
       // simulate topic is deleted at the moment
       partition.delete()
       val replica = new Replica(remoteBrokerId, topicPartition, metadataCache)
-      partition.updateFollowerFetchState(replica, mock(classOf[LogOffsetMetadata]), 0, initializeTimeMs, 0, defaultBrokerEpoch(remoteBrokerId))
+      partition.updateFollowerFetchState(replica, mock(classOf[LogOffsetMetadata]), 0, initializeTimeMs, 0, defaultBrokerEpoch(remoteBrokerId), leaderEpoch)
       mock(classOf[LogReadInfo])
     }).when(partition).fetchRecords(any(), any(), anyLong(), anyInt(), anyBoolean(), anyBoolean())
 
@@ -1994,6 +1994,46 @@ class PartitionTest extends AbstractPartitionTest {
       logEndOffset = log.logEndOffset,
       brokerEpoch = Some(expectedReplicaEpoch)
     )
+  }
+
+  @Test
+  def testFollowerFetchStateNotUpdatedIfLeaderEpochChangesDuringFetch(): Unit = {
+    val log = logManager.getOrCreateLog(topicPartition, topicId.toJava)
+    seedLogData(log, numRecords = 10, leaderEpoch = 4)
+
+    val leaderEpoch = 5
+    val remoteBrokerId = brokerId + 1
+    val replicas = Array(brokerId, remoteBrokerId)
+    addBrokerEpochToMockMetadataCache(metadataCache, replicas)
+
+    val partition = spy(new Partition(
+      topicPartition,
+      replicaLagTimeMaxMs = ReplicationConfigs.REPLICA_LAG_TIME_MAX_MS_DEFAULT,
+      localBrokerId = brokerId,
+      () => defaultBrokerEpoch(brokerId),
+      time,
+      alterPartitionListener,
+      delayedOperations,
+      metadataCache,
+      logManager,
+      alterPartitionManager
+    ))
+    makeLeader(topicId, leaderEpoch, isr = replicas, replicas = replicas, partitionEpoch = 1, isNew = true, partition)
+
+    // Change the leader epoch after the records were read and before the fetch state is updated.
+    doAnswer(invocation => {
+      makeLeader(topicId, leaderEpoch + 1, isr = replicas, replicas = replicas, partitionEpoch = 2, isNew = false, partition)
+      invocation.callRealMethod()
+    }).when(partition).updateFollowerFetchState(any(), any(), anyLong(), anyLong(), anyLong(), anyLong(), anyInt())
+
+    assertThrows(classOf[NotLeaderOrFollowerException], () => fetchFollower(partition,
+      replicaId = remoteBrokerId,
+      fetchOffset = log.logEndOffset,
+      leaderEpoch = Some(leaderEpoch)
+    ))
+    assertEquals(leaderEpoch + 1, partition.getLeaderEpoch)
+    assertEquals(Some(UnifiedLog.UNKNOWN_OFFSET),
+      partition.getReplica(remoteBrokerId).map(_.stateSnapshot.logEndOffset))
   }
 
   @Test
