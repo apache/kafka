@@ -420,7 +420,14 @@ class WorkerSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]>, SinkReco
         log.trace("Committing offsets for partitions {}", topicPartitions);
         if (workerErrantRecordReporter != null) {
             log.trace("Awaiting reported errors to be completed");
-            workerErrantRecordReporter.awaitFutures(topicPartitions);
+            try {
+                workerErrantRecordReporter.awaitFutures(topicPartitions);
+            } catch (ConnectException e) {
+                if (closing) {
+                    task.close(topicPartitions);
+                }
+                throw e;
+            }
             log.trace("Completed reported errors");
         }
 

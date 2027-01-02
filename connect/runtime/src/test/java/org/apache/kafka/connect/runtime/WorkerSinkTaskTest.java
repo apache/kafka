@@ -26,8 +26,10 @@ import org.apache.kafka.clients.consumer.OffsetCommitCallback;
 import org.apache.kafka.clients.consumer.RebalanceConsumer;
 import org.apache.kafka.clients.consumer.RebalanceListener;
 import org.apache.kafka.clients.consumer.internals.AutoOffsetResetStrategy;
+import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.RecordTooLargeException;
 import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.Headers;
@@ -48,6 +50,7 @@ import org.apache.kafka.connect.runtime.errors.ErrorReporter;
 import org.apache.kafka.connect.runtime.errors.ProcessingContext;
 import org.apache.kafka.connect.runtime.errors.RetryWithToleranceOperator;
 import org.apache.kafka.connect.runtime.errors.RetryWithToleranceOperatorTest;
+import org.apache.kafka.connect.runtime.errors.WorkerErrantRecordReporter;
 import org.apache.kafka.connect.runtime.isolation.PluginClassLoader;
 import org.apache.kafka.connect.runtime.isolation.TestPlugins;
 import org.apache.kafka.connect.runtime.standalone.StandaloneConfig;
@@ -83,6 +86,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -93,6 +97,7 @@ import java.util.stream.Collectors;
 import static org.apache.kafka.connect.runtime.WorkerTestUtils.getTransformationChain;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -106,6 +111,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -149,6 +155,7 @@ public class WorkerSinkTaskTest {
     private final TargetState initialState = TargetState.STARTED;
     private MockTime time;
     private WorkerSinkTask workerTask;
+    private WorkerErrantRecordReporter workerErrantRecordReporter;
     @Mock
     private SinkTask sinkTask;
     @Mock
@@ -230,7 +237,7 @@ public class WorkerSinkTaskTest {
                 taskId, task, statusListener, initialState, workerConfig, ClusterConfigState.EMPTY, connectMetrics,
                 keyConverterPlugin, valueConverterPlugin, errorMetrics, headerConverterPlugin,
                 transformationChain, consumer, loader, time,
-                retryWithToleranceOperator, null, statusBackingStore, errorReportersSupplier, null, TestPlugins.noOpLoaderSwap());
+                retryWithToleranceOperator, workerErrantRecordReporter, statusBackingStore, errorReportersSupplier, null, TestPlugins.noOpLoaderSwap());
     }
 
     @AfterEach
@@ -1324,6 +1331,45 @@ public class WorkerSinkTaskTest {
         assertEquals(putException, thrownException.getCause(), "Exception from put should be the cause");
         assertTrue(thrownException.getSuppressed().length > 0, "Exception from close should be suppressed");
         assertEquals(closeException, thrownException.getSuppressed()[0]);
+    }
+
+    @Test
+    public void testFailedErrantRecordReportPreventsFinalOffsetCommit() {
+        RetryWithToleranceOperator<ConsumerRecord<byte[], byte[]>> toleranceOperator = RetryWithToleranceOperatorTest.allOperator();
+        CompletableFuture<RecordMetadata> dlqWrite = new CompletableFuture<>();
+        toleranceOperator.reporters(List.of(context -> dlqWrite));
+        workerErrantRecordReporter = new WorkerErrantRecordReporter(toleranceOperator, keyConverter, valueConverter, headerConverter);
+        createTask(initialState, transformationChain, toleranceOperator);
+
+        workerTask.initialize(TASK_CONFIG);
+        workerTask.initializeAndStart();
+        verifyInitializeTask();
+
+        expectTaskGetTopic();
+        expectPollInitialAssignment()
+                .thenAnswer(expectConsumerPoll(1));
+        expectConversionAndTransformation(null, new RecordHeaders());
+
+        doNothing()
+                .doAnswer(invocation -> {
+                    List<SinkRecord> records = invocation.getArgument(0);
+                    workerErrantRecordReporter.report(records.get(0), new RuntimeException("bad record"));
+                    // The write to the dead letter queue fails before the next offset commit
+                    dlqWrite.completeExceptionally(new RecordTooLargeException());
+                    sinkTaskContext.getValue().requestCommit();
+                    return null;
+                })
+                .when(sinkTask).put(anyList());
+
+        ConnectException thrownException = assertThrows(ConnectException.class, () -> workerTask.execute());
+        assertInstanceOf(RecordTooLargeException.class, thrownException.getCause().getCause());
+
+        // Neither the requested commit nor the one during shutdown may pass the reported record
+        verify(sinkTask, never()).preCommit(anyMap());
+        verify(consumer, never()).commitAsync(anyMap(), any());
+        verify(consumer, never()).commitSync(anyMap());
+        // The task still gets the chance to release its resources
+        verify(sinkTask).close(any());
     }
 
     @Test

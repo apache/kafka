@@ -113,26 +113,49 @@ public class WorkerErrantRecordReporter implements ErrantRecordReporter {
         Future<Void> future = retryWithToleranceOperator.executeFailed(context, Stage.TASK_PUT, SinkTask.class, error);
         taskPutException.compareAndSet(null, error);
 
-        if (!future.isDone()) {
+        if (!isSuccessful(future)) {
             TopicPartition partition = new TopicPartition(context.original().topic(), context.original().partition());
             futures.computeIfAbsent(partition, p -> new ArrayList<>()).add(future);
         }
         return future;
     }
 
+    // A report can fail before it returns, for example if the record is too large for the producer
+    private static boolean isSuccessful(Future<Void> future) {
+        if (!future.isDone()) {
+            return false;
+        }
+        try {
+            future.get();
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (ExecutionException e) {
+            return false;
+        }
+    }
+
     /**
-     * Awaits the completion of all error reports for a given set of topic partitions
+     * Awaits the completion of all error reports for a given set of topic partitions. If a report has failed,
+     * every later call for its partition fails as well, so that no offsets are committed for it.
      * @param topicPartitions the topic partitions to await reporter completion for
      */
     public void awaitFutures(Collection<TopicPartition> topicPartitions) {
-        futuresFor(topicPartitions).forEach(future -> {
-            try {
-                future.get();
-            } catch (InterruptedException | ExecutionException e) {
-                log.error("Encountered an error while awaiting an errant record future's completion.", e);
-                throw new ConnectException(e);
+        for (TopicPartition topicPartition : topicPartitions) {
+            for (Future<Void> future : futuresFor(List.of(topicPartition))) {
+                try {
+                    future.get();
+                } catch (InterruptedException | ExecutionException e) {
+                    if (e instanceof ExecutionException) {
+                        // The task commits once more while it shuts down. That commit must fail, too.
+                        futures.computeIfAbsent(topicPartition, p -> new ArrayList<>()).add(future);
+                    }
+                    log.error("Encountered an error while awaiting an errant record future's completion.", e);
+                    throw new ConnectException(e);
+                }
             }
-        });
+        }
     }
 
     /**
