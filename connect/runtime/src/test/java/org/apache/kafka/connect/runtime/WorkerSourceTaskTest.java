@@ -83,6 +83,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import static org.apache.kafka.connect.integration.TestableSourceConnector.TOPIC_CONFIG;
@@ -113,6 +114,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -702,6 +704,44 @@ public class WorkerSourceTaskTest {
 
         //Double check to make sure all submitted records were cleared
         assertEquals(0, workerTask.submittedRecords.records.size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testRecordsDroppedByCancelAreNotCommitted(boolean enableTopicCreation) throws Exception {
+        setup(enableTopicCreation);
+        createWorkerTaskWithErrorToleration();
+        expectTopicCreation(TOPIC);
+
+        final Map<String, Object> offset2 = Map.of("key", 13);
+        SourceRecord record1 = new SourceRecord(PARTITION, OFFSET, TOPIC, 1, KEY_SCHEMA, KEY, RECORD_SCHEMA, RECORD);
+        SourceRecord record2 = new SourceRecord(PARTITION, offset2, TOPIC, 2, KEY_SCHEMA, KEY, RECORD_SCHEMA, RECORD);
+
+        expectOffsetFlush();
+        expectPreliminaryCalls();
+
+        // record 1 is sent, record 2 is still in the producer when the task is cancelled
+        AtomicReference<Callback> pendingCallback = new AtomicReference<>();
+        when(producer.send(any(ProducerRecord.class), any(Callback.class)))
+                .thenAnswer(producerSendAnswer(true))
+                .thenAnswer(invocation -> {
+                    pendingCallback.set(invocation.getArgument(1));
+                    return null;
+                });
+        doAnswer(invocation -> {
+            pendingCallback.get().onCompletion(null, new KafkaException("Producer is closed forcefully."));
+            return null;
+        }).when(producer).close(Duration.ZERO);
+
+        workerTask.toSend = List.of(record1, record2);
+        workerTask.sendRecords();
+        workerTask.cancel();
+        workerTask.updateCommittableOffsets();
+        workerTask.commitOffsets();
+
+        verify(offsetWriter).offset(PARTITION, OFFSET);
+        verify(offsetWriter, never()).offset(PARTITION, offset2);
+        verify(sourceTask, never()).commitRecord(any(SourceRecord.class), isNull());
     }
 
     @ParameterizedTest
