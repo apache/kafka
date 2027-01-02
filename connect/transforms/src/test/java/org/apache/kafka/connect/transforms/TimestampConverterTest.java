@@ -25,6 +25,7 @@ import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.data.Time;
 import org.apache.kafka.connect.data.Timestamp;
+import org.apache.kafka.connect.errors.DataException;
 import org.apache.kafka.connect.source.SourceRecord;
 
 import org.junit.jupiter.api.AfterEach;
@@ -36,6 +37,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.util.Calendar;
 import java.util.GregorianCalendar;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
 import java.util.stream.Stream;
@@ -136,6 +138,18 @@ public class TimestampConverterTest {
     public void testConfigMissingFormat() {
         assertThrows(ConfigException.class,
             () -> xformValue.configure(Map.of(TimestampConverter.TARGET_TYPE_CONFIG, "string")));
+    }
+
+    @Test
+    public void testStringInputWithoutFormat() {
+        xformValue.configure(Map.of(TimestampConverter.TARGET_TYPE_CONFIG, "Timestamp"));
+
+        for (SourceRecord record : List.of(
+                createRecordSchemaless(DATE_PLUS_TIME_STRING),
+                createRecordWithSchema(Schema.STRING_SCHEMA, DATE_PLUS_TIME_STRING))) {
+            DataException error = assertThrows(DataException.class, () -> xformValue.apply(record));
+            assertEquals("TimestampConverter requires a format to parse string timestamps", error.getMessage());
+        }
     }
 
     @Test

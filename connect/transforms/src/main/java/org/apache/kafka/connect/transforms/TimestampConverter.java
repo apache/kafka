@@ -139,6 +139,8 @@ public abstract class TimestampConverter<R extends ConnectRecord<R>> implements 
             public Date toRaw(Config config, Object orig) {
                 if (!(orig instanceof String))
                     throw new DataException("Expected string timestamp to be a String, but found " + orig.getClass());
+                if (config.format == null)
+                    throw new DataException("TimestampConverter requires a format to parse string timestamps");
                 try {
                     return config.format.parse((String) orig);
                 } catch (ParseException e) {
