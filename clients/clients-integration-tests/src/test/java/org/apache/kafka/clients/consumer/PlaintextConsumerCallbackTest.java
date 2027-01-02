@@ -924,7 +924,8 @@ public class PlaintextConsumerCallbackTest {
 
                 @Override
                 public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
-                    if (partitions.contains(tp)) {
+                    // close() may call this again for the same partitions.
+                    if (partitions.contains(tp) && !partitionsLost.get()) {
                         execute.accept(rc, partitions);
                         partitionsLost.set(true);
                     }
