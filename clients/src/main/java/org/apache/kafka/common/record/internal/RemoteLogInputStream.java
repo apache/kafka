@@ -29,6 +29,8 @@ import static org.apache.kafka.common.record.internal.Records.MAGIC_OFFSET;
 import static org.apache.kafka.common.record.internal.Records.SIZE_OFFSET;
 
 public class RemoteLogInputStream implements LogInputStream<RecordBatch> {
+    private static final int INITIAL_BUFFER_SIZE = 1024 * 1024;
+
     private final InputStream inputStream;
     // LogHeader buffer up to magic.
     private final ByteBuffer logHeaderBuffer = ByteBuffer.allocate(HEADER_SIZE_UP_TO_MAGIC);
@@ -52,19 +54,30 @@ public class RemoteLogInputStream implements LogInputStream<RecordBatch> {
         if (size < LegacyRecord.RECORD_OVERHEAD_V0)
             throw new CorruptRecordException(String.format("Found record size %d smaller than minimum record " +
                                                                    "overhead (%d).", size, LegacyRecord.RECORD_OVERHEAD_V0));
+        if (size > Integer.MAX_VALUE - LOG_OVERHEAD)
+            throw new CorruptRecordException(String.format("Found record size %d larger than the maximum record " +
+                                                                   "size (%d).", size, Integer.MAX_VALUE - LOG_OVERHEAD));
 
         // Total size is: "LOG_OVERHEAD + the size of the rest of the content"
         int bufferSize = LOG_OVERHEAD + size;
         // buffer contains the complete payload including header and records.
-        ByteBuffer buffer = ByteBuffer.allocate(bufferSize);
+        ByteBuffer buffer = ByteBuffer.allocate(Math.min(bufferSize, INITIAL_BUFFER_SIZE));
 
         // write log header into buffer
         buffer.put(logHeaderBuffer);
 
         // write the records payload into the buffer
-        Utils.readFully(inputStream, buffer);
-        if (buffer.position() != bufferSize)
-            return null;
+        while (true) {
+            Utils.readFully(inputStream, buffer);
+            if (buffer.hasRemaining())
+                return null;
+            if (buffer.position() == bufferSize)
+                break;
+            ByteBuffer larger = ByteBuffer.allocate((int) Math.min(2L * buffer.capacity(), bufferSize));
+            buffer.flip();
+            larger.put(buffer);
+            buffer = larger;
+        }
         buffer.rewind();
 
         byte magic = logHeaderBuffer.get(MAGIC_OFFSET);
