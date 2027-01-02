@@ -30,11 +30,9 @@ import org.apache.kafka.streams.kstream.Consumed;
 import org.apache.kafka.streams.kstream.GlobalKTable;
 import org.apache.kafka.streams.kstream.KStream;
 import org.apache.kafka.streams.kstream.KeyValueMapper;
-import org.apache.kafka.streams.kstream.Materialized;
 import org.apache.kafka.streams.kstream.Named;
 import org.apache.kafka.streams.kstream.ValueJoinerWithKey;
 import org.apache.kafka.streams.kstream.ValueJoinerWithStreamAndMappedKey;
-import org.apache.kafka.streams.state.Stores;
 import org.apache.kafka.test.MockApiProcessor;
 import org.apache.kafka.test.MockApiProcessorSupplier;
 import org.apache.kafka.test.MockValueJoiner;
@@ -47,7 +45,6 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
-import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 
@@ -71,15 +68,6 @@ public class KStreamGlobalKTableJoinTest {
 
     @BeforeEach
     public void setUp() {
-        // use un-versioned store by default
-        init(Optional.empty());
-    }
-
-    private void initWithVersionedStore(final long historyRetentionMs) {
-        init(Optional.of(historyRetentionMs));
-    }
-
-    private void init(final Optional<Long> versionedStoreHistoryRetentionMs) {
         builder = new StreamsBuilder();
         final KStream<Integer, String> stream;
         final GlobalKTable<String, String> table; // value of stream optionally contains key of table
@@ -89,12 +77,7 @@ public class KStreamGlobalKTableJoinTest {
         final Consumed<Integer, String> streamConsumed = Consumed.with(Serdes.Integer(), Serdes.String());
         final Consumed<String, String> tableConsumed = Consumed.with(Serdes.String(), Serdes.String());
         stream = builder.stream(streamTopic, streamConsumed);
-        if (versionedStoreHistoryRetentionMs.isPresent()) {
-            table = builder.globalTable(globalTableTopic, tableConsumed, Materialized.as(
-                Stores.persistentVersionedKeyValueStore("table", Duration.ofMillis(versionedStoreHistoryRetentionMs.get()))));
-        } else {
-            table = builder.globalTable(globalTableTopic, tableConsumed);
-        }
+        table = builder.globalTable(globalTableTopic, tableConsumed);
         keyMapper = (key, value) -> {
             final String[] tokens = value.split(",");
             // Value is comma-delimited. If second token is present, it's the key to the global ktable.

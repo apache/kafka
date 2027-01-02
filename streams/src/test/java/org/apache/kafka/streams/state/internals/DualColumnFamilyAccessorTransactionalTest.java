@@ -86,10 +86,6 @@ public class DualColumnFamilyAccessorTransactionalTest {
         return v.getBytes(StandardCharsets.UTF_8);
     }
 
-    private static String str(final byte[] bytes) {
-        return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
-    }
-
     @BeforeEach
     public void setUp() throws RocksDBException {
         dbDir = TestUtils.tempDirectory();

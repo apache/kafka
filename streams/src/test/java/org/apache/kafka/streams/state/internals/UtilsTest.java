@@ -294,16 +294,6 @@ public class UtilsTest {
         return res;
     }
 
-    private static byte[] timestampedValueWithEmptyHeadersInvalidTimestamp() {
-        // header size: 1 byte, empty headers: 0 bytes, invalid timestamp: 1 byte, value: 1 byte
-        final byte[] invalid = new byte[1 + 0 + 1 + 1];
-        final ByteBuffer buf = ByteBuffer.wrap(invalid);
-        buf.put((byte) 0x00); // header size
-        buf.put((byte) 0x01); // invalid timestamp, should be StateSerde.TIMESTAMP_SIZE
-        buf.put((byte) 0x02); // plain value, small enough for the whole data to go under the min data size
-        return invalid;
-    }
-
     private static Stream<Arguments> invalidHeaderSizes() {
         return Stream.of(-1, Integer.MAX_VALUE, Integer.MIN_VALUE, OVERFLOW_HEADERS_SIZE).map(Arguments::of);
     }

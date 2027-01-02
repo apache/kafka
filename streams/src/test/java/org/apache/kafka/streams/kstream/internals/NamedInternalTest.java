@@ -23,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 public class NamedInternalTest {
 
     private static final String TEST_PREFIX = "prefix-";
-    private static final String TEST_VALUE = "default-value";
     private static final String TEST_SUFFIX = "-suffix";
 
     private static class TestNameProvider implements InternalNameProvider {

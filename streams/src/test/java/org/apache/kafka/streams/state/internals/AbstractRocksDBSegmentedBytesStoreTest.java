@@ -26,12 +26,10 @@ import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.RecordBatch;
-import org.apache.kafka.common.serialization.Deserializer;
 import org.apache.kafka.common.serialization.LongDeserializer;
 import org.apache.kafka.common.serialization.LongSerializer;
 import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.common.serialization.Serializer;
-import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.common.utils.MockTime;
@@ -108,7 +106,6 @@ public abstract class AbstractRocksDBSegmentedBytesStoreTest<S extends Segment> 
     final long segmentInterval = 60_000L;
     final String storeName = "bytes-store";
     private final Serializer<String> stringSerializer = new StringSerializer();
-    private final Deserializer<String> stringDeserializer = new StringDeserializer();
     private final Serializer<Long> longSerializer = new LongSerializer();
 
     public SegmentedBytesStore.KeySchema schema;
