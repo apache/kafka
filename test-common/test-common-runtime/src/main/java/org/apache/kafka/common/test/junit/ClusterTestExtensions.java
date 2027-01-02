@@ -28,6 +28,7 @@ import org.apache.kafka.common.test.api.DetectThreadLeak;
 import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.server.common.Feature;
 import org.apache.kafka.server.util.timer.SystemTimer;
+import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.extension.AfterEachCallback;
 import org.junit.jupiter.api.extension.BeforeEachCallback;
@@ -45,12 +46,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
-
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * This class is a custom JUnit extension that will generate some number of test invocations depending on the processing
@@ -118,6 +118,9 @@ public class ClusterTestExtensions implements TestTemplateInvocationContextProvi
     private static final String MINA_NIO_PROCESSOR_THREAD_PREFIX = "NioProcessor";
 
     private static final String DETECT_THREAD_LEAK_KEY = "detectThreadLeak";
+    // After hooks may release objects whose threads have not yet terminated. Poll for a short
+    // window so those threads can exit before the leak check fails.
+    private static final long THREAD_LEAK_GRACE_PERIOD_MS = 5_000L;
     private static final Set<String> SKIPPED_THREAD_PREFIX = Set.of(METRICS_METER_TICK_THREAD_PREFIX, SCALA_THREAD_PREFIX,
             FORK_JOIN_POOL_THREAD_PREFIX, JUNIT_THREAD_PREFIX, ATTACH_LISTENER_THREAD_PREFIX, PROCESS_REAPER_THREAD_PREFIX,
             RMI_THREAD_PREFIX, SystemTimer.SYSTEM_TIMER_THREAD_PREFIX, JDK_INTERNAL_CLEANERIMPL_THREAD_PREFIX,
@@ -184,19 +187,29 @@ public class ClusterTestExtensions implements TestTemplateInvocationContextProvi
     }
 
     @Override
-    public void afterEach(ExtensionContext context) {
+    public void afterEach(ExtensionContext context) throws InterruptedException {
         if (isClusterTest(context)) {
             DetectThreadLeak detectThreadLeak = getStore(context).remove(DETECT_THREAD_LEAK_KEY, DetectThreadLeak.class);
             if (detectThreadLeak == null) {
                 return;
             }
 
-            List<Thread> threads = detectThreadLeak.newThreads();
-            assertTrue(threads.isEmpty(), "Thread leak detected: " + threads.stream()
-                .map(t -> Optional.ofNullable(t.getThreadGroup())
-                    .map(ThreadGroup::getName).orElse("<terminated>") + "/" + t.getName())
-                .collect(Collectors.joining(", ")));
+            AtomicReference<List<Thread>> leakedThreads = new AtomicReference<>(List.of());
+            TestUtils.waitForCondition(() -> {
+                List<Thread> threads = detectThreadLeak.newThreads();
+                if (!threads.isEmpty()) {
+                    leakedThreads.set(threads);
+                }
+                return threads.isEmpty();
+            }, THREAD_LEAK_GRACE_PERIOD_MS, () -> leakedThreadsMessage(leakedThreads.get()));
         }
+    }
+
+    private static String leakedThreadsMessage(List<Thread> threads) {
+        return "Thread leak detected: " + threads.stream()
+            .map(t -> Optional.ofNullable(t.getThreadGroup())
+                .map(ThreadGroup::getName).orElse("<terminated>") + "/" + t.getName())
+            .collect(Collectors.joining(", "));
     }
 
     private Store getStore(ExtensionContext context) {
