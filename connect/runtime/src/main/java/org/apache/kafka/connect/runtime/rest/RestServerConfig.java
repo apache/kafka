@@ -69,7 +69,7 @@ public abstract class RestServerConfig extends AbstractConfig {
 
     public static final String ACCESS_CONTROL_ALLOW_ORIGIN_CONFIG = "access.control.allow.origin";
     private static final String ACCESS_CONTROL_ALLOW_ORIGIN_DOC =
-            "Value to set the Access-Control-Allow-Origin header to for REST API requests." +
+            "Value to set the Access-Control-Allow-Origin header to for REST API requests. " +
                     "To enable cross origin access, set this to the domain of the application that should be permitted" +
                     " to access the API, or '*' to allow access from any domain. The default value only allows access" +
                     " from the domain of the REST API.";

@@ -406,14 +406,14 @@ public class ClientQuotaControlManagerTest {
     @Test
     public void testConfigKeysForEntityTypeWithIpAndUser() {
         testConfigKeysError(List.of(ClientQuotaEntity.IP, ClientQuotaEntity.USER),
-            new ApiError(Errors.INVALID_REQUEST, "Invalid quota entity combination, IP entity should" +
+            new ApiError(Errors.INVALID_REQUEST, "Invalid quota entity combination, IP entity should " +
                 "not be combined with User or ClientId"));
     }
 
     @Test
     public void testConfigKeysForEntityTypeWithIpAndClientId() {
         testConfigKeysError(List.of(ClientQuotaEntity.IP, ClientQuotaEntity.CLIENT_ID),
-            new ApiError(Errors.INVALID_REQUEST, "Invalid quota entity combination, IP entity should" +
+            new ApiError(Errors.INVALID_REQUEST, "Invalid quota entity combination, IP entity should " +
                 "not be combined with User or ClientId"));
     }
 

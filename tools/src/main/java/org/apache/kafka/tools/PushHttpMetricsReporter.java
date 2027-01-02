@@ -90,7 +90,7 @@ public class PushHttpMetricsReporter implements MetricsReporter {
             .define(METRICS_PERIOD_CONFIG, ConfigDef.Type.INT, ConfigDef.Importance.HIGH,
                     "The frequency at which metrics should be reported, in second")
             .define(METRICS_HOST_CONFIG, ConfigDef.Type.STRING, "", ConfigDef.Importance.LOW,
-                    "The hostname to report with each metric; if empty, defaults to the FQDN that can be automatically" +
+                    "The hostname to report with each metric; if empty, defaults to the FQDN that can be automatically " +
                             "determined")
             .define(CLIENT_ID_CONFIG, ConfigDef.Type.STRING, "", ConfigDef.Importance.LOW,
                     "Client ID to identify the application, generally inherited from the " +

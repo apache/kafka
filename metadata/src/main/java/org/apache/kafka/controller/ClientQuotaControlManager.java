@@ -238,7 +238,7 @@ public class ClientQuotaControlManager {
         final Map<String, ConfigDef.ConfigKey> configKeys;
         if (hasIp) {
             if (hasUser || hasClientId) {
-                return new ApiError(Errors.INVALID_REQUEST, "Invalid quota entity combination, IP entity should" +
+                return new ApiError(Errors.INVALID_REQUEST, "Invalid quota entity combination, IP entity should " +
                     "not be combined with User or ClientId");
             } else {
                 if (isValidIpEntity(entity.get(ClientQuotaEntity.IP))) {
