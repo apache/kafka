@@ -64,8 +64,10 @@ public class ListOffsetRequestBenchmark {
     @Setup(Level.Trial)
     public void setup() {
         this.offsetData = new HashMap<>();
+        Map<String, Uuid> topicIds = new HashMap<>();
         for (int topicIdx = 0; topicIdx < topicCount; topicIdx++) {
             String topic = UUID.randomUUID().toString();
+            topicIds.put(topic, Uuid.randomUuid());
             for (int partitionId = 0; partitionId < partitionCount; partitionId++) {
                 ListOffsetsRequestData.ListOffsetsPartition data = new ListOffsetsRequestData.ListOffsetsPartition()
                     .setPartitionIndex(partitionId);
@@ -74,8 +76,7 @@ public class ListOffsetRequestBenchmark {
         }
 
         // The latest version identifies the topics by ID.
-        List<ListOffsetsRequestData.ListOffsetsTopic> topics = ListOffsetsRequest.toListOffsetsTopics(offsetData);
-        topics.forEach(topic -> topic.setTopicId(Uuid.randomUuid()));
+        List<ListOffsetsRequestData.ListOffsetsTopic> topics = ListOffsetsRequest.toListOffsetsTopics(offsetData, topicIds);
         this.offsetRequest = ListOffsetsRequest.Builder.forConsumer(IsolationLevel.READ_UNCOMMITTED, true)
                 .setTargetTimes(topics)
                 .build(ApiKeys.LIST_OFFSETS.latestVersion());
