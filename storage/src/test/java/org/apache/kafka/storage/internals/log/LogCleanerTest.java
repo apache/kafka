@@ -131,6 +131,14 @@ public class LogCleanerTest {
     }
 
     @Test
+    public void testDedupeBufferSizePerThread() {
+        assertEquals(64 * 1024 * 1024, LogCleaner.dedupeBufferSizePerThread(128 * 1024 * 1024L, 2));
+        // The buffer is a single array, and the JVM cannot allocate an array of Integer.MAX_VALUE bytes
+        assertEquals(Integer.MAX_VALUE - 8, LogCleaner.dedupeBufferSizePerThread(Integer.MAX_VALUE, 1));
+        assertEquals(Integer.MAX_VALUE - 8, LogCleaner.dedupeBufferSizePerThread(8L * 1024 * 1024 * 1024, 2));
+    }
+
+    @Test
     public void testRemoveMetricsOnClose() {
         try (MockedConstruction<KafkaMetricsGroup> mockMetricsGroupCtor = mockConstruction(KafkaMetricsGroup.class)) {
             LogCleaner logCleaner = new LogCleaner(new CleanerConfig(true),
