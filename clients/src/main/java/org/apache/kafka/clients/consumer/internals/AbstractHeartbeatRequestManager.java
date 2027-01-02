@@ -413,7 +413,8 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
             long heartbeatIntervalMs = heartbeatIntervalForResponse(response);
             // The heartbeat interval is a group config owned by the broker, so log it when it changes to give
             // visibility into the value the coordinator is applying (it is not derivable from client config).
-            if (heartbeatIntervalMs != previousHeartbeatIntervalMs) {
+            // A leave response (memberEpoch < 0) carries no group config, so its interval is not logged.
+            if (heartbeatIntervalMs != previousHeartbeatIntervalMs && membershipManager().memberEpoch(response) >= 0) {
                 logger.info("Member {} received heartbeat interval {}ms from the group coordinator", membershipManager().memberId(), heartbeatIntervalMs);
             }
             heartbeatRequestState.updateHeartbeatIntervalMs(heartbeatIntervalMs);
