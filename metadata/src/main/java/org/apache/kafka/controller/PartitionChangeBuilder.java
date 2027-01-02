@@ -526,9 +526,18 @@ public class PartitionChangeBuilder {
 
     private void maybeUpdateLastKnownLeader(PartitionChangeRecord record) {
         if (!useLastKnownLeaderInBalancedRecovery || !eligibleLeaderReplicasEnabled) return;
-        if (record.leader() == NO_LEADER && partition.lastKnownElr.length == 0) {
-            // Only update the last known leader when the first time the partition becomes leaderless.
-            record.setLastKnownElr(List.of(partition.leader));
+        boolean willBeLeaderless = record.leader() == NO_LEADER ||
+            (record.leader() == NO_LEADER_CHANGE && partition.leader == NO_LEADER);
+        if (willBeLeaderless && partition.lastKnownElr.length == 0) {
+            if (partition.leader != NO_LEADER) {
+                // Only update the last known leader when the first time the partition becomes leaderless.
+                record.setLastKnownElr(List.of(partition.leader));
+            } else if (targetIsr.isEmpty() && partition.isr.length == 1) {
+                // The partition became leaderless while ELR was disabled, so the last known leader was not stored
+                // then. Without ELR, the last leader stays in the ISR, so take it from there before the ISR
+                // becomes empty.
+                record.setLastKnownElr(List.of(partition.isr[0]));
+            }
         } else if (record.leader() >= 0 && partition.lastKnownElr.length > 0) {
             // Clear the LastKnownElr field if the partition will have or continues to have a valid leader.
             record.setLastKnownElr(List.of());
