@@ -66,7 +66,6 @@ import org.apache.kafka.common.requests.AlterPartitionRequest;
 import org.apache.kafka.common.requests.ApiError;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
-import org.apache.kafka.common.test.api.Flaky;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.LogContext;
@@ -609,19 +608,16 @@ public class QuorumControllerTest {
         }
     }
 
-    @Flaky("KAFKA-18981")
     @Test
     public void testMinIsrUpdateWithElr() throws Throwable {
         List<Integer> allBrokers = List.of(1, 2, 3);
         List<Integer> brokersToKeepUnfenced = List.of(1);
         List<Integer> brokersToFence = List.of(2, 3);
         short replicationFactor = (short) allBrokers.size();
-        long sessionTimeoutMillis = 300;
 
         try (
                 MockRaftClientTestEnv clientEnv = new MockRaftClientTestEnv.Builder(1).build();
                 QuorumControllerTestEnv controlEnv = new QuorumControllerTestEnv.Builder(clientEnv).
-                setSessionTimeoutMillis(OptionalLong.of(sessionTimeoutMillis)).
                 setBootstrapMetadata(BootstrapMetadata.fromVersion(MetadataVersion.IBP_4_0_IV1, "test-provided bootstrap ELR enabled")).
                 build()
         ) {
@@ -674,20 +670,12 @@ public class QuorumControllerTest {
             RecordTestUtils.replayAll(active.configurationControl(), List.of(new ApiMessageAndVersion(configRecord, (short) 0)));
 
             // Fence brokers
-            TestUtils.waitForCondition(() -> {
-                    sendBrokerHeartbeatToUnfenceBrokers(active, brokersToKeepUnfenced, brokerEpochs);
-                    for (Integer brokerId : brokersToFence) {
-                        if (active.clusterControl().isUnfenced(brokerId)) {
-                            return false;
-                        }
-                    }
-                    return true;
-                }, sessionTimeoutMillis * 30,
-                "Fencing of brokers did not process within expected time"
-            );
-
-            // Send another heartbeat to the brokers we want to keep alive
-            sendBrokerHeartbeatToUnfenceBrokers(active, brokersToKeepUnfenced, brokerEpochs);
+            for (Integer brokerId : brokersToFence) {
+                assertEquals(new BrokerHeartbeatReply(true, true, false, false),
+                    active.processBrokerHeartbeat(ANONYMOUS_CONTEXT, new BrokerHeartbeatRequestData().
+                        setWantFence(true).setBrokerEpoch(brokerEpochs.get(brokerId)).
+                        setBrokerId(brokerId).setCurrentMetadataOffset(100000L)).get());
+            }
 
             // At this point only the brokers we want to fence (broker 2, 3) should be fenced.
             brokersToKeepUnfenced.forEach(brokerId -> {
@@ -698,14 +686,13 @@ public class QuorumControllerTest {
                 assertFalse(active.clusterControl().isUnfenced(brokerId),
                     "Broker " + brokerId + " should have been fenced");
             });
-            sendBrokerHeartbeatToUnfenceBrokers(active, brokersToKeepUnfenced, brokerEpochs);
 
             // Verify the isr and elr for the topic partition
             PartitionRegistration partition = active.replicationControl().getPartition(topicIdFoo, 0);
             assertArrayEquals(new int[]{1}, partition.isr, partition.toString());
 
-            // The ELR set is not determined but the size is 1.
-            assertEquals(1, partition.elr.length, partition.toString());
+            // The ISR drops below the min ISR when broker 3 is fenced, so only broker 3 is in the ELR.
+            assertArrayEquals(new int[]{3}, partition.elr, partition.toString());
 
             // First, decrease the min ISR config to 1. This should clear the ELR fields.
             ControllerResult<Map<ConfigResource, ApiError>> result = active.configurationControl().incrementalAlterConfigs(toMap(
@@ -722,7 +709,7 @@ public class QuorumControllerTest {
             // Second, let's try update config on cluster level with the other topic.
             partition = active.replicationControl().getPartition(topicIdBar, 0);
             assertArrayEquals(new int[]{1}, partition.isr, partition.toString());
-            assertEquals(1, partition.elr.length, partition.toString());
+            assertArrayEquals(new int[]{3}, partition.elr, partition.toString());
 
             result = active.configurationControl().incrementalAlterConfigs(toMap(
                     entry(new ConfigResource(BROKER, ""), toMap(entry(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, entry(SET, "1"))))),
