@@ -242,6 +242,20 @@ public class MessageGeneratorTest {
     }
 
     @Test
+    public void testProcessDirectoriesRejectsFieldOutsideValidVersions(@TempDir Path input, @TempDir Path output) throws Exception {
+        Files.writeString(input.resolve("RequestHeader.json"), REQUEST_HEADER_JSON);
+        Files.writeString(input.resolve("ResponseHeader.json"), RESPONSE_HEADER_JSON);
+        Files.writeString(input.resolve("FooRequest.json"),
+            ("{'apiKey': 99, 'type': 'request', 'name': 'FooRequest', 'validVersions': '0-1', " +
+             "'flexibleVersions': '0+', 'headerVersions': {'0+': '2'}, " +
+             "'fields': [{'name': 'Field1', 'type': 'int32', 'versions': '2+'}]}").replace('\'', '"'));
+
+        Exception exception = assertThrows(RuntimeException.class, () -> runProcessDirectories(input, output));
+        assertEquals("In FooRequest, field Field1 has versions 2+, but FooRequest only has versions 0-1.",
+            exception.getCause().getMessage());
+    }
+
+    @Test
     public void testProcessDirectoriesRejectsMissingHeaderVersions(@TempDir Path input, @TempDir Path output) throws Exception {
         Files.writeString(input.resolve("RequestHeader.json"), REQUEST_HEADER_JSON);
         Files.writeString(input.resolve("ResponseHeader.json"), RESPONSE_HEADER_JSON);
