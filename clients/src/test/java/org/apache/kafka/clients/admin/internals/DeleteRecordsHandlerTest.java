@@ -72,7 +72,7 @@ public class DeleteRecordsHandlerTest {
 
     @Test
     public void testBuildRequestSimple() {
-        DeleteRecordsHandler handler = new DeleteRecordsHandler(recordsToDelete, logContext, timeout);
+        DeleteRecordsHandler handler = new DeleteRecordsHandler(recordsToDelete, logContext, timeout, new PartitionLeaderCache());
         DeleteRecordsRequest request = handler.buildBatchedRequest(node1.id(), Set.of(t0p0, t0p1)).build();
         List<DeleteRecordsRequestData.DeleteRecordsTopic> topics = request.data().topics();
         assertEquals(1, topics.size());
@@ -228,7 +228,7 @@ public class DeleteRecordsHandlerTest {
         metadataResponseData.topics().add(topicMetadata);
         MetadataResponse metadataResponse = new MetadataResponse(metadataResponseData, ApiKeys.METADATA.latestVersion());
 
-        DeleteRecordsHandler handler = new DeleteRecordsHandler(recordsToDelete, logContext, timeout);
+        DeleteRecordsHandler handler = new DeleteRecordsHandler(recordsToDelete, logContext, timeout, new PartitionLeaderCache());
         AdminApiLookupStrategy<TopicPartition> strategy = handler.lookupStrategy();
         assertInstanceOf(PartitionLeaderStrategy.class, strategy);
         PartitionLeaderStrategy specificStrategy = (PartitionLeaderStrategy) strategy;
@@ -284,7 +284,7 @@ public class DeleteRecordsHandlerTest {
 
     private AdminApiHandler.ApiResult<TopicPartition, DeletedRecords> handleResponse(DeleteRecordsResponse response) {
         DeleteRecordsHandler handler =
-                new DeleteRecordsHandler(recordsToDelete, logContext, timeout);
+                new DeleteRecordsHandler(recordsToDelete, logContext, timeout, new PartitionLeaderCache());
         return handler.handleResponse(node1, recordsToDelete.keySet(), response);
     }
 

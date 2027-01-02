@@ -59,7 +59,8 @@ public class DescribeProducersHandlerTest {
     ) {
         return new DescribeProducersHandler(
             options,
-            new LogContext()
+            new LogContext(),
+            new PartitionLeaderCache()
         );
     }
     

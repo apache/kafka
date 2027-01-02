@@ -482,7 +482,7 @@ public class PartitionLeaderStrategyIntegrationTest {
     }
 
     private class MockApiHandler extends AdminApiHandler.Batched<TopicPartition, Void> {
-        private final PartitionLeaderStrategy partitionLeaderStrategy = new PartitionLeaderStrategy(logContext);
+        private final PartitionLeaderStrategy partitionLeaderStrategy = new PartitionLeaderStrategy(logContext, new PartitionLeaderCache());
 
         @Override
         public String apiName() {

@@ -68,7 +68,7 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
         this.offsetTimestampsByPartition = offsetTimestampsByPartition;
         this.options = options;
         this.log = logContext.logger(ListOffsetsHandler.class);
-        this.lookupStrategy = new PartitionLeaderStrategy(logContext, false, Optional.of(partitionLeaderCache));
+        this.lookupStrategy = new PartitionLeaderStrategy(logContext, false, partitionLeaderCache);
         this.defaultApiTimeoutMs = defaultApiTimeoutMs;
         this.partitionLeaderCache = partitionLeaderCache;
     }

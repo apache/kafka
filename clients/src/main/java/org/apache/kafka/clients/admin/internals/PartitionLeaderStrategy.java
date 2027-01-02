@@ -36,7 +36,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -50,23 +49,19 @@ public class PartitionLeaderStrategy implements AdminApiLookupStrategy<TopicPart
 
     private final Logger log;
     private final boolean tolerateUnknownTopics;
-    private final Optional<PartitionLeaderCache> topicIdCache;
+    private final PartitionLeaderCache partitionLeaderCache;
 
-    public PartitionLeaderStrategy(LogContext logContext) {
-        this(logContext, true);
-    }
-
-    public PartitionLeaderStrategy(LogContext logContext, boolean tolerateUnknownTopics) {
-        this(logContext, tolerateUnknownTopics, Optional.empty());
+    public PartitionLeaderStrategy(LogContext logContext, PartitionLeaderCache partitionLeaderCache) {
+        this(logContext, true, partitionLeaderCache);
     }
 
     /**
-     * @param topicIdCache the cache which keeps the topic IDs of the metadata responses, if any
+     * @param partitionLeaderCache the cache which keeps the topic IDs of the metadata responses
      */
-    public PartitionLeaderStrategy(LogContext logContext, boolean tolerateUnknownTopics, Optional<PartitionLeaderCache> topicIdCache) {
+    public PartitionLeaderStrategy(LogContext logContext, boolean tolerateUnknownTopics, PartitionLeaderCache partitionLeaderCache) {
         this.log = logContext.logger(PartitionLeaderStrategy.class);
         this.tolerateUnknownTopics = tolerateUnknownTopics;
-        this.topicIdCache = topicIdCache;
+        this.partitionLeaderCache = partitionLeaderCache;
     }
 
     @Override
@@ -214,10 +209,8 @@ public class PartitionLeaderStrategy implements AdminApiLookupStrategy<TopicPart
                 }
             }
         }
-        topicIdCache.ifPresent(cache -> {
-            cache.removeTopicIds(topicsWithoutId);
-            cache.putTopicIds(topicIds);
-        });
+        partitionLeaderCache.removeTopicIds(topicsWithoutId);
+        partitionLeaderCache.putTopicIds(topicIds);
         return new LookupResult<>(failed, mapped);
     }
 

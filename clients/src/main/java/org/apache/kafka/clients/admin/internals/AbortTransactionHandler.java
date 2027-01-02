@@ -46,11 +46,12 @@ public class AbortTransactionHandler extends AdminApiHandler.Batched<TopicPartit
 
     public AbortTransactionHandler(
         AbortTransactionSpec abortSpec,
-        LogContext logContext
+        LogContext logContext,
+        PartitionLeaderCache partitionLeaderCache
     ) {
         this.abortSpec = abortSpec;
         this.log = logContext.logger(AbortTransactionHandler.class);
-        this.lookupStrategy = new PartitionLeaderStrategy(logContext);
+        this.lookupStrategy = new PartitionLeaderStrategy(logContext, partitionLeaderCache);
     }
 
     public static PartitionLeaderStrategy.PartitionLeaderFuture<Void> newFuture(

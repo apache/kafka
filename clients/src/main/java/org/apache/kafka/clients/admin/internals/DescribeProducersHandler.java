@@ -53,7 +53,8 @@ public class DescribeProducersHandler extends AdminApiHandler.Batched<TopicParti
 
     public DescribeProducersHandler(
         DescribeProducersOptions options,
-        LogContext logContext
+        LogContext logContext,
+        PartitionLeaderCache partitionLeaderCache
     ) {
         this.options = options;
         this.log = logContext.logger(DescribeProducersHandler.class);
@@ -61,7 +62,7 @@ public class DescribeProducersHandler extends AdminApiHandler.Batched<TopicParti
         if (options.brokerId().isPresent()) {
             this.lookupStrategy = new StaticBrokerStrategy<>(options.brokerId().getAsInt());
         } else {
-            this.lookupStrategy = new PartitionLeaderStrategy(logContext);
+            this.lookupStrategy = new PartitionLeaderStrategy(logContext, partitionLeaderCache);
         }
     }
 

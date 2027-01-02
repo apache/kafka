@@ -38,7 +38,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -52,7 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 public class PartitionLeaderStrategyTest {
 
     private PartitionLeaderStrategy newStrategy() {
-        return new PartitionLeaderStrategy(new LogContext());
+        return new PartitionLeaderStrategy(new LogContext(), new PartitionLeaderCache());
     }
 
     @Test
@@ -152,7 +151,7 @@ public class PartitionLeaderStrategyTest {
     @Test
     public void testTopicIdsKeptInCache() {
         PartitionLeaderCache partitionLeaderCache = new PartitionLeaderCache();
-        PartitionLeaderStrategy strategy = new PartitionLeaderStrategy(new LogContext(), false, Optional.of(partitionLeaderCache));
+        PartitionLeaderStrategy strategy = new PartitionLeaderStrategy(new LogContext(), false, partitionLeaderCache);
         TopicPartition foo0 = new TopicPartition("foo", 0);
         TopicPartition bar0 = new TopicPartition("bar", 0);
         Uuid fooId = Uuid.randomUuid();
