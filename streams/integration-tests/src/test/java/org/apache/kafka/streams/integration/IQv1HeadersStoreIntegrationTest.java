@@ -120,9 +120,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Integration tests that verify IQv1 works with the headers-aware state stores of KIP-1271 and KIP-1285.
  *
  * <p>The DSL tests create the stores either from a {@code Stores.*WithHeaders} supplier or from
- * {@code dsl.store.format=HEADERS}. DSL operators write empty headers to their stores (see the KIP-1285
- * current limitations), so these tests produce records with headers and assert that the queried headers are
- * empty. The Processor API tests write the record headers into the stores, and assert that IQv1 returns them.
+ * {@code dsl.store.format=HEADERS}. Source {@code KTable}/{@code GlobalKTable} stores (backed by
+ * {@code KTableSource}) propagate the source record's headers, so these tests assert that the
+ * queried headers match the produced headers. Other DSL operators (aggregations, joins, etc.) still write
+ * empty headers to their stores (see the KIP-1285 current limitations), so tests covering those produce
+ * records with headers and assert that the queried headers are empty. The Processor API tests write the
+ * record headers into the stores, and assert that IQv1 returns them.
  *
  * <p>IQv2 on headers-aware stores is covered by {@link IQv2HeadersStoreIntegrationTest}.
  */
@@ -185,8 +188,9 @@ public class IQv1HeadersStoreIntegrationTest {
             final List<KeyValue<String, String>> sortedRecords = records.stream()
                 .sorted(Comparator.comparing(record -> record.key))
                 .collect(Collectors.toList());
+            // the source KTable processor (KTableSource) propagates the source record's headers
             final List<KeyValue<String, ValueTimestampHeaders<String>>> entries = sortedRecords.stream()
-                .map(record -> KeyValue.pair(record.key, ValueTimestampHeaders.make(record.value, timestamp, new RecordHeaders())))
+                .map(record -> KeyValue.pair(record.key, ValueTimestampHeaders.make(record.value, timestamp, dslInputHeaders())))
                 .collect(Collectors.toList());
 
             retryOnExceptionWithTimeout(30_000, () -> {
@@ -244,15 +248,14 @@ public class IQv1HeadersStoreIntegrationTest {
                 .map(record -> new ProducerRecord<>(inputTopic, null, timestamp, record.key, record.value, dslInputHeaders()))
                 .collect(Collectors.toList()));
 
-            // the global table processor writes empty headers to the store
-            retryOnExceptionWithTimeout(30_000, () -> verifyGlobalTable(streams, storeName, records, timestamp, new RecordHeaders()));
+            // the global table processor propagates the source record's headers to the store
+            retryOnExceptionWithTimeout(30_000, () -> verifyGlobalTable(streams, storeName, records, timestamp, dslInputHeaders()));
         }
 
         // With an empty state directory, the store is restored from its source topic. Unlike addGlobalStore(),
         // globalTable() does not reprocess the records on restore, but copies them, together with their headers,
-        // into the store (see RecordConverters.rawValueToHeadersValue()). So, unlike the processor, the restore
-        // keeps the headers of the source records. This pins down the current behavior.
-        // TODO: update the expected headers once we address https://issues.apache.org/jira/browse/KAFKA-21493
+        // into the store (see RecordConverters.rawValueToHeadersValue()). This now agrees with the live-processing
+        // path above, which also keeps the headers of the source records.
         properties.put(StreamsConfig.STATE_DIR_CONFIG, TestUtils.tempDirectory().getPath());
         final TrackingStateRestoreListener restoreListener = new TrackingStateRestoreListener();
         try (final KafkaStreams streams = new KafkaStreams(builder.build(), properties)) {
@@ -445,7 +448,7 @@ public class IQv1HeadersStoreIntegrationTest {
             retryOnExceptionWithTimeout(30_000, () -> {
                 final ReadOnlyKeyValueStore<String, ValueTimestampHeaders<String>> store =
                     streams.store(fromNameAndType(storeName, QueryableStoreTypes.timestampedKeyValueStoreWithHeaders()));
-                assertEquals(ValueTimestampHeaders.make("v1", t, new RecordHeaders()), store.get("key"));
+                assertEquals(ValueTimestampHeaders.make("v1", t, dslInputHeaders()), store.get("key"));
             });
 
             produceSynchronously(Collections.singletonList(
@@ -454,7 +457,7 @@ public class IQv1HeadersStoreIntegrationTest {
             retryOnExceptionWithTimeout(30_000, () -> {
                 final ReadOnlyKeyValueStore<String, ValueTimestampHeaders<String>> store =
                     streams.store(fromNameAndType(storeName, QueryableStoreTypes.timestampedKeyValueStoreWithHeaders()));
-                final ValueTimestampHeaders<String> expected = ValueTimestampHeaders.make("v2", t + 1, new RecordHeaders());
+                final ValueTimestampHeaders<String> expected = ValueTimestampHeaders.make("v2", t + 1, dslInputHeaders());
                 assertEquals(expected, store.get("key"));
                 assertEquals(Collections.singletonList(KeyValue.pair("key", expected)), toListAndCloseIterator(store.all()));
             });

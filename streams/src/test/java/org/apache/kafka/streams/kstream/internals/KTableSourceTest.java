@@ -16,6 +16,9 @@
  */
 package org.apache.kafka.streams.kstream.internals;
 
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.header.Headers;
+import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.serialization.IntegerSerializer;
 import org.apache.kafka.common.serialization.Serdes;
@@ -23,7 +26,9 @@ import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.streams.KeyValueTimestamp;
 import org.apache.kafka.streams.StreamsBuilder;
+import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.TestInputTopic;
+import org.apache.kafka.streams.test.TestRecord;
 import org.apache.kafka.streams.Topology;
 import org.apache.kafka.streams.TopologyTestDriver;
 import org.apache.kafka.streams.TopologyTestDriverBuilder;
@@ -188,6 +193,46 @@ public class KTableSourceTest {
             assertNull(getter1.get("A"));
             assertNull(getter1.get("B"));
             assertEquals(ValueTimestampHeaders.make("01", 15L, new RecordHeaders()), getter1.get("C"));
+        }
+    }
+
+    @Test
+    public void testValueGetterPreservesRecordHeaders() {
+        final StreamsBuilder builder = new StreamsBuilder();
+        final String topic1 = "topic1";
+
+        @SuppressWarnings("unchecked")
+        final KTableImpl<String, String, String> table1 =
+            (KTableImpl<String, String, String>) builder.table(topic1, stringConsumed, Materialized.as("store"));
+
+        final Topology topology = builder.build();
+        final KTableValueGetterSupplier<String, String> getterSupplier1 = table1.valueGetterSupplier();
+
+        final InternalTopologyBuilder topologyBuilder = TopologyWrapper.getInternalTopologyBuilder(topology);
+        topologyBuilder.connectProcessorAndStateStores(table1.name, getterSupplier1.storeNames());
+
+        // Headers are only carried through to the store when the underlying store is headers-aware;
+        // otherwise they are legitimately dropped by KeyValueTimestampedHeaderStoreToKeyValueTimestampStoreAdapter.
+        final Properties headersAwareProps = new Properties();
+        headersAwareProps.putAll(props);
+        headersAwareProps.put(StreamsConfig.DSL_STORE_FORMAT_CONFIG, StreamsConfig.DSL_STORE_FORMAT_HEADERS);
+
+        try (final TopologyTestDriverWrapper driver = new TopologyTestDriverWrapper(builder.build(), headersAwareProps)) {
+            final TestInputTopic<String, String> inputTopic1 =
+                driver.createInputTopic(topic1, new StringSerializer(), new StringSerializer());
+            final KTableValueGetter<String, String> getter1 = getterSupplier1.get();
+            getter1.init(driver.setCurrentNodeForProcessorContext(table1.name));
+
+            final Headers headers = new RecordHeaders(new Header[] {new RecordHeader("h1", "v1".getBytes())});
+            inputTopic1.pipeInput(new TestRecord<>("A", "01", headers, 10L));
+
+            // The headers stored for a live-processed record must match the headers on the source
+            // record itself, the same way the restore path already stores the source record's headers.
+            assertEquals(ValueTimestampHeaders.make("01", 10L, headers), getter1.get("A"));
+
+            // A later update with no headers must store empty headers, not leak the previous headers.
+            inputTopic1.pipeInput(new TestRecord<>("A", "02", new RecordHeaders(), 20L));
+            assertEquals(ValueTimestampHeaders.make("02", 20L, new RecordHeaders()), getter1.get("A"));
         }
     }
 
