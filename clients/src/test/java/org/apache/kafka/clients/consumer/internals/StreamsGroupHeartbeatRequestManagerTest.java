@@ -29,6 +29,7 @@ import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.DisconnectException;
 import org.apache.kafka.common.errors.GroupAuthorizationException;
+import org.apache.kafka.common.errors.GroupIdNotFoundException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.StreamsGroupHeartbeatRequestData;
@@ -3002,9 +3003,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
     @ParameterizedTest
     @EnumSource(
         value = Errors.class,
-        names = {"FENCED_MEMBER_EPOCH", "UNKNOWN_MEMBER_ID"}
+        names = {"FENCED_MEMBER_EPOCH", "UNKNOWN_MEMBER_ID", "GROUP_ID_NOT_FOUND"}
     )
-    public void testFencedMemberOrUnknownMemberIdErrorResponse(final Errors error) {
+    public void testErrorResponseThatFencesMember(final Errors error) {
         try (
             final MockedConstruction<HeartbeatRequestState> heartbeatRequestStateMockedConstruction = mockConstruction(
                 HeartbeatRequestState.class,
@@ -3016,6 +3017,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             final StreamsGroupHeartbeatRequestManager.HeartbeatState heartbeatState = heartbeatStateMockedConstruction.constructed().get(0);
             final HeartbeatRequestState heartbeatRequestState = heartbeatRequestStateMockedConstruction.constructed().get(0);
             when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
+            when(membershipManager.state()).thenReturn(MemberState.STABLE);
 
             final NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
 
@@ -3028,6 +3030,42 @@ class StreamsGroupHeartbeatRequestManagerTest {
             verify(heartbeatRequestState).reset();
             verify(membershipManager).onFenced();
             verify(membershipManager).onFatalHeartbeatFailure();
+            verify(membershipManager, never()).transitionToFatal();
+            verify(backgroundEventHandler, never()).add(any());
+        }
+    }
+
+    @Test
+    public void testGroupIdNotFoundErrorResponseWhileJoiningIsFatal() {
+        try (
+            final MockedConstruction<HeartbeatRequestState> heartbeatRequestStateMockedConstruction = mockConstruction(
+                HeartbeatRequestState.class,
+                (mock, context) -> when(mock.canSendRequest(time.milliseconds())).thenReturn(true));
+            final MockedConstruction<StreamsGroupHeartbeatRequestManager.HeartbeatState> heartbeatStateMockedConstruction = mockConstruction(
+                StreamsGroupHeartbeatRequestManager.HeartbeatState.class)
+        ) {
+            final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
+            final StreamsGroupHeartbeatRequestManager.HeartbeatState heartbeatState = heartbeatStateMockedConstruction.constructed().get(0);
+            final HeartbeatRequestState heartbeatRequestState = heartbeatRequestStateMockedConstruction.constructed().get(0);
+            when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
+            when(membershipManager.state()).thenReturn(MemberState.JOINING);
+
+            final NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
+
+            assertEquals(1, result.unsentRequests.size());
+            final NetworkClientDelegate.UnsentRequest networkRequest = result.unsentRequests.get(0);
+            final String errorMessage = "message";
+            final ClientResponse response = buildClientErrorResponse(Errors.GROUP_ID_NOT_FOUND, errorMessage);
+            networkRequest.handler().onComplete(response);
+            verify(heartbeatState).reset();
+            verify(heartbeatRequestState, never()).reset();
+            verify(membershipManager, never()).onFenced();
+            verify(membershipManager).transitionToFatal();
+            verify(membershipManager).onFatalHeartbeatFailure();
+            final ArgumentCaptor<ErrorEvent> errorEvent = ArgumentCaptor.forClass(ErrorEvent.class);
+            verify(backgroundEventHandler).add(errorEvent.capture());
+            assertInstanceOf(GroupIdNotFoundException.class, errorEvent.getValue().error());
+            assertEquals(errorMessage, errorEvent.getValue().error().getMessage());
         }
     }
 
@@ -3078,6 +3116,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Errors.FENCED_MEMBER_EPOCH,
             Errors.FENCED_INSTANCE_ID,
             Errors.UNKNOWN_MEMBER_ID,
+            Errors.GROUP_ID_NOT_FOUND,
             Errors.UNRELEASED_INSTANCE_ID,
             Errors.UNSUPPORTED_VERSION,
             Errors.STREAMS_INVALID_TOPOLOGY,

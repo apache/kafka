@@ -2275,6 +2275,23 @@ public class StreamsMembershipManagerTest {
         testOnFencedWhenInPrepareLeavingOrLeaving(leavingAtMemberEpochZero());
     }
 
+    @Test
+    public void testOnFencedWhenUnsubscribedCompletesLeaveWithoutRejoining() {
+        joining();
+        final CompletableFuture<Void> onGroupLeft = leavingAtMemberEpochZero();
+        membershipManager.onHeartbeatRequestGenerated();
+        verifyInStateUnsubscribed(membershipManager);
+
+        // An error response to the leave heartbeat, e.g. GROUP_ID_NOT_FOUND because the group is already gone.
+        membershipManager.onFenced();
+        membershipManager.onFatalHeartbeatFailure();
+
+        verifyInStateUnsubscribed(membershipManager);
+        verify(backgroundEventHandler, times(1)).add(any(StreamsOnAllTasksLostCallbackNeededEvent.class));
+        assertTrue(onGroupLeft.isDone());
+        assertFalse(onGroupLeft.isCompletedExceptionally());
+    }
+
     private void testOnFencedWhenInPrepareLeavingOrLeaving(final CompletableFuture<Void> onGroupLeft) {
         membershipManager.onFenced();
 
