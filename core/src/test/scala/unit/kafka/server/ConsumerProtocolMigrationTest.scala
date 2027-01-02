@@ -1953,6 +1953,7 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
     val memberId3 = joinGroupResponseData.memberId
 
     // The group is downgraded to a classic group unless it has more members than group.max.size.
+    // Member 1 has not reconciled with the target assignment yet, so the downgrade triggers a rebalance.
     assertEquals(
       List(
         new ListGroupsResponseData.ListedGroup()
@@ -1960,7 +1961,7 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
           .setProtocolType("consumer")
           .setGroupState(
             if (expectDowngrade)
-              ClassicGroupState.STABLE.toString
+              ClassicGroupState.PREPARING_REBALANCE.toString
             else
               ConsumerGroupState.RECONCILING.toString
           )
@@ -2338,9 +2339,9 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
     }
 
     // The group has become a classic group.
-    // If the downgrade is triggered by the static member replacement and the
-    // assignment is up to date, the group should remain STABLE, otherwise,
-    // a rebalance is triggered.
+    // If the downgrade is triggered by the static member replacement, the
+    // assignment is up to date and the other members are reconciled with it,
+    // the group should remain STABLE, otherwise, a rebalance is triggered.
     assertEquals(
       List(
         new ListGroupsResponseData.ListedGroup()
@@ -2634,9 +2635,9 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
     }
 
     // The group has become a classic group.
-    // If the downgrade is triggered by the static member replacement and the
-    // assignment is up to date, the group should remain STABLE, otherwise,
-    // a rebalance is triggered.
+    // If the downgrade is triggered by the static member replacement, the
+    // assignment is up to date and the other members are reconciled with it,
+    // the group should remain STABLE, otherwise, a rebalance is triggered.
     assertEquals(
       List(
         new ListGroupsResponseData.ListedGroup()
