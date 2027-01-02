@@ -20,6 +20,8 @@ import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.HashMap;
 import java.util.List;
@@ -43,7 +45,8 @@ public class RestServerConfigTest {
             "Set \t X-Frame-Options: \t Deny\n ",
             "seT \t X-Cache-Info: \t not cacheable\n ",
             "seTDate \t Expires: \r 31540000000",
-            "adDdate \n Last-Modified: \t 0"
+            "adDdate \n Last-Modified: \t 0",
+            "add X-XSS-Protection:1 X-XSS-Protection:1 "
     );
 
     private static final List<String> INVALID_HEADER_CONFIGS = List.of(
@@ -53,8 +56,10 @@ public class RestServerConfigTest {
             "addX-XSS-Protection",
             "X-XSS-Protection:",
             "add set X-XSS-Protection: 1",
-            "add X-XSS-Protection:1 X-XSS-Protection:1 ",
             "add X-XSS-Protection",
+            "set Content-Location:",
+            "set Content-Location: \t",
+            "add :value",
             "set X-Frame-Options:DENY, add  :no-cache, no-store, must-revalidate "
     );
 
@@ -146,8 +151,26 @@ public class RestServerConfigTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "set Content-Location:https://example.invalid:8443/item",
+        "add Location:urn:example:item:42",
+        "set Content-Security-Policy:default-src https:; connect-src https://example.invalid:8443",
+        "add X-XSS-Protection:1 X-XSS-Protection:1",
+        "\"set Link:<https://example.invalid:8443/item>; rel=next, <urn:example:item:42>; rel=prev\", set Cache-Control:no-store",
+        "set Content-Security-Policy:default-src https:",
+        "set Example-Header::"
+    })
+    public void testHeaderValuesWithColons(String config) {
+        Map<String, String> props = Map.of(RestServerConfig.RESPONSE_HTTP_HEADERS_CONFIG, config);
+        assertEquals(config, RestServerConfig.forPublic(null, props).responseHeaders());
+        assertEquals(config, RestServerConfig.forInternal(props).responseHeaders());
+    }
+
     private void assertInvalidHeaderConfig(String config) {
-        assertThrows(ConfigException.class, () -> RestServerConfig.validateHttpResponseHeaderConfig(config));
+        Map<String, String> props = Map.of(RestServerConfig.RESPONSE_HTTP_HEADERS_CONFIG, config);
+        assertThrows(ConfigException.class, () -> RestServerConfig.forPublic(null, props));
+        assertThrows(ConfigException.class, () -> RestServerConfig.forInternal(props));
     }
 
     private void assertValidHeaderConfig(String config) {
