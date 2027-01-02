@@ -198,4 +198,57 @@ public class CompletableEventReaperTest {
         assertTrue(event2.future().isCompletedExceptionally());
         assertThrows(TimeoutException.class, () -> ConsumerUtils.getResult(event2.future()));
     }
+
+    @Test
+    public void testTimeUntilNextExpirationMsWithNothingTracked() {
+        // With nothing to expire, the reaper must not constrain how long its owner may wait, otherwise the
+        // consumer's network thread would busy-poll.
+        assertEquals(Long.MAX_VALUE, reaper.timeUntilNextExpirationMs(time.milliseconds()));
+    }
+
+    @Test
+    public void testTimeUntilNextExpirationMsUsesEarliestDeadline() {
+        long startMs = time.milliseconds();
+        UnsubscribeEvent later = new UnsubscribeEvent(calculateDeadlineMs(startMs, 500));
+        UnsubscribeEvent earlier = new UnsubscribeEvent(calculateDeadlineMs(startMs, 100));
+        reaper.add(later);
+        reaper.add(earlier);
+
+        assertEquals(100, reaper.timeUntilNextExpirationMs(startMs));
+
+        // Part way to the earliest deadline, only the remaining time is reported.
+        time.sleep(60);
+        assertEquals(40, reaper.timeUntilNextExpirationMs(time.milliseconds()));
+
+        // An event that is already past due reports zero rather than a negative wait.
+        time.sleep(100);
+        assertEquals(0, reaper.timeUntilNextExpirationMs(time.milliseconds()));
+
+        // Once the earliest event is reaped, the next deadline takes over.
+        assertEquals(1, reaper.reap(time.milliseconds()));
+        assertEquals(340, reaper.timeUntilNextExpirationMs(time.milliseconds()));
+    }
+
+    @Test
+    public void testTimeUntilNextExpirationMsIgnoresCompletedEvents() {
+        long startMs = time.milliseconds();
+        UnsubscribeEvent event = new UnsubscribeEvent(calculateDeadlineMs(startMs, 100));
+        reaper.add(event);
+        assertEquals(100, reaper.timeUntilNextExpirationMs(startMs));
+
+        // An event whose response has already arrived no longer needs to be expired, so it must not hold down
+        // the wait time even though the reaper has not yet removed it from the tracked list.
+        event.future().complete(null);
+        assertEquals(1, reaper.size());
+        assertEquals(Long.MAX_VALUE, reaper.timeUntilNextExpirationMs(startMs));
+    }
+
+    @Test
+    public void testTimeUntilNextExpirationMsWithUnboundedDeadline() {
+        // Events such as AsyncCommitEvent are created with a Long.MAX_VALUE deadline, meaning they never expire.
+        UnsubscribeEvent event = new UnsubscribeEvent(Long.MAX_VALUE);
+        reaper.add(event);
+        assertEquals(Long.MAX_VALUE, reaper.timeUntilNextExpirationMs(time.milliseconds()));
+    }
+
 }

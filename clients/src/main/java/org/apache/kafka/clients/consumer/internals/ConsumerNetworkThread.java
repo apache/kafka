@@ -225,6 +225,11 @@ public class ConsumerNetworkThread extends KafkaThread implements Closeable {
             pollWaitTimeMs = Math.min(pollWaitTimeMs, timeoutMs);
         }
 
+        // Expiring events is what enforces the timeouts of the consumer's blocking APIs, and that only happens
+        // once per loop iteration, after the network poll below. So the poll must not be allowed to block past the
+        // deadline of a pending event, otherwise those APIs overshoot the timeout the user provided.
+        pollWaitTimeMs = Math.min(pollWaitTimeMs, applicationEventReaper.timeUntilNextExpirationMs(currentTimeMs));
+
         networkClientDelegate.poll(pollWaitTimeMs, currentTimeMs);
 
         long maxTimeToWaitMs = Long.MAX_VALUE;
