@@ -219,8 +219,6 @@ public abstract class Cast<R extends ConnectRecord<R>> implements Transformation
             }
         }
 
-        if (valueSchema.isOptional())
-            builder.optional();
         if (valueSchema.defaultValue() != null)
             builder.defaultValue(castValueToType(valueSchema, valueSchema.defaultValue(), builder.type()));
 
