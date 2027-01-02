@@ -22,7 +22,7 @@ import org.apache.kafka.server.quota.QuotaFactory.QuotaManagers
 import kafka.server.ReplicaManager.{createLogReadResult, isListOffsetsTimestampUnsupported}
 import kafka.server.share.DelayedShareFetch
 import kafka.utils._
-import org.apache.kafka.common.{IsolationLevel, Node, TopicIdPartition, TopicPartition, Uuid}
+import org.apache.kafka.common.{DirectoryId, IsolationLevel, Node, TopicIdPartition, TopicPartition, Uuid}
 import org.apache.kafka.common.errors._
 import org.apache.kafka.common.internals.{Plugin, Topic}
 import org.apache.kafka.common.message.DeleteRecordsResponseData.DeleteRecordsPartitionResult
@@ -2369,10 +2369,12 @@ class ReplicaManager(val config: KafkaConfig,
         val leaderChangedPartitions = new mutable.HashSet[Partition]
         val followerChangedPartitions = new mutable.HashSet[Partition]
         if (!localChanges.leaders.isEmpty) {
-          applyLocalLeadersDelta(leaderChangedPartitions, delta, lazyOffsetCheckpoints, localChanges.leaders.asScala, localChanges.directoryIds.asScala)
+          applyLocalLeadersDelta(leaderChangedPartitions, delta, lazyOffsetCheckpoints, localChanges.leaders.asScala, localChanges.directoryIds.asScala,
+            metadataVersion.isDirectoryAssignmentSupported)
         }
         if (!localChanges.followers.isEmpty) {
-          applyLocalFollowersDelta(followerChangedPartitions, newImage, delta, lazyOffsetCheckpoints, localChanges.followers.asScala, localChanges.directoryIds.asScala)
+          applyLocalFollowersDelta(followerChangedPartitions, newImage, delta, lazyOffsetCheckpoints, localChanges.followers.asScala, localChanges.directoryIds.asScala,
+            metadataVersion.isDirectoryAssignmentSupported)
         }
 
         maybeAddLogDirFetchers(leaderChangedPartitions ++ followerChangedPartitions, lazyOffsetCheckpoints,
@@ -2396,7 +2398,8 @@ class ReplicaManager(val config: KafkaConfig,
     delta: TopicsDelta,
     offsetCheckpoints: OffsetCheckpoints,
     localLeaders: mutable.Map[TopicPartition, LocalReplicaChanges.PartitionInfo],
-    directoryIds: mutable.Map[TopicIdPartition, Uuid]
+    directoryIds: mutable.Map[TopicIdPartition, Uuid],
+    directoryAssignmentSupported: Boolean
   ): Unit = {
     stateChangeLogger.info(s"Transitioning ${localLeaders.size} partition(s) to " +
       "local leaders.")
@@ -2417,8 +2420,26 @@ class ReplicaManager(val config: KafkaConfig,
             // to KafkaStorageException. In this case `ReplicaManager.allPartitions` will map this topic-partition
             // to an empty Partition object. We need to map this topic-partition to OfflinePartition instead.
             markPartitionOffline(tp)
+            if (directoryAssignmentSupported) maybeAssignToLostDirectory(tp, info)
         }
       }
+    }
+  }
+
+  /**
+   * On a broker with several log directories, a new replica is UNASSIGNED in the metadata until the broker has
+   * created its log and reported the directory. If the log cannot be created, the replica stays UNASSIGNED, and
+   * the controller treats an UNASSIGNED replica as online even after the log directory has failed. Assign the
+   * replica to DirectoryId.LOST, so that the controller moves the leadership and removes the replica from the ISR.
+   */
+  private def maybeAssignToLostDirectory(tp: TopicPartition, info: LocalReplicaChanges.PartitionInfo): Unit = {
+    if (info.partition.directory(config.nodeId) == DirectoryId.UNASSIGNED) {
+      directoryEventHandler.handleAssignment(
+        new common.TopicIdPartition(info.topicId, tp.partition()),
+        DirectoryId.LOST,
+        "The local replica could not be created due to a storage error",
+        () => ()
+      )
     }
   }
 
@@ -2428,7 +2449,8 @@ class ReplicaManager(val config: KafkaConfig,
     delta: TopicsDelta,
     offsetCheckpoints: OffsetCheckpoints,
     localFollowers: mutable.Map[TopicPartition, LocalReplicaChanges.PartitionInfo],
-    directoryIds: mutable.Map[TopicIdPartition, Uuid]
+    directoryIds: mutable.Map[TopicIdPartition, Uuid],
+    directoryAssignmentSupported: Boolean
   ): Unit = {
     stateChangeLogger.info(s"Transitioning ${localFollowers.size} partition(s) to " +
       "local followers.")
@@ -2471,6 +2493,7 @@ class ReplicaManager(val config: KafkaConfig,
             // to KafkaStorageException. In this case `ReplicaManager.allPartitions` will map this topic-partition
             // to an empty Partition object. We need to map this topic-partition to OfflinePartition instead.
             markPartitionOffline(tp)
+            if (directoryAssignmentSupported) maybeAssignToLostDirectory(tp, info)
 
           case e: Throwable =>
             stateChangeLogger.error(s"Unable to start fetching $tp " +

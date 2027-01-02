@@ -5072,6 +5072,66 @@ class ReplicaManagerTest {
 
   @ParameterizedTest
   @ValueSource(booleans = Array(true, false))
+  def testDeltaToLeaderOrFollowerAssignsNewReplicaToLostDirectoryIfLogCantBeCreated(isStartIdLeader: Boolean): Unit = {
+    // The broker has not reported a directory for the new replica yet, so the controller does not know
+    // that the replica is gone with the failed log directory.
+    val directoryEventHandler = applyDeltaWhenLogCantBeCreated(isStartIdLeader, DirectoryId.UNASSIGNED)
+    verify(directoryEventHandler).handleAssignment(
+      ArgumentMatchers.eq(new org.apache.kafka.server.common.TopicIdPartition(FOO_UUID, 0)),
+      ArgumentMatchers.eq(DirectoryId.LOST),
+      anyString(),
+      any())
+    verifyNoMoreInteractions(directoryEventHandler)
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = Array(true, false))
+  def testDeltaToLeaderOrFollowerKeepsAssignedDirectoryIfLogCantBeCreated(isStartIdLeader: Boolean): Unit = {
+    val directoryEventHandler = applyDeltaWhenLogCantBeCreated(isStartIdLeader, DirectoryId.random())
+    verifyNoInteractions(directoryEventHandler)
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = Array(true, false))
+  def testDeltaToLeaderOrFollowerDoesNotAssignDirectoryIfNotSupportedAndLogCantBeCreated(isStartIdLeader: Boolean): Unit = {
+    val directoryEventHandler = applyDeltaWhenLogCantBeCreated(isStartIdLeader, DirectoryId.UNASSIGNED, MetadataVersion.IBP_3_7_IV0)
+    verifyNoInteractions(directoryEventHandler)
+  }
+
+  private def applyDeltaWhenLogCantBeCreated(
+    isStartIdLeader: Boolean,
+    directoryId: Uuid,
+    metadataVersion: MetadataVersion = MetadataVersion.latestProduction()
+  ): DirectoryEventHandler = {
+    val localId = 1
+    val dataDir = TestUtils.tempDir()
+    val directoryEventHandler = mock(classOf[DirectoryEventHandler])
+    val replicaManager = setupReplicaManagerWithMockedPurgatories(
+      timer = new MockTimer(time),
+      brokerId = localId,
+      propsModifier = props => props.put(ServerLogConfigs.LOG_DIRS_CONFIG, dataDir.getAbsolutePath),
+      directoryEventHandler = directoryEventHandler
+    )
+
+    try {
+      // Delete the data directory to trigger a storage exception
+      Utils.delete(dataDir)
+
+      val topicsDelta = topicsCreateDelta(localId, isStartIdLeader, directoryIds = List(directoryId, DirectoryId.random()))
+      replicaManager.applyDelta(topicsDelta, imageFromTopics(topicsDelta.apply(), metadataVersion))
+
+      assertEquals(
+        classOf[HostedPartition.Offline[Partition]],
+        replicaManager.getPartition(new TopicPartition("foo", 0)).getClass
+      )
+    } finally {
+      replicaManager.shutdown(checkpointHW = false)
+    }
+    directoryEventHandler
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = Array(true, false))
   def testDeltaFollowerStopFetcherBeforeCreatingInitialFetchOffset(enableRemoteStorage: Boolean): Unit = {
     val localId = 1
     val otherId = localId + 1
@@ -5607,10 +5667,13 @@ class ReplicaManagerTest {
     delta
   }
 
-  private def imageFromTopics(topicsImage: TopicsImage): MetadataImage = {
+  private def imageFromTopics(
+    topicsImage: TopicsImage,
+    metadataVersion: MetadataVersion = MetadataVersion.latestProduction()
+  ): MetadataImage = {
     val featuresImageLatest = new FeaturesImage(
       Collections.emptyMap(),
-      MetadataVersion.latestProduction())
+      metadataVersion)
     new MetadataImage(
       new MetadataProvenance(100L, 10, 1000L, true),
       featuresImageLatest,
