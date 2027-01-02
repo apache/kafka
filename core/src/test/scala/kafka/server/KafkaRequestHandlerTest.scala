@@ -185,15 +185,24 @@ class KafkaRequestHandlerTest {
     assertEquals(1, handledCount)
   }
 
-  def makeRequest(time: Time, metrics: RequestChannelMetrics): Request = {
+  def makeRequest(
+    time: Time,
+    metrics: RequestChannelMetrics,
+    apiKeys: ApiKeys = ApiKeys.API_VERSIONS,
+    version: Short = Short.MaxValue,
+    buffer: ByteBuffer = ByteBuffer.allocate(0),
+    memoryPool: MemoryPool = mock(classOf[MemoryPool])
+  ): Request = {
     // Make unsupported API versions request to avoid having to parse a real request
     val requestHeader = mock(classOf[RequestHeader])
-    when(requestHeader.apiKey()).thenReturn(ApiKeys.API_VERSIONS)
-    when(requestHeader.apiVersion()).thenReturn(Short.MaxValue)
+    when(requestHeader.apiKey()).thenReturn(apiKeys)
+    when(requestHeader.apiVersion()).thenReturn(version)
+    when(requestHeader.isApiVersionSupported).thenReturn(apiKeys.isVersionSupported(version))
 
     val context = new RequestContext(requestHeader, "0", mock(classOf[InetAddress]), new KafkaPrincipal("", ""),
       new ListenerName(""), SecurityProtocol.PLAINTEXT, mock(classOf[ClientInformation]), false)
-    new Request(0, context, time.nanoseconds(), mock(classOf[MemoryPool]), ByteBuffer.allocate(0), metrics)
+    new Request(0, context, time.nanoseconds(),
+      memoryPool, buffer, metrics)
   }
 
   @Test
@@ -207,7 +216,7 @@ class KafkaRequestHandlerTest {
 
     // Create a factory for this test
     val factory = new KafkaRequestHandlerPoolFactory()
-    
+
     // Create broker pool with 4 threads
     val brokerPool = factory.createPool(
       0,
@@ -246,5 +255,33 @@ class KafkaRequestHandlerTest {
     assertEquals(2, brokerPool.threadPoolSize.get)
     assertEquals(6, controllerPool.threadPoolSize.get)
     assertEquals(8, factory.aggregateThreadCount)
+  }
+
+  @Test
+  def testRequestBufferRelease(): Unit = {
+    val time = new MockTime()
+    val metrics = new RequestChannelMetrics(java.util.Set.of[ApiKeys])
+    val requestChannel = new RequestChannel(10, time, metrics)
+    val apiHandler = mock(classOf[ApiRequestHandler])
+    val memoryPool = mock(classOf[MemoryPool])
+    val buffer = ByteBuffer.allocate(1024)
+
+    val handler = new KafkaRequestHandler(0, 0, mock(classOf[Meter]), new AtomicInteger(1), mock(classOf[Meter]), new AtomicInteger(1), requestChannel, apiHandler, time, "broker")
+
+    val request = makeRequest(time, metrics, ApiKeys.PRODUCE, 3, buffer, memoryPool)
+    requestChannel.sendRequest(request)
+
+    val shutdownThread = new Thread(() => {
+      try {
+        Thread.sleep(1000)
+        requestChannel.sendShutdownRequest()
+      } catch {
+        case _: InterruptedException =>
+      }
+    })
+
+    shutdownThread.start()
+    handler.run()
+    verify(memoryPool, times(1)).release(buffer)
   }
 }
