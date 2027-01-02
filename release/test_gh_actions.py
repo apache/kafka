@@ -22,7 +22,7 @@ Run with: python -m pytest release/test_gh_actions.py -v
 """
 
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 from github import GithubException
 
@@ -88,7 +88,7 @@ class TestTriggerWorkflow(unittest.TestCase):
         self._orig_repo = gh.GITHUB_REPO
         try:
             gh.GITHUB_REPO = "myuser/kafka-fork"
-            patcher, workflow, repo = _patch_pygithub()
+            patcher, _, _ = _patch_pygithub()
             with patcher as mock_gh:
                 gh.trigger_workflow("tok", "my_workflow.yml", "main", {})
             mock_gh.return_value.get_repo.assert_called_once_with("myuser/kafka-fork")
@@ -197,7 +197,7 @@ class TestTriggerDockerBuildTest(unittest.TestCase):
 
     @patch("gh_actions.time.sleep", lambda _: None)
     def test_native_image(self):
-        patcher, workflow, repo = _patch_pygithub()
+        patcher, workflow, _ = _patch_pygithub()
         with patcher:
             gh.trigger_docker_build_test("tok", "4.3", "native", "https://example.com/kafka.tgz")
 
@@ -237,7 +237,7 @@ class TestTriggerDockerRcRelease(unittest.TestCase):
 
     @patch("gh_actions.time.sleep", lambda _: None)
     def test_native_rc_release(self):
-        patcher, workflow, repo = _patch_pygithub()
+        patcher, workflow, _ = _patch_pygithub()
         with patcher:
             gh.trigger_docker_rc_release(
                 "tok", "4.3", "native", "apache/kafka-native:4.3.0-rc0",
@@ -258,8 +258,10 @@ class TestWorkflowInputAlignment(unittest.TestCase):
     """Verify that the inputs we send match what the workflow YAML files expect."""
 
     def _load_workflow_inputs(self, workflow_file):
-        import yaml
         import os
+
+        import yaml
+
         base = os.path.join(os.path.dirname(__file__), "..", ".github", "workflows")
         with open(os.path.join(base, workflow_file)) as f:
             wf = yaml.safe_load(f)

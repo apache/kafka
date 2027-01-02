@@ -61,8 +61,16 @@ import os
 import re
 import subprocess
 import sys
-import time
 
+import contributors
+import gh_actions
+import git
+import gpg
+import notes
+import preferences
+import svn
+import templates
+import textfiles
 from runtime import (
     append_fail_hook,
     cmd,
@@ -73,16 +81,6 @@ from runtime import (
     prompt,
     repo_dir,
 )
-import contributors
-import git
-import gh_actions
-import gpg
-import notes
-import preferences
-import svn
-import templates
-import textfiles
-
 from svn import SVN_DEV_URL
 
 
@@ -94,8 +92,10 @@ def get_jdk(version):
     key = f"jdk{version}"
     jdk_java_home = preferences.get(key, lambda: prompt(msg))
     jdk_env = dict(os.environ)
-    if jdk_java_home.strip(): jdk_env["JAVA_HOME"] = jdk_java_home
-    else: jdk_java_home = jdk_env["JAVA_HOME"]
+    if jdk_java_home.strip():
+        jdk_env["JAVA_HOME"] = jdk_java_home
+    else:
+        jdk_java_home = jdk_env["JAVA_HOME"]
     java_version = execute(f"{jdk_java_home}/bin/java -version", env=jdk_env)
     if (version == 8 and "1.8.0" not in java_version) or \
        (f"{version}.0" not in java_version and f'"{version}"' not in java_version):
@@ -352,7 +352,7 @@ def trigger_docker_workflows(rc_tag, release_version, dev_branch):
         print("\nStep 1/2: Triggering Docker Build Test workflows for JVM and native images...")
         for image_type in ["jvm", "native"]:
             gh_actions.trigger_docker_build_test(github_token, dev_branch, image_type, kafka_url)
-        print(f"\nReview build results and CVE scan reports at:")
+        print("\nReview build results and CVE scan reports at:")
         print(f"  https://github.com/{gh_actions.GITHUB_REPO}/actions/workflows/docker_build_and_test.yml")
         print("Both JVM and native builds should succeed with no CRITICAL or HIGH CVEs.")
         print("If CVEs are found, update docker/jvm/Dockerfile or docker/native/Dockerfile and answer 'n' below to retry.")
@@ -383,7 +383,6 @@ gpg_passphrase = textfiles.prop(global_gradle_props, "signing.password")
 gpg_key_pass_id = gpg.key_pass_id(gpg_key_id, gpg_passphrase)
 preferences.once(f"verify_gpg_key_{gpg_key_pass_id}", verify_gpg_key)
 
-apache_id = preferences.get('apache_id', lambda: prompt("Please enter your apache-id: "))
 jdk25_env = get_jdk(25)
 
 
@@ -405,7 +404,7 @@ def verify_prerequisites():
     return True
 
 
-preferences.once(f"verify_prerequisites", verify_prerequisites)
+preferences.once("verify_prerequisites", verify_prerequisites)
 
 # Validate that the release doesn't already exist
 git.fetch_tags()
@@ -444,7 +443,12 @@ git.merge_ref(rc_tag)
 # Note that we don't use tempfile here because mkdtemp causes problems with being able to determine the absolute path to a file.
 # Instead we rely on a fixed path
 work_dir = os.path.join(repo_dir, ".release_work_dir")
-clean_up_work_dir = lambda: cmd("Cleaning up work directory", f"rm -rf {work_dir}")
+
+
+def clean_up_work_dir():
+    cmd("Cleaning up work directory", f"rm -rf {work_dir}")
+
+
 if os.path.exists(work_dir):
     clean_up_work_dir()
 os.makedirs(work_dir)

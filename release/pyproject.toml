@@ -15,6 +15,28 @@
 # limitations under the License.
 #
 
-jira==3.8.0
-jproperties==2.1.1
-PyGithub==2.4.0
+[project]
+name = "kafka-release"
+version = "0.1.0"
+description = "Tools used to publish an Apache Kafka release"
+requires-python = ">=3.12"
+dependencies = [
+    "jira==3.8.0",
+    "jproperties==2.1.1",
+    "PyGithub==2.4.0",
+]
+
+[dependency-groups]
+dev = [
+    "PyYAML==6.0.5",
+    "ruff==0.17.8",
+]
+
+[tool.setuptools]
+packages = []
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+ignore = ["BLE001", "TRY002", "S102"]

@@ -19,8 +19,6 @@
 Auxiliary functions to access and manipulate text files.
 """
 
-import re
-
 from jproperties import Properties
 
 
@@ -50,24 +48,3 @@ def prop(filepath, propname):
     values = props(read(filepath))
     value, _ = values[propname]
     return value
-
-
-def replace(path, pattern, replacement, **kwargs):
-    """
-    Replace all occurrences of a text pattern in a text file.
-    """
-    is_regex = kwargs.get("regex", False)
-    updated = []
-    with open(path, "r") as f:
-        for line in f:
-            modified = line
-            if is_regex:
-                modified = re.sub(pattern, replacement, line)
-            elif line.startswith(pattern):
-                modified = replacement + "\n"
-
-            updated.append(modified)
-
-    with open(path, "w") as f:
-        for line in updated:
-            f.write(line)

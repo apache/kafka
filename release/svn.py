@@ -21,7 +21,6 @@ Auxiliary functions to interact with svn(1).
 
 import os
 import shutil
-import subprocess
 
 from runtime import cmd
 

@@ -45,7 +45,7 @@ def agent_kill():
         execute("gpgconf --kill gpg-agent")
     except FileNotFoundError as e:
         if e.filename != 'gpgconf':
-            raise e
+            raise
 
 
 def sign(key_id, passphrase, content, target):

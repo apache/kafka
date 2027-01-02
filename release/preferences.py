@@ -19,8 +19,8 @@
 Access and manage name&value preferences, persisted in a local JSON file.
 """
 
-import os
 import json
+import os
 
 THIS_DIR = os.path.abspath(os.path.dirname(__file__))
 FILE = os.path.join(THIS_DIR, ".release-settings.json")
@@ -28,7 +28,7 @@ FILE = os.path.join(THIS_DIR, ".release-settings.json")
 
 prefs = {}
 if os.path.exists(FILE):
-    with open(FILE, "r") as prefs_fp:
+    with open(FILE) as prefs_fp:
         prefs = json.load(prefs_fp)
     if len(prefs) > 0:
         print(f"Using preferences from: {FILE}")

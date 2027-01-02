@@ -58,7 +58,7 @@ def trigger_workflow(token, workflow_file, ref, inputs):
     print(f"Triggering {workflow_file} on {GITHUB_REPO} (ref={ref}) with inputs: {json.dumps(inputs)}")
 
     if DRY_RUN:
-        print(f"  [DRY RUN] No API call made.")
+        print("  [DRY RUN] No API call made.")
         print(f"  View runs: https://github.com/{GITHUB_REPO}/actions/workflows/{workflow_file}")
         return
 

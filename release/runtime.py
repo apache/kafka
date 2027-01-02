@@ -23,10 +23,8 @@ and launch external utilities.
 import os
 import subprocess
 import sys
-import tempfile
 
 import templates
-
 
 this_script_dir = os.path.abspath(os.path.dirname(__file__))
 repo_dir = os.environ.get("KAFKA_HOME", os.path.abspath(this_script_dir + "/.."))
@@ -49,7 +47,7 @@ def fail(msg = ""):
     """
     global failing
     if failing:
-        raise Exception(f"Recursive fail invocation")
+        raise Exception("Recursive fail invocation")
     failing = True
 
     for name, func in fail_hooks:
@@ -97,7 +95,7 @@ def execute(cmd, *args, **kwargs):
         cmd = cmd.split()
     if "input" in kwargs and isinstance(kwargs["input"], str):
         kwargs["input"] = kwargs["input"].encode()
-    kwargs["stderr"] = stderr=subprocess.STDOUT
+    kwargs["stderr"] = subprocess.STDOUT
     output = subprocess.check_output(cmd, *args, **kwargs)
     return output.decode("utf-8")
 
@@ -112,16 +110,7 @@ def cmd(action, cmd_arg, *args, **kwargs):
     when returning the output is not necessary, as the user will be given
     the option of retrying in case of a failure.
     """
-    stdin_log = ""
-    if "stdin" in kwargs and isinstance(kwargs["stdin"], str):
-        stdin_str = kwargs["stdin"]
-        stdin_log = "\n" + _prefix("< ", stdin_str)
-        stdin = tempfile.TemporaryFile()
-        stdin.write(stdin_str.encode("utf-8"))
-        stdin.seek(0)
-        kwargs["stdin"] = stdin
-
-    print(f"{action}\n$ {cmd_arg}{stdin_log}")
+    print(f"{action}\n$ {cmd_arg}")
 
     if isinstance(cmd_arg, str) and not kwargs.get("shell", False):
         cmd_arg = cmd_arg.split()
@@ -131,7 +120,7 @@ def cmd(action, cmd_arg, *args, **kwargs):
     retry = True
     while retry:
         try:
-            output = execute(cmd_arg, *args, stderr=subprocess.STDOUT, **kwargs)
+            output = execute(cmd_arg, *args, **kwargs)
             print(_prefix("> ", output.strip()))
             return True
         except subprocess.CalledProcessError as e:
