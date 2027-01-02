@@ -58,7 +58,7 @@ import java.nio.channels.{SelectionKey, SocketChannel}
 import java.nio.charset.StandardCharsets
 import java.security.cert.X509Certificate
 import java.util
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import java.util.concurrent._
 import java.util.{Optional, Properties, Random}
 import javax.net.ssl._
@@ -939,6 +939,98 @@ class SocketServerTest {
       sendRequest(conn, serializedBytes)
       val request = overrideServer.dataPlaneRequestChannel.receiveRequest(defaultTimeoutMs)
       assertNotNull(request)
+    } finally {
+      shutdownServerAndMetrics(overrideServer)
+    }
+  }
+
+  @Test
+  def testThrottledSocketsClosedInExpiryOrder(): Unit = {
+    val overrideProps = TestUtils.createBrokerConfig(0, port = 0)
+    overrideProps.remove(SocketServerConfigs.MAX_CONNECTIONS_PER_IP_CONFIG)
+    overrideProps.put(QuotaConfig.NUM_QUOTA_SAMPLES_CONFIG, "2")
+    val acceptorRef = new AtomicReference[Acceptor]()
+    val throttledSockets = new AtomicReference[List[(SocketChannel, Long)]](List.empty)
+    val time = new MockTime() {
+      override def milliseconds(): Long = {
+        val acceptor = acceptorRef.get()
+        if (acceptor != null && Thread.currentThread() == acceptor.thread) {
+          // Publish the queue from its owner, before the expiry check, without reading it concurrently.
+          throttledSockets.set(acceptor.throttledSockets.iterator.map(s => (s.socket, s.endThrottleTimeMs)).toList)
+        }
+        super.milliseconds()
+      }
+    }
+    val overrideServer = new SocketServer(KafkaConfig.fromProps(overrideProps), new Metrics(),
+      time, credentialProvider, apiVersionManager)
+    overrideServer.connectionQuotas.updateIpConnectionRateQuota(None, Some(1))
+    try {
+      overrideServer.enableRequestProcessing(Map.empty).get(1, TimeUnit.MINUTES)
+      val acceptor = overrideServer.dataPlaneAcceptors.asScala.values.head
+      acceptorRef.set(acceptor)
+      val accepted = connect(overrideServer)
+      val first = connect(overrideServer)
+      TestUtils.waitUntilTrue(() => throttledSockets.get().size == 1,
+        "First connection was not throttled")
+      val (firstChannel, firstDeadline) = throttledSockets.get().head
+
+      // At the first socket's deadline it is still throttled. The next socket expires later.
+      time.sleep(1000)
+      val second = connect(overrideServer)
+      TestUtils.waitUntilTrue(() => throttledSockets.get().size == 2,
+        "Second connection was not throttled")
+      val (secondChannel, secondDeadline) = throttledSockets.get().find(_._1 != firstChannel).get
+      assertTrue(secondDeadline > firstDeadline)
+
+      time.sleep(1)
+      acceptor.wakeup()
+      TestUtils.waitUntilTrue(() => !firstChannel.isOpen,
+        "Expired throttled socket was blocked by a later deadline")
+      assertTrue(secondChannel.isOpen, "Unexpired throttled socket was closed")
+      first.setSoTimeout(2000)
+      assertEquals(-1, first.getInputStream.read())
+
+      // Rejected connections must not affect the connection already assigned to a processor.
+      accepted.setSoTimeout(2000)
+      val requestBytes = producerRequestBytes()
+      sendRequest(accepted, requestBytes)
+      processRequest(overrideServer.dataPlaneRequestChannel)
+      assertEquals(requestBytes.toSeq, receiveResponse(accepted).toSeq)
+      assertEquals(1, overrideServer.connectionQuotas.get(accepted.getInetAddress))
+
+      time.sleep(1000)
+      acceptor.wakeup()
+      second.setSoTimeout(2000)
+      assertEquals(-1, second.getInputStream.read())
+      TestUtils.waitUntilTrue(() => throttledSockets.get().isEmpty,
+        "Throttled sockets were not drained")
+
+      // Keep three distinct deadlines pending, then remove each expired socket while later ones remain.
+      overrideServer.connectionQuotas.updateIpConnectionRateQuota(None, Some(0))
+      val pending = (0 until 3).map { i =>
+        if (i > 0)
+          time.sleep(500)
+        val socket = connect(overrideServer)
+        TestUtils.waitUntilTrue(() => throttledSockets.get().size == i + 1,
+          "Connection was not throttled")
+        val (channel, deadline) = throttledSockets.get().find(_._1.socket().getPort == socket.getLocalPort).get
+        (socket, channel, deadline)
+      }
+      assertEquals(pending.size, pending.map(_._3).distinct.size)
+      pending.foreach { case (socket, channel, deadline) =>
+        time.sleep(deadline + 1 - time.milliseconds())
+        acceptor.wakeup()
+        TestUtils.waitUntilTrue(() => !channel.isOpen,
+          "Expired throttled socket was blocked by a later deadline")
+        socket.setSoTimeout(2000)
+        assertEquals(-1, socket.getInputStream.read())
+        pending.filter(_._3 > deadline).foreach { case (_, laterChannel, _) =>
+          assertTrue(laterChannel.isOpen, "Unexpired throttled socket was closed")
+        }
+      }
+      TestUtils.waitUntilTrue(() => throttledSockets.get().isEmpty,
+        "Throttled sockets were not drained")
+      assertEquals(1, overrideServer.connectionQuotas.get(accepted.getInetAddress))
     } finally {
       shutdownServerAndMetrics(overrideServer)
     }

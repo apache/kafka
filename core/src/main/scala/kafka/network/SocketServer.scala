@@ -533,7 +533,8 @@ private[kafka] abstract class Acceptor(val socketServer: SocketServer,
   }
 
   private[network] case class DelayedCloseSocket(socket: SocketChannel, endThrottleTimeMs: Long) extends Ordered[DelayedCloseSocket] {
-    override def compare(that: DelayedCloseSocket): Int = endThrottleTimeMs compare that.endThrottleTimeMs
+    // PriorityQueue dequeues the largest element, so reverse the order to close the earliest socket first.
+    override def compare(that: DelayedCloseSocket): Int = that.endThrottleTimeMs compare endThrottleTimeMs
   }
 
   private[network] def removeProcessors(removeCount: Int): Unit = synchronized {
