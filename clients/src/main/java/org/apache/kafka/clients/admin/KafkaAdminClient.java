@@ -422,11 +422,6 @@ public class KafkaAdminClient extends AdminClient {
     private final Optional<ClientTelemetryReporter> clientTelemetryReporter;
 
     /**
-     * The telemetry requests client instance id.
-     */
-    private Uuid clientInstanceId;
-
-    /**
      * Get or create a list value from a map.
      *
      * @param map The map to get or create the element from.
@@ -900,19 +895,13 @@ public class KafkaAdminClient extends AdminClient {
      * bootstrap.controllers.
      */
     private class LeastLoadedBrokerOrActiveKController implements NodeProvider {
+        private final NodeProvider delegate = metadataManager.usingBootstrapControllers()
+                ? new ControllerNodeProvider()
+                : new LeastLoadedNodeProvider();
+
         @Override
         public Node provide() {
-            if (metadataManager.isReady()) {
-                if (metadataManager.usingBootstrapControllers()) {
-                    return metadataManager.controller();
-                } else {
-                    // This may return null if all nodes are busy.
-                    // In that case, we will postpone node assignment.
-                    return client.leastLoadedNode(time.milliseconds()).node();
-                }
-            }
-            metadataManager.requestUpdate(false);
-            return null;
+            return delegate.provide();
         }
 
         @Override
@@ -5253,22 +5242,22 @@ public class KafkaAdminClient extends AdminClient {
     }
 
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(Duration timeout) {
         if (timeout.isNegative()) {
             throw new IllegalArgumentException("The timeout cannot be negative.");
         }
 
+        return clientInstanceId();
+    }
+
+    @Override
+    public Uuid clientInstanceId() {
         if (clientTelemetryReporter.isEmpty()) {
             throw new IllegalStateException("Telemetry is not enabled. Set config `" + AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG + "` to `true`.");
-
         }
 
-        if (clientInstanceId != null) {
-            return clientInstanceId;
-        }
-
-        clientInstanceId = ClientTelemetryUtils.fetchClientInstanceId(clientTelemetryReporter.get(), timeout);
-        return clientInstanceId;
+        return ClientTelemetryUtils.fetchClientInstanceId(clientTelemetryReporter.get());
     }
 
     private <K, V> void invokeDriver(

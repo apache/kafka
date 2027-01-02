@@ -24,7 +24,9 @@
   // Starting from version 3, heartbeatRequest supports a new field called groupInstanceId to indicate member identity across restarts.
   //
   // Version 4 is the first flexible version.
-  "validVersions": "0-4",
+  //
+  // Version 5 is the same as version 4 (KIP-1313).
+  "validVersions": "0-5",
   "flexibleVersions": "4+",
   "headerVersions": {
     "0-3": "0",

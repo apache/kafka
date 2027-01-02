@@ -17,8 +17,6 @@
 
 package org.apache.kafka.trogdor.common;
 
-import org.apache.kafka.trogdor.fault.FilesUnreadableFaultSpec;
-import org.apache.kafka.trogdor.fault.Kibosh;
 import org.apache.kafka.trogdor.fault.NetworkPartitionFaultSpec;
 import org.apache.kafka.trogdor.fault.ProcessStopFaultSpec;
 import org.apache.kafka.trogdor.rest.AgentStatusResponse;
@@ -45,9 +43,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 public class JsonSerializationTest {
     @Test
     public void testDeserializationDoesNotProduceNulls() throws Exception {
-        verify(new FilesUnreadableFaultSpec(0, 0, null,
-            null, null, 0));
-        verify(new Kibosh.KiboshControlFile(null));
         verify(new NetworkPartitionFaultSpec(0, 0, null));
         verify(new ProcessStopFaultSpec(0, 0, null, null));
         verify(new AgentStatusResponse(0, null));

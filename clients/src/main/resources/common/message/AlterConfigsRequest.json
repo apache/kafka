@@ -20,11 +20,14 @@
   "name": "AlterConfigsRequest",
   // Version 1 is the same as version 0.
   // Version 2 enables flexible versions.
-  "validVersions": "0-2",
+  // Version 3 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-3",
   "flexibleVersions": "2+",
   "headerVersions": {
     "0-1": "1",
-    "2+": "2"
+    "2": "2",
+    "3+": "3"
   },
   "fields": [
     { "name": "Resources", "type": "[]AlterConfigsResource", "versions": "0+", 

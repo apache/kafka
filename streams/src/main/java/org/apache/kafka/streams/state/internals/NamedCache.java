@@ -20,7 +20,6 @@ import org.apache.kafka.common.metrics.Sensor;
 import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.streams.KeyValue;
 import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
-import org.apache.kafka.streams.processor.internals.metrics.TaskMetrics;
 import org.apache.kafka.streams.state.internals.metrics.NamedCacheMetrics;
 
 import org.slf4j.Logger;
@@ -48,10 +47,11 @@ class NamedCache {
     private LRUNode tail;
     private LRUNode head;
     private long currentSizeBytes;
+    // the part of currentSizeBytes already applied to ThreadCache's thread and task totals
+    private long accountedSizeBytes;
 
     private final StreamsMetricsImpl streamsMetrics;
     private final Sensor hitRatioSensor;
-    private final Sensor totalCacheSizeSensor;
 
     // internal stats
     private long numReadHits = 0;
@@ -70,15 +70,14 @@ class NamedCache {
             taskName,
             storeName
         );
-        totalCacheSizeSensor = TaskMetrics.totalCacheSizeBytesSensor(
-                Thread.currentThread().getName(),
-                taskName,
-                streamsMetrics
-        );
     }
 
     final synchronized String name() {
         return name;
+    }
+
+    String taskName() {
+        return taskName;
     }
 
     synchronized long hits() {
@@ -193,11 +192,24 @@ class NamedCache {
             dirtyKeysPeak = Math.max(dirtyKeysPeak, dirtyKeys.size());
         }
         currentSizeBytes += node.size();
-        totalCacheSizeSensor.record(currentSizeBytes);
     }
 
     synchronized long sizeInBytes() {
         return currentSizeBytes;
+    }
+
+    /**
+     * Returns the change in {@link #sizeInBytes()} since the previous call, and marks it as accounted.
+     * <p>
+     * {@link ThreadCache} keeps running totals of the cache sizes. A flush or eviction may call the flush
+     * listener, which may re-enter {@link ThreadCache} and mutate this same cache; that nested mutation
+     * accounts for its own change. Tracking what was accounted, rather than diffing against a size captured
+     * before the operation, makes the outer operation apply only the remaining change, so nothing is counted twice.
+     */
+    synchronized long takeUnaccountedSizeBytes() {
+        final long delta = currentSizeBytes - accountedSizeBytes;
+        accountedSizeBytes = currentSizeBytes;
+        return delta;
     }
 
     private LRUNode getInternal(final Bytes key) {
@@ -255,7 +267,6 @@ class NamedCache {
         if (eldest.entry.isDirty()) {
             flush(eldest);
         }
-        totalCacheSizeSensor.record(currentSizeBytes);
     }
 
     synchronized LRUCacheEntry putIfAbsent(final Bytes key, final LRUCacheEntry value) {
@@ -282,7 +293,6 @@ class NamedCache {
         remove(node);
         dirtyKeys.remove(key);
         currentSizeBytes -= node.size();
-        totalCacheSizeSensor.record(currentSizeBytes);
         return node.entry();
     }
 
@@ -367,13 +377,6 @@ class NamedCache {
         dirtyKeys.clear();
         cache.clear();
         streamsMetrics.removeAllCacheLevelSensors(Thread.currentThread().getName(), taskName, storeName);
-    }
-
-    synchronized void clear() {
-        head = tail = null;
-        currentSizeBytes = 0;
-        resetDirtyKeys();
-        cache.clear();
     }
 
     // HashMap#clear() nulls every slot of a table that never shrinks, so clearing a set that once held

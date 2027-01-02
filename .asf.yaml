@@ -53,6 +53,23 @@ github:
     merge: false
     rebase: false
 
+  environments:
+    docker-release:
+      required_reviewers:
+        - id: FrankYang0529
+          type: User
+        - id: chia7712
+          type: User
+        - id: smjn
+          type: User
+        - id: m1a2st
+          type: User
+        - id: OmniaGM
+          type: User
+        - id: mimaison
+          type: User
+      prevent_self_review: false
+
   # Disable legacy branch protections. We have manual rulesets which protect trunk
   # and our release branches. See INFRA-26603
   protected_branches: ~

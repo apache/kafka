@@ -21,6 +21,7 @@ import org.apache.kafka.common.message.VoteResponseData;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.internal.MemoryRecords;
+import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.raft.RaftClientTestContext.RaftProtocol;
 import org.apache.kafka.server.common.KRaftVersion;
 
@@ -33,6 +34,9 @@ import java.util.List;
 import java.util.OptionalInt;
 import java.util.stream.Stream;
 
+import static org.apache.kafka.raft.KafkaRaftClientTest.captureClusterIdWarnings;
+import static org.apache.kafka.raft.KafkaRaftClientTest.clusterIdWarning;
+import static org.apache.kafka.raft.KafkaRaftClientTest.clusterIdWarnings;
 import static org.apache.kafka.raft.KafkaRaftClientTest.randomReplicaId;
 import static org.apache.kafka.raft.KafkaRaftClientTest.replicaKey;
 import static org.apache.kafka.raft.RaftClientTestContext.RaftProtocol.KIP_996_PROTOCOL;
@@ -436,25 +440,34 @@ public class KafkaRaftClientPreVoteTest {
         context.unattachedToLeader();
         int epoch = context.currentEpoch();
 
-        // valid cluster id is accepted
-        context.deliverRequest(context.preVoteRequest(epoch, otherNodeKey, epoch, 0));
-        context.pollUntilResponse();
-        context.assertSentVoteResponse(Errors.NONE, epoch, OptionalInt.of(localId), false);
+        try (LogCaptureAppender appender = captureClusterIdWarnings()) {
+            // valid cluster id is accepted
+            context.deliverRequest(context.preVoteRequest(epoch, otherNodeKey, epoch, 0));
+            context.pollUntilResponse();
+            context.assertSentVoteResponse(Errors.NONE, epoch, OptionalInt.of(localId), false);
 
-        // null cluster id is accepted
-        context.deliverRequest(context.voteRequest(null, epoch, otherNodeKey, epoch, 0, true));
-        context.pollUntilResponse();
-        context.assertSentVoteResponse(Errors.NONE, epoch, OptionalInt.of(localId), false);
+            // null cluster id is accepted
+            context.deliverRequest(context.voteRequest(null, epoch, otherNodeKey, epoch, 0, true));
+            context.pollUntilResponse();
+            context.assertSentVoteResponse(Errors.NONE, epoch, OptionalInt.of(localId), false);
 
-        // empty cluster id is rejected
-        context.deliverRequest(context.voteRequest("", epoch, otherNodeKey, epoch, 0, true));
-        context.pollUntilResponse();
-        context.assertSentVoteResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            assertEquals(List.of(), clusterIdWarnings(appender));
 
-        // invalid cluster id is rejected
-        context.deliverRequest(context.voteRequest("invalid-uuid", epoch, otherNodeKey, epoch, 0, true));
-        context.pollUntilResponse();
-        context.assertSentVoteResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            // empty cluster id is rejected
+            context.deliverRequest(context.voteRequest("", epoch, otherNodeKey, epoch, 0, true));
+            context.pollUntilResponse();
+            context.assertSentVoteResponse(Errors.INCONSISTENT_CLUSTER_ID);
+
+            // invalid cluster id is rejected
+            context.deliverRequest(context.voteRequest("invalid-uuid", epoch, otherNodeKey, epoch, 0, true));
+            context.pollUntilResponse();
+            context.assertSentVoteResponse(Errors.INCONSISTENT_CLUSTER_ID);
+
+            String senderId = Integer.toString(otherNodeKey.id());
+            assertEquals(List.of(
+                clusterIdWarning(ApiKeys.VOTE, senderId, "", context.clusterId)
+            ), clusterIdWarnings(appender));
+        }
     }
 
     @ParameterizedTest

@@ -21,7 +21,8 @@
   // Version 1 adds ConfigSource and the synonyms.
   // Starting in version 2, on quota violation, brokers send out responses before throttling.
   // Version 4 enables flexible versions.
-  "validVersions": "1-4",
+  // Version 5 is the same as version 4 (KIP-1313).
+  "validVersions": "1-5",
   "flexibleVersions": "4+",
   "headerVersions": {
     "0-3": "0",

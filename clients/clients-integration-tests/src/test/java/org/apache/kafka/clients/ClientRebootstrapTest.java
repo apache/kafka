@@ -30,6 +30,7 @@ import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
+import org.apache.kafka.network.SocketServerConfigs;
 import org.apache.kafka.test.TestUtils;
 
 import java.time.Duration;
@@ -306,7 +307,9 @@ public class ClientRebootstrapTest {
     public void testRebootstrapOnMetadataClusterCheckFail(ClusterInstance clusterInstance) throws ExecutionException, InterruptedException {
         clusterInstance.createTopic(TOPIC, 2, (short) 1);
 
-        try (var producer = clusterInstance.producer()) {
+        // Keep the producer from rebootstrapping by itself while both brokers are down. Otherwise it forgets the
+        // stale node ID, and the broker has nothing to check in the ApiVersions request.
+        try (var producer = clusterInstance.producer(Map.of(ProducerConfig.RECONNECT_BACKOFF_MS_CONFIG, 0L))) {
             var recordMetadata0 = producer.send(new ProducerRecord<>(TOPIC, 0, null, "value 0".getBytes())).get();
             assertEquals(0, recordMetadata0.offset());
             var recordMetadata1 = producer.send(new ProducerRecord<>(TOPIC, 1, null, "value 1".getBytes())).get();
@@ -320,7 +323,13 @@ public class ClientRebootstrapTest {
             // it will have out-of-date cluster metadata which the broker will detect from the ApiVersions request.
             // The client will then rebootstrap, successfully reconnect with the updated cluster metadata, and continue
             // processing. This simulates a network routing anomaly, such as a misconfigured proxy.
-            clusterInstance.restartBrokersWithSwappedClientListenerPorts(0, 1);
+            // Both brokers must be down before either restarts, since each one takes over the other's port.
+            clusterInstance.shutdownBroker(0);
+            clusterInstance.shutdownBroker(1);
+            clusterInstance.restartBroker(0, Map.of(SocketServerConfigs.LISTENERS_CONFIG,
+                clientListener.value() + "://localhost:" + broker1Port)).get();
+            clusterInstance.restartBroker(1, Map.of(SocketServerConfigs.LISTENERS_CONFIG,
+                clientListener.value() + "://localhost:" + broker0Port)).get();
 
             var recordMetadata2 = producer.send(new ProducerRecord<>(TOPIC, 0, null, "value 2".getBytes())).get();
             assertEquals(1, recordMetadata2.offset());

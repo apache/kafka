@@ -89,7 +89,6 @@ import org.apache.kafka.common.requests.UnregisterControllerResponse;
 import org.apache.kafka.common.requests.UpdateFeaturesRequest;
 import org.apache.kafka.common.requests.UpdateFeaturesResponse;
 import org.apache.kafka.common.telemetry.internals.ClientTelemetryReporter;
-import org.apache.kafka.common.telemetry.internals.ClientTelemetrySender;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
@@ -796,6 +795,50 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
     }
 
     @Test
+    public void testDescribeMetadataQuorumAfterNoActiveControllerWithBootstrapControllers() throws Exception {
+        try (final AdminClientUnitTestEnv env = mockClientEnv(AdminClientConfig.BOOTSTRAP_CONTROLLERS_CONFIG, "dummy")) {
+            env.kafkaClient().setNodeApiVersions(NodeApiVersions.create(ApiKeys.DESCRIBE_QUORUM.id,
+                ApiKeys.DESCRIBE_QUORUM.oldestVersion(),
+                ApiKeys.DESCRIBE_QUORUM.latestVersion()));
+
+            // The controller is no longer the leader, so the Admin clears the controller and refreshes the metadata
+            env.kafkaClient().prepareResponse(
+                body -> body instanceof DescribeQuorumRequest,
+                prepareDescribeQuorumResponse(Errors.NONE, Errors.NOT_LEADER_OR_FOLLOWER, false, false, false, false, false));
+
+            // The refresh lands during the election, so no controller is the leader
+            env.kafkaClient().prepareResponse(
+                body -> body instanceof DescribeClusterRequest,
+                prepareDescribeClusterResponse(0,
+                    env.cluster().nodes(),
+                    env.cluster().clusterResource().clusterId(),
+                    MetadataResponse.NO_CONTROLLER_ID,
+                    MetadataResponse.AUTHORIZED_OPERATIONS_OMITTED,
+                    true));
+
+            // The next refresh finds the new leader
+            env.kafkaClient().prepareResponse(
+                body -> body instanceof DescribeClusterRequest,
+                prepareDescribeClusterResponse(0,
+                    env.cluster().nodes(),
+                    env.cluster().clusterResource().clusterId(),
+                    1,
+                    MetadataResponse.AUTHORIZED_OPERATIONS_OMITTED,
+                    true));
+
+            env.kafkaClient().prepareResponse(
+                body -> body instanceof DescribeQuorumRequest,
+                prepareDescribeQuorumResponse(Errors.NONE, Errors.NONE, false, false, false, false, false));
+
+            // metadata.max.age.ms is 5 minutes, so the call completes in time only if the Admin
+            // asks for new metadata by itself when it knows no controller
+            KafkaFuture<QuorumInfo> future = env.adminClient().describeMetadataQuorum(
+                new DescribeMetadataQuorumOptions().timeoutMs(10_000)).quorumInfo();
+            assertEquals(defaultQuorumInfo(false), future.get());
+        }
+    }
+
+    @Test
     public void testDescribeMetadataQuorumFailure() {
         try (final AdminClientUnitTestEnv env = mockClientEnv()) {
             env.kafkaClient().setNodeApiVersions(NodeApiVersions.create(ApiKeys.DESCRIBE_QUORUM.id,
@@ -1188,17 +1231,32 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
 
     @Test
     public void testClientInstanceId() {
-
         try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
             ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
             clientTelemetryReporter.configure(any());
             mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
             
             try (AdminClientUnitTestEnv env = mockClientEnv(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, "true")) {
-                ClientTelemetrySender clientTelemetrySender = mock(ClientTelemetrySender.class);
                 Uuid expectedUuid = Uuid.randomUuid();
-                when(clientTelemetryReporter.telemetrySender()).thenReturn(clientTelemetrySender);
-                when(clientTelemetrySender.clientInstanceId(any())).thenReturn(Optional.of(expectedUuid));
+                when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
+
+                Uuid result = env.adminClient().clientInstanceId();
+                assertEquals(expectedUuid, result);
+            }
+        }
+    }
+
+    @Test
+    @SuppressWarnings("removal")
+    public void testClientInstanceIdDeprecated() {
+        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
+            ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
+            clientTelemetryReporter.configure(any());
+            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
+
+            try (AdminClientUnitTestEnv env = mockClientEnv(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, "true")) {
+                Uuid expectedUuid = Uuid.randomUuid();
+                when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
 
                 Uuid result = env.adminClient().clientInstanceId(Duration.ofSeconds(1));
                 assertEquals(expectedUuid, result);
@@ -1225,7 +1283,7 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
         props.setProperty(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, "false");
 
         KafkaAdminClient admin = (KafkaAdminClient) AdminClient.create(props);
-        Exception exception = assertThrows(IllegalStateException.class, () -> admin.clientInstanceId(Duration.ofMillis(0)));
+        Exception exception = assertThrows(IllegalStateException.class, () -> admin.clientInstanceId());
         assertEquals("Telemetry is not enabled. Set config `enable.metrics.push` to `true`.", exception.getMessage());
 
         admin.close();
