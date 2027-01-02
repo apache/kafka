@@ -520,12 +520,14 @@ public class TransactionManagerTest {
 
     @Test
     public void testNotReadyForSendBeforeInitTransactions() {
+        assertThrows(IllegalStateException.class, () -> transactionManager.failIfNotReadyForSend());
         assertThrows(IllegalStateException.class, () -> transactionManager.maybeAddPartition(tp0));
     }
 
     @Test
     public void testNotReadyForSendBeforeBeginTransaction() {
         doInitTransactions();
+        assertThrows(IllegalStateException.class, () -> transactionManager.failIfNotReadyForSend());
         assertThrows(IllegalStateException.class, () -> transactionManager.maybeAddPartition(tp0));
     }
 
@@ -534,6 +536,7 @@ public class TransactionManagerTest {
         doInitTransactions();
         transactionManager.beginTransaction();
         transactionManager.transitionToAbortableError(new KafkaException());
+        assertThrows(KafkaException.class, () -> transactionManager.failIfNotReadyForSend());
         assertThrows(KafkaException.class, () -> transactionManager.maybeAddPartition(tp0));
     }
 
@@ -541,6 +544,7 @@ public class TransactionManagerTest {
     public void testNotReadyForSendAfterFatalError() {
         doInitTransactions();
         transactionManager.transitionToFatalError(new KafkaException());
+        assertThrows(KafkaException.class, () -> transactionManager.failIfNotReadyForSend());
         assertThrows(KafkaException.class, () -> transactionManager.maybeAddPartition(tp0));
     }
 

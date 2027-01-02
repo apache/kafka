@@ -1239,6 +1239,12 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
             ensureValidRecordSize(serializedSize);
             long timestamp = record.timestamp() == null ? nowMs : record.timestamp();
 
+            // Check the state before the append, otherwise a record whose send() throws stays in the accumulator
+            // and is sent with the next transaction.
+            if (transactionManager != null) {
+                transactionManager.failIfNotReadyForSend();
+            }
+
             // Append the record to the accumulator.  Note, that the actual partition may be
             // calculated there and can be accessed via appendCallbacks.topicPartition.
             RecordAccumulator.RecordAppendResult result = accumulator.append(record.topic(), partition, timestamp, serializedKey,
