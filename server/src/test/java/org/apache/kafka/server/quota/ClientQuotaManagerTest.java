@@ -239,6 +239,54 @@ public class ClientQuotaManagerTest extends BaseClientQuotaManagerTest {
     }
 
     @Test
+    public void testDefaultClientIdQuotasApplyToEmptyClientId() {
+        withQuotaManager(QuotaType.PRODUCE, clientQuotaManager -> {
+            clientQuotaManager.updateQuota(
+                    Optional.empty(),
+                    Optional.of(ClientQuotaManager.DEFAULT_USER_CLIENT_ID),
+                    Optional.of(new Quota(10, true))
+            );
+            clientQuotaManager.updateQuota(
+                    Optional.empty(),
+                    Optional.of(new ClientQuotaManager.ClientIdEntity(ClientQuotaManager.EMPTY_CLIENT_ID_TAG)),
+                    Optional.of(new Quota(99, true))
+            );
+            checkQuota(clientQuotaManager, "userA", "", 10, 1000, true);
+
+            clientQuotaManager.updateQuota(
+                    Optional.empty(),
+                    Optional.of(ClientQuotaManager.DEFAULT_USER_CLIENT_ID),
+                    Optional.empty()
+            );
+            clientQuotaManager.updateQuota(
+                    Optional.of(ClientQuotaManager.DEFAULT_USER_ENTITY),
+                    Optional.of(ClientQuotaManager.DEFAULT_USER_CLIENT_ID),
+                    Optional.of(new Quota(20, true))
+            );
+            clientQuotaManager.updateQuota(
+                    Optional.of(ClientQuotaManager.DEFAULT_USER_ENTITY),
+                    Optional.of(new ClientQuotaManager.ClientIdEntity(ClientQuotaManager.EMPTY_CLIENT_ID_TAG)),
+                    Optional.of(new Quota(77, true))
+            );
+            checkQuota(clientQuotaManager, "userA", "", 20, 1000, true);
+        });
+
+        withQuotaManager(QuotaType.PRODUCE, clientQuotaManager -> {
+            clientQuotaManager.updateQuota(
+                    Optional.of(new ClientQuotaManager.UserEntity("userA")),
+                    Optional.of(new ClientQuotaManager.ClientIdEntity(ClientQuotaManager.EMPTY_CLIENT_ID_TAG)),
+                    Optional.of(new Quota(55, true))
+            );
+            clientQuotaManager.updateQuota(
+                    Optional.of(ClientQuotaManager.DEFAULT_USER_ENTITY),
+                    Optional.empty(),
+                    Optional.of(new Quota(30, true))
+            );
+            checkQuota(clientQuotaManager, "userA", "", 30, 1000, true);
+        });
+    }
+
+    @Test
     public void testQuotaConfigPrecedence() {
         withQuotaManager(QuotaType.PRODUCE, clientQuotaManager -> {
             clientQuotaManager.updateQuota(
