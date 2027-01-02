@@ -78,6 +78,11 @@ class ConsumerProtocolMigrationTest(VerifiableConsumerTest):
 
     def rolling_bounce_consumers(self, consumer, clean_shutdown=True):
         for node in consumer.nodes:
+            # Wait for the group to stabilize before stopping the next consumer. All members
+            # having joined does not mean the rebalance is over: with the cooperative protocol a
+            # follow-up round may still be in progress, and stopping a static member in the middle
+            # of it leaves the round waiting for that member.
+            self.await_all_members_stabilized(self.TOPIC, self.NUM_PARTITIONS, consumer, timeout_sec=60)
             consumer.stop_node(node, clean_shutdown)
 
             wait_until(lambda: len(consumer.dead_nodes()) == 1,
