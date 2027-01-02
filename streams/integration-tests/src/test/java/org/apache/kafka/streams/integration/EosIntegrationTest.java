@@ -18,9 +18,11 @@ package org.apache.kafka.streams.integration;
 
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.admin.RemoveMembersFromConsumerGroupOptions;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.Producer;
@@ -35,6 +37,7 @@ import org.apache.kafka.common.serialization.IntegerSerializer;
 import org.apache.kafka.common.serialization.LongDeserializer;
 import org.apache.kafka.common.serialization.LongSerializer;
 import org.apache.kafka.common.serialization.Serdes;
+import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.streams.KafkaStreams;
 import org.apache.kafka.streams.KeyValue;
@@ -48,6 +51,7 @@ import org.apache.kafka.streams.errors.TaskCorruptedException;
 import org.apache.kafka.streams.integration.utils.EmbeddedKafkaCluster;
 import org.apache.kafka.streams.integration.utils.IntegrationTestUtils;
 import org.apache.kafka.streams.kstream.KStream;
+import org.apache.kafka.streams.processor.PunctuationType;
 import org.apache.kafka.streams.processor.StateRestoreListener;
 import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.api.ContextualProcessor;
@@ -97,6 +101,7 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -1148,6 +1153,127 @@ public class EosIntegrationTest {
         final List<KeyValue<Long, Long>> expectedFinalResult = Arrays.asList(KeyValue.pair(1L, 0L), KeyValue.pair(4L, 1L));
         final List<KeyValue<Long, Long>> finalResult = readResult(SINGLE_PARTITION_OUTPUT_TOPIC, 2, "committed-only-consumer");
         checkResultPerKey(finalResult, expectedFinalResult, "The committed records do not match what expected");
+    }
+
+    @Test
+    public void shouldFencePunctuationOfMigratedTaskThatDidNotConsumeAnyInput() throws Exception {
+        final AtomicBoolean stopPolling = new AtomicBoolean(false);
+        final CountDownLatch pollingStopped = new CountDownLatch(1);
+        final String changelogTopic = applicationId + "-" + storeName + "-changelog";
+
+        try (final KafkaStreams zombie = punctuatingStreams("zombie", stopPolling, pollingStopped);
+             final KafkaStreams owner = punctuatingStreams("owner", new AtomicBoolean(false), new CountDownLatch(1));
+             final Admin admin = Admin.create(mkMap(mkEntry(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, CLUSTER.bootstrapServers())))) {
+
+            startApplicationAndWaitUntilRunning(zombie);
+            waitUntilChangelogContains(changelogTopic, "zombie", 1);
+
+            // remove the instance from the group without letting it notice, such that it keeps its task
+            stopPolling.set(true);
+            assertTrue(pollingStopped.await(MAX_WAIT_TIME_MS, TimeUnit.MILLISECONDS));
+            admin.removeMembersFromConsumerGroup(applicationId, new RemoveMembersFromConsumerGroupOptions()).all().get();
+
+            startApplicationAndWaitUntilRunning(owner);
+            final List<String> writers = waitUntilChangelogContains(changelogTopic, "owner", 20);
+
+            final List<String> writersAfterMigration = writers.subList(writers.indexOf("owner"), writers.size());
+            assertFalse(
+                writersAfterMigration.contains("zombie"),
+                "The changelog contains writes of the old owner after the task was migrated: " + writersAfterMigration
+            );
+        }
+    }
+
+    private List<String> waitUntilChangelogContains(final String changelogTopic,
+                                                    final String writer,
+                                                    final int numRecords) throws Exception {
+        final Properties readCommitted = Utils.mkProperties(Collections.singletonMap(
+            ConsumerConfig.ISOLATION_LEVEL_CONFIG,
+            IsolationLevel.READ_COMMITTED.toString()
+        ));
+        final List<String> writers = new ArrayList<>();
+        try (final Consumer<String, String> consumer = new KafkaConsumer<>(consumerConfig(
+                CLUSTER.bootstrapServers(),
+                changelogTopic + "-reader",
+                StringDeserializer.class,
+                StringDeserializer.class,
+                readCommitted))) {
+
+            final Set<TopicPartition> changelogPartition = Collections.singleton(new TopicPartition(changelogTopic, 0));
+            consumer.assign(changelogPartition);
+            consumer.seekToBeginning(changelogPartition);
+            waitForCondition(
+                () -> {
+                    consumer.poll(Duration.ofMillis(100)).forEach(record -> writers.add(record.value()));
+                    return Collections.frequency(writers, writer) >= numRecords;
+                },
+                MAX_WAIT_TIME_MS,
+                "Did not find " + numRecords + " records written by " + writer
+            );
+        }
+        return writers;
+    }
+
+    private KafkaStreams punctuatingStreams(final String name,
+                                            final AtomicBoolean stopPolling,
+                                            final CountDownLatch pollingStopped) {
+        final StreamsBuilder builder = new StreamsBuilder();
+        builder.addStateStore(Stores.keyValueStoreBuilder(
+            Stores.persistentKeyValueStore(storeName),
+            Serdes.String(),
+            Serdes.String()
+        ));
+        builder.<Long, Long>stream(SINGLE_PARTITION_INPUT_TOPIC).process(
+            () -> new ContextualProcessor<Long, Long, Void, Void>() {
+                private int counter = 0;
+
+                @Override
+                public void init(final ProcessorContext<Void, Void> context) {
+                    final KeyValueStore<String, String> store = context.getStateStore(storeName);
+                    context.schedule(
+                        Duration.ofMillis(100),
+                        PunctuationType.WALL_CLOCK_TIME,
+                        timestamp -> store.put(name + "-" + counter++, name)
+                    );
+                }
+
+                @Override
+                public void process(final Record<Long, Long> record) { }
+            },
+            storeName
+        );
+
+        final Properties properties = new Properties();
+        properties.put(StreamsConfig.PROCESSING_GUARANTEE_CONFIG, StreamsConfig.EXACTLY_ONCE_V2);
+        properties.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 100L);
+        properties.put(StreamsConfig.STATE_DIR_CONFIG, TestUtils.tempDirectory(applicationId + "-" + name).getPath());
+
+        return new KafkaStreams(
+            builder.build(),
+            StreamsTestUtils.getStreamsConfig(
+                applicationId,
+                CLUSTER.bootstrapServers(),
+                Serdes.LongSerde.class.getName(),
+                Serdes.LongSerde.class.getName(),
+                properties
+            ),
+            new DefaultKafkaClientSupplier() {
+                @Override
+                public Consumer<byte[], byte[]> getConsumer(final Map<String, Object> config) {
+                    return new KafkaConsumer<>(config, new ByteArrayDeserializer(), new ByteArrayDeserializer()) {
+                        @Override
+                        public ConsumerRecords<byte[], byte[]> poll(final Duration timeout) {
+                            if (stopPolling.get()) {
+                                pollingStopped.countDown();
+                                Utils.sleep(10);
+                                return ConsumerRecords.empty();
+                            }
+                            return super.poll(timeout);
+                        }
+                    };
+                }
+            }
+        );
     }
 
     private void verifyOffsetsAreInCheckpoint(final int partition) throws IOException {

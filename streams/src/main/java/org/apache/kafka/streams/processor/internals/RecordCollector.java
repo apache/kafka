@@ -85,6 +85,14 @@ public interface RecordCollector {
     Map<TopicPartition, Long> offsets();
 
     /**
+     * Whether the internal {@link Producer} has a transaction in flight. The producer is shared by all tasks of a
+     * stream thread, thus the transaction may only contain writes of other tasks.
+     *
+     * @return {@code true} if a transaction was started but neither committed nor aborted yet
+     */
+    boolean transactionInFlight();
+
+    /**
      * A supplier of a {@link RecordCollectorImpl} instance.
      */
     // TODO: after we have done KAFKA-9088 we should just add this function

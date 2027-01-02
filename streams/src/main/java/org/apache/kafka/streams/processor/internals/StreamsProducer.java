@@ -43,6 +43,7 @@ import org.apache.kafka.streams.internals.StreamsConfigUtils.ProcessingMode;
 
 import org.slf4j.Logger;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -61,6 +62,8 @@ import static org.apache.kafka.streams.internals.StreamsConfigUtils.ProcessingMo
  * For non-EOS, the user should not call transaction related methods.
  */
 public class StreamsProducer {
+    private enum TransactionOperation { ADD_OFFSETS, COMMIT, ABORT }
+
     private final Logger log;
     private final String logPrefix;
 
@@ -70,6 +73,8 @@ public class StreamsProducer {
     private Producer<byte[], byte[]> producer;
     private boolean transactionInFlight = false;
     private boolean transactionInitialized = false;
+    // After an operation timed out, it is unknown if it will still be completed, and the producer only allows to retry it
+    private TransactionOperation timedOutOperation = null;
     private double oldProducerTotalBlockedTime = 0;
     // we have a single `StreamsProducer` per thread, and thus a single `sendException` instance,
     // which we share across all tasks, ie, all `RecordCollectorImpl`
@@ -105,6 +110,8 @@ public class StreamsProducer {
         if (!eosEnabled()) {
             throw new IllegalStateException(formatException("Exactly-once is not enabled"));
         }
+        // a revived task must not continue with this producer either
+        maybeThrowIfOperationTimedOut();
         if (!transactionInitialized) {
             // initialize transactions if eos is turned on, which will block if the previous transaction has not
             // completed yet; do not start the first transaction until the topology has been initialized later
@@ -140,7 +147,15 @@ public class StreamsProducer {
 
         oldProducerTotalBlockedTime += totalBlockedTime(this.producer);
         final long start = time.nanoseconds();
-        close();
+        if (timedOutOperation == null) {
+            close();
+        } else {
+            // do not block until the old transaction is completed; initializing the new producer takes care of it
+            this.producer.close(Duration.ZERO);
+            resetTransactionState();
+        }
+        // closing the old producer may fail its pending records, which must not affect the new producer
+        sendException.set(null);
         final long closeTime = time.nanoseconds() - start;
         oldProducerTotalBlockedTime += closeTime;
 
@@ -182,7 +197,17 @@ public class StreamsProducer {
         return oldProducerTotalBlockedTime + totalBlockedTime(producer);
     }
 
+    private void maybeThrowIfOperationTimedOut() {
+        if (timedOutOperation != null) {
+            // all tasks need to be closed, such that the producer gets replaced, which completes the old transaction
+            throw new TaskMigratedException(
+                formatException("Producer cannot continue because the transactional operation " + timedOutOperation + " timed out")
+            );
+        }
+    }
+
     private void maybeBeginTransaction() {
+        maybeThrowIfOperationTimedOut();
         if (eosEnabled() && !transactionInFlight) {
             try {
                 producer.beginTransaction();
@@ -244,6 +269,10 @@ public class StreamsProducer {
         if (!eosEnabled()) {
             throw new IllegalStateException(formatException("Exactly-once is not enabled"));
         }
+        if (timedOutOperation == TransactionOperation.COMMIT && offsets.isEmpty()) {
+            commitOngoingTransaction();
+            return;
+        }
         maybeBeginTransaction();
         try {
             producer.sendOffsetsToTransaction(offsets, consumerGroupMetadata);
@@ -253,6 +282,8 @@ public class StreamsProducer {
                 error
             );
         } catch (final TimeoutException timeoutException) {
+            // must not be committed any longer, because the offsets may be missing
+            timedOutOperation = TransactionOperation.ADD_OFFSETS;
             // re-throw to trigger `task.timeout.ms`
             throw timeoutException;
         } catch (final KafkaException error) {
@@ -262,15 +293,21 @@ public class StreamsProducer {
             );
         }
 
+        commitOngoingTransaction();
+    }
+
+    private void commitOngoingTransaction() {
         try {
             producer.commitTransaction();
             transactionInFlight = false;
+            timedOutOperation = null;
         } catch (final ProducerFencedException | InvalidProducerEpochException | CommitFailedException | InvalidPidMappingException error) {
             throw new TaskMigratedException(
                 formatException("Producer got fenced trying to commit a transaction"),
                 error
             );
         } catch (final TimeoutException timeoutException) {
+            timedOutOperation = TransactionOperation.COMMIT;
             // re-throw to trigger `task.timeout.ms`
             throw timeoutException;
         } catch (final KafkaException error) {
@@ -288,10 +325,16 @@ public class StreamsProducer {
         if (!eosEnabled()) {
             throw new IllegalStateException(formatException("Exactly-once is not enabled"));
         }
+        if (timedOutOperation == TransactionOperation.COMMIT) {
+            log.debug("Skip aborting the transaction, because committing it timed out and may still succeed");
+            return;
+        }
         if (transactionInFlight) {
             try {
                 producer.abortTransaction();
+                timedOutOperation = null;
             } catch (final TimeoutException logAndSwallow) {
+                timedOutOperation = TransactionOperation.ABORT;
                 // no need to re-throw because we abort a TX only if we close a task dirty,
                 // and thus `task.timeout.ms` does not apply
                 log.warn(
@@ -336,8 +379,13 @@ public class StreamsProducer {
 
     void close() {
         producer.close();
+        resetTransactionState();
+    }
+
+    private void resetTransactionState() {
         transactionInFlight = false;
         transactionInitialized = false;
+        timedOutOperation = null;
     }
 
     // for testing only

@@ -632,6 +632,11 @@ public class RecordCollectorImpl implements RecordCollector {
         return Map.copyOf(offsets);
     }
 
+    @Override
+    public boolean transactionInFlight() {
+        return streamsProducer.transactionInFlight();
+    }
+
     private void checkForException() {
         final KafkaException exception = sendException.get();
 

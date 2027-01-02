@@ -18,6 +18,7 @@ package org.apache.kafka.streams.processor.internals;
 
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.InvalidOffsetException;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.KafkaException;
@@ -91,6 +92,8 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
     private final AbstractPartitionGroup.RecordInfo recordInfo;
     private final Map<TopicPartition, Long> consumedOffsets;
     private final Map<TopicPartition, OffsetAndMetadata> nextOffsetsAndMetadataToBeConsumed = new HashMap<>();
+    // offsets from which the task starts to consume; only valid for partitions for which nothing was fetched yet
+    private final Map<TopicPartition, OffsetAndMetadata> initialOffsetsAndMetadata = new HashMap<>();
     private final Map<TopicPartition, Long> committedOffsets;
     private final Map<TopicPartition, Long> highWatermark;
     private final Set<TopicPartition> resetOffsetsForPartitions;
@@ -311,7 +314,8 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
                 initializeTopology();
                 // Processor.init() can write to transactional stores; without a commit those
                 // bytes never drain while processing is paused on the uncommitted-bytes limit.
-                if (stateMgr.approximateNumUncommittedBytes() > 0) {
+                // Similarly, writes to the producer must be committed together with an offset of this task.
+                if (stateMgr.approximateNumUncommittedBytes() > 0 || (eosEnabled && recordCollector.transactionInFlight())) {
                     commitNeeded = true;
                 }
                 processorContext.initialize();
@@ -489,7 +493,6 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
     private Optional<OffsetAndMetadata> findOffsetAndMetadata(final TopicPartition partition) {
         Long offset = partitionGroup.headRecordOffset(partition);
         Optional<Integer> leaderEpoch = partitionGroup.headRecordLeaderEpoch(partition);
-        final long partitionTime = partitionGroup.partitionTimestamp(partition);
         if (offset == null) {
             final OffsetAndMetadata offsetAndMetadata = nextOffsetsAndMetadataToBeConsumed.get(partition);
             if (offsetAndMetadata == null) {
@@ -499,9 +502,56 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
             offset = offsetAndMetadata.offset();
             leaderEpoch = offsetAndMetadata.leaderEpoch();
         }
-        return Optional.of(new OffsetAndMetadata(offset,
-                leaderEpoch,
-                new TopicPartitionMetadata(partitionTime, processorContext.processorMetadata()).encode()));
+        return Optional.of(withCurrentMetadata(partition, offset, leaderEpoch));
+    }
+
+    /**
+     * Returns the offset of the next record to be processed for one input partition. Committing it does not move the
+     * task forward, but makes the group coordinator verify that this thread is still a member of the group.
+     *
+     * @throws TaskMigratedException if no offset is known and the consumer has no position either
+     */
+    private Map<TopicPartition, OffsetAndMetadata> offsetToVerifyGroupMembership() {
+        for (final TopicPartition partition : inputPartitions()) {
+            final Optional<OffsetAndMetadata> offsetAndMetadata = findOffsetAndMetadata(partition);
+            if (offsetAndMetadata.isPresent()) {
+                return Map.of(partition, offsetAndMetadata.get());
+            }
+        }
+
+        // nothing was fetched yet, and thus the last committed offset is still the current one
+        for (final TopicPartition partition : inputPartitions()) {
+            final OffsetAndMetadata offsetAndMetadata = initialOffsetsAndMetadata.get(partition);
+            if (offsetAndMetadata != null) {
+                return Map.of(partition, withCurrentMetadata(partition, offsetAndMetadata.offset(), offsetAndMetadata.leaderEpoch()));
+            }
+        }
+
+        // there is no committed offset yet either
+        final TopicPartition partition = inputPartitions().iterator().next();
+        try {
+            final OffsetAndMetadata position = new OffsetAndMetadata(mainConsumer.position(partition));
+            initialOffsetsAndMetadata.put(partition, position);
+            return Map.of(partition, withCurrentMetadata(partition, position.offset(), position.leaderEpoch()));
+        } catch (final TimeoutException | InvalidOffsetException error) {
+            // we cannot commit without verifying the group membership; give up the tasks and rejoin the group instead
+            throw new TaskMigratedException(
+                String.format("Could not verify the group membership, as there is no offset to commit for partition %s", partition),
+                error
+            );
+        } catch (final KafkaException fatal) {
+            throw new StreamsException(fatal);
+        }
+    }
+
+    private OffsetAndMetadata withCurrentMetadata(final TopicPartition partition,
+                                                  final long offset,
+                                                  final Optional<Integer> leaderEpoch) {
+        return new OffsetAndMetadata(
+            offset,
+            leaderEpoch,
+            new TopicPartitionMetadata(partitionGroup.partitionTimestamp(partition), processorContext.processorMetadata()).encode()
+        );
     }
 
     private Map<TopicPartition, OffsetAndMetadata> committableOffsetsAndMetadata() {
@@ -518,12 +568,22 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
                 final Set<TopicPartition> partitionsNeedCommit = processorContext.processorMetadata().needsCommit() ?
                     inputPartitions() : consumedOffsets.keySet();
 
-                return partitionsNeedCommit.stream()
+                final Map<TopicPartition, OffsetAndMetadata> committableOffsets = partitionsNeedCommit.stream()
                         .map(partition -> findOffsetAndMetadata(partition)
                                 .map(offsetAndMetadata -> Map.entry(partition, offsetAndMetadata)))
                         .filter(Optional::isPresent)
                         .map(Optional::get)
                         .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+
+                // The group membership is only verified if the transaction contains offsets. If the task may have written
+                // without consuming anything (eg, in a punctuation), we need to add an offset, because otherwise a task
+                // that was already migrated to a different thread could still commit its writes. An offset of a different task
+                // is not sufficient, because the group coordinator may verify the ownership per partition.
+                if (eosEnabled && committableOffsets.isEmpty() && recordCollector.transactionInFlight()) {
+                    return offsetToVerifyGroupMembership();
+                }
+
+                return committableOffsets;
 
             case CLOSED:
                 throw new IllegalStateException("Illegal state " + state() + " while getting committable offsets for active task " + id);
@@ -598,6 +658,7 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
     public void updateInputPartitions(final Set<TopicPartition> topicPartitions, final Map<String, List<String>> allTopologyNodesToSourceTopics) {
         super.updateInputPartitions(topicPartitions, allTopologyNodesToSourceTopics);
         partitionGroup.updatePartitions(topicPartitions, recordQueueCreator::createQueue);
+        initialOffsetsAndMetadata.keySet().retainAll(topicPartitions);
         processorContext.processorMetadata().setNeedsCommit(true);
     }
 
@@ -739,6 +800,7 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
         consumedOffsets.clear();
         // Clear so a revived task has no stale fallback for a partition it has not re-read.
         nextOffsetsAndMetadataToBeConsumed.clear();
+        initialOffsetsAndMetadata.clear();
 
         transitionTo(State.CLOSED);
     }
@@ -1111,10 +1173,15 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
             offsetResetter.accept(resetOffsetsForPartitions);
             resetOffsetsForPartitions.clear();
 
-            initializeTaskTimeAndProcessorMetadata(offsetsAndMetadata.entrySet().stream()
-                .filter(e -> e.getValue() != null)
-                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue))
-            );
+            // a resumed task dropped its buffered records, and thus these offsets may be ahead
+            nextOffsetsAndMetadataToBeConsumed.clear();
+            initialOffsetsAndMetadata.clear();
+            offsetsAndMetadata.forEach((partition, offsetAndMetadata) -> {
+                if (offsetAndMetadata != null) {
+                    initialOffsetsAndMetadata.put(partition, offsetAndMetadata);
+                }
+            });
+            initializeTaskTimeAndProcessorMetadata(Map.copyOf(initialOffsetsAndMetadata));
         } catch (final TimeoutException timeoutException) {
             log.warn(
                 "Encountered {} while trying to fetch committed offsets, will retry initializing the metadata in the next loop.",
