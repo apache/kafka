@@ -170,7 +170,7 @@ public class AuthHelper {
         // stay within bounds.
         int count = Math.min(results.size(), names.size());
         for (int i = 0; i < count; i++) {
-            if (results.get(i) == AuthorizationResult.ALLOWED) {
+            if (results.get(i) == AuthorizationResult.ALLOWED) {    
                 authorized.add(names.get(i));
             }
         }

@@ -39,13 +39,13 @@ import static org.apache.kafka.common.resource.ResourceType.CLUSTER_MIRROR;
 import static org.apache.kafka.common.resource.ResourceType.TOPIC;
 
 /**
- * Setup shared by the cluster mirroring requests of KIP-1279: the {@code mirror.version} feature
+ * Setup shared by the Cluster Mirroring requests of KIP-1279: the {@code mirror.version} feature
  * check, authorization on the mirror itself, and authorization of the topics a request names.
  *
  * <p>The handlers stay in {@code KafkaApis} and {@code ControllerApis} and call in here, the way
  * the share group requests call into their coordinators. A broker checks {@link #disabledError}
  * and forwards the request when mirroring is on; the controller calls
- * {@link #authorizeMirrorRequest} and then {@link #authorizedTopics} to decide which of the named
+ * {@link #authorizeRequest} and then {@link #authorizedTopics} to decide which of the named
  * topics the caller may change.
  */
 public class MirrorApis {
@@ -67,7 +67,7 @@ public class MirrorApis {
 
     /**
      * The error to return when mirroring is disabled, or empty when it is enabled. A broker checks
-     * this before forwarding, and the controller checks it again in {@link #authorizeMirrorRequest}.
+     * this before forwarding, and the controller checks it again in {@link #authorizeRequest}.
      */
     public Optional<ApiError> disabledError(Request request) {
         if (MirrorVersion.isEnabled(finalizedFeatures.get().finalizedFeatures())) {
@@ -87,7 +87,7 @@ public class MirrorApis {
      * @throws UnsupportedVersionException if mirroring is disabled.
      * @throws InvalidRequestException if the request was sent straight to the controller.
      */
-    public void authorizeMirrorRequest(Request request, AclOperation operation, String mirrorName) {
+    public void authorizeRequest(Request request, AclOperation operation, String mirrorName) {
         if (!authHelper.authorize(request.context(), operation, CLUSTER_MIRROR, mirrorName)) {
             throw new ClusterMirrorAuthorizationException(
                 "Request " + request + " needs " + operation + " permission on ClusterMirror:" + mirrorName + ".");
