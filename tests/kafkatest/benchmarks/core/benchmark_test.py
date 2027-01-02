@@ -298,9 +298,11 @@ class Benchmark(Test):
         wait_until(lambda: self.kafka.set_share_group_offset_reset_strategy(group=share_group, strategy="earliest", command_config=COMMAND_CONFIG_FILE),
                    timeout_sec=20, backoff_sec=2, err_msg="share.auto.offset.reset not set to earliest")
 
+        # The first share group waits for __share_group_state to be created.
         self.share_consumer = ShareConsumerPerformanceService(
-            self.test_context, 1, self.kafka, topic=TOPIC_REP_THREE, messages=num_records, group=share_group, timeout=20000)
+            self.test_context, 1, self.kafka, topic=TOPIC_REP_THREE, messages=num_records, group=share_group, timeout=60000)
         Service.run_parallel(self.producer, self.share_consumer)
+        self.check_share_consumer_records(num_records)
 
         data = {
             "producer": compute_aggregate_throughput(self.producer),
@@ -406,11 +408,17 @@ class Benchmark(Test):
                    timeout_sec=20, backoff_sec=2, err_msg="share.auto.offset.reset not set to earliest")
 
         # consume
+        # The first share group waits for __share_group_state to be created.
         self.share_consumer = ShareConsumerPerformanceService(
             self.test_context, num_consumers, self.kafka,
-            topic=TOPIC_REP_THREE, messages=num_records, group=share_group, timeout=20000)
+            topic=TOPIC_REP_THREE, messages=num_records, group=share_group, timeout=60000)
         self.share_consumer.run()
+        self.check_share_consumer_records(num_records)
         return compute_aggregate_throughput(self.share_consumer)
+
+    def check_share_consumer_records(self, num_records):
+        records = sum(r['records'] for r in self.share_consumer.results if r is not None)
+        assert records >= num_records, "Share consumers read %d records, expected at least %d" % (records, num_records)
 
     def validate_versions(self, client_version, broker_version):
         assert client_version <= broker_version, "Client version %s should be <= broker version %s" % (client_version, broker_version)
