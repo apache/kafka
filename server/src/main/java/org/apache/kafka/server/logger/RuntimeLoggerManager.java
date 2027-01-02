@@ -128,6 +128,9 @@ public class RuntimeLoggerManager {
                     (int) op.configOperation() + " is not allowed for the " +
                     BROKER_LOGGER + " resource");
             }
+            if (opType != OpType.DELETE && op.value() == null) {
+                throw new InvalidRequestException("Null value not supported for : " + loggerName);
+            }
             switch (opType) {
                 case SET:
                     validateLoggerNameExists(loggerName);

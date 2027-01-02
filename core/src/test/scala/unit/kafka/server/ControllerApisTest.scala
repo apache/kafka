@@ -19,7 +19,7 @@ package kafka.server
 
 import kafka.network.RequestChannel
 import org.apache.kafka.server.quota.QuotaFactory.QuotaManagers
-import org.apache.kafka.clients.admin.AlterConfigOp
+import org.apache.kafka.clients.admin.{AlterConfigOp, ConfigEntry}
 import org.apache.kafka.common.Uuid.ZERO_UUID
 import org.apache.kafka.common.acl.{AccessControlEntry, AclBinding, AclOperation, AclPermissionType}
 import org.apache.kafka.common.config.{ConfigResource, TopicConfig}
@@ -66,7 +66,7 @@ import org.apache.kafka.test.TestUtils
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.{AfterEach, Test}
 import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.ValueSource
+import org.junit.jupiter.params.provider.{EnumSource, ValueSource}
 import org.mockito.ArgumentMatchers._
 import org.mockito.Mockito._
 import org.mockito.{ArgumentCaptor, ArgumentMatchers}
@@ -629,6 +629,41 @@ class ControllerApisTest {
         setErrorCode(NONE.code()).
         setErrorMessage(null)),
       response.data().responses().asScala.toSet)
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = classOf[AlterConfigOp.OpType], names = Array("SET", "APPEND", "SUBTRACT"))
+  def testIncrementalAlterConfigsWithNullValue(opType: AlterConfigOp.OpType): Unit = {
+    val invalidResource = new ConfigResource(ConfigResource.Type.TOPIC, "invalid")
+    val validResource = new ConfigResource(ConfigResource.Type.TOPIC, "valid")
+    val loggerResource = new ConfigResource(ConfigResource.Type.BROKER_LOGGER, nodeId.toString)
+    val loggerName = LoggerFactory.getLogger(classOf[ControllerApisTest]).getName
+    val cleanupPolicy = new ConfigEntry(TopicConfig.CLEANUP_POLICY_CONFIG, null)
+    val configs = util.Map.of[ConfigResource, util.Collection[AlterConfigOp]](
+      invalidResource, util.List.of(new AlterConfigOp(cleanupPolicy, opType)),
+      loggerResource, util.List.of(new AlterConfigOp(new ConfigEntry(loggerName, null), opType)),
+      validResource, util.List.of(new AlterConfigOp(cleanupPolicy, AlterConfigOp.OpType.DELETE)))
+    val request = buildRequest(new IncrementalAlterConfigsRequest.Builder(
+      util.List.of(invalidResource, loggerResource, validResource), configs, true).build(0))
+    val controller = spy(new MockController.Builder().build())
+    controllerApis = createControllerApis(None, controller)
+    controllerApis.handleIncrementalAlterConfigs(request).get()
+
+    verify(controller).incrementalAlterConfigs(
+      any(classOf[ControllerRequestContext]),
+      ArgumentMatchers.eq(util.Map.of(validResource, util.Map.of(TopicConfig.CLEANUP_POLICY_CONFIG,
+        new util.AbstractMap.SimpleEntry[AlterConfigOp.OpType, String](AlterConfigOp.OpType.DELETE, null)))),
+      ArgumentMatchers.eq(true),
+      ArgumentMatchers.eq(false))
+
+    val capturedResponse = ArgumentCaptor.forClass(classOf[AbstractResponse])
+    verify(requestChannel).sendResponse(ArgumentMatchers.eq(request), capturedResponse.capture())
+    val response = capturedResponse.getValue.asInstanceOf[IncrementalAlterConfigsResponse]
+    assertEquals(3, response.data().responses().size())
+    assertEquals(util.Map.of(
+      invalidResource, new ApiError(INVALID_REQUEST, "Null value not supported for : cleanup.policy"),
+      loggerResource, new ApiError(INVALID_REQUEST, s"Null value not supported for : $loggerName"),
+      validResource, ApiError.NONE), IncrementalAlterConfigsResponse.fromResponseData(response.data()))
   }
 
   @ParameterizedTest
