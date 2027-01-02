@@ -17,13 +17,17 @@
 package org.apache.kafka.storage.internals.log;
 
 import java.util.Objects;
+import java.util.OptionalLong;
 
-public record LoadedLogOffsets(long logStartOffset, long recoveryPoint, LogOffsetMetadata nextOffsetMetadata) {
+public record LoadedLogOffsets(long logStartOffset, long recoveryPoint, LogOffsetMetadata nextOffsetMetadata,
+                                OptionalLong unverifiedRecoveryStartOffset) {
     public LoadedLogOffsets(final long logStartOffset,
                             final long recoveryPoint,
-                            final LogOffsetMetadata nextOffsetMetadata) {
+                            final LogOffsetMetadata nextOffsetMetadata,
+                            final OptionalLong unverifiedRecoveryStartOffset) {
         this.logStartOffset = logStartOffset;
         this.recoveryPoint = recoveryPoint;
         this.nextOffsetMetadata = Objects.requireNonNull(nextOffsetMetadata, "nextOffsetMetadata should not be null");
+        this.unverifiedRecoveryStartOffset = Objects.requireNonNull(unverifiedRecoveryStartOffset, "unverifiedRecoveryStartOffset should not be null");
     }
 }

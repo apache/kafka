@@ -2066,10 +2066,29 @@ class ReplicaManager(val config: KafkaConfig,
    * diverging epoch is returned in the response, avoiding the need for a separate
    * OffsetForLeaderEpoch request.
    */
-  protected def initialFetchOffset(log: UnifiedLog): Long = {
-    if (log.latestEpoch.isPresent)
-      log.logEndOffset
-    else
+  private[server] def initialFetchOffset(log: UnifiedLog): Long = {
+    if (log.latestEpoch.isPresent) {
+      // If local recovery (after an unclean shutdown) left a tail that was only structurally validated
+      // (e.g. record CRCs) and never confirmed against any leader, that tail can only be reconciled by
+      // an actual append from the leader (see UnifiedLog#appendAsFollower): Kafka's epoch-based
+      // truncation protocol only detects divergence at epoch boundaries, not corruption within the same
+      // epoch, which is exactly the case this marker guards against. A caught-up follower that never
+      // receives another append (e.g. no further producer writes) would otherwise keep capping its high
+      // watermark short of this tail forever, even if the tail is byte-for-byte identical to the
+      // leader's data.
+      //
+      // So start fetching from the beginning of that tail, which makes the leader resend it. Nothing is
+      // truncated here: the local copy stays on disk until the leader's replacement records arrive, and
+      // is only then discarded by Partition#appendRecordsToFollowerOrFutureReplica through the shared
+      // Partition#truncateTo / LogManager#truncateTo path, which coordinates with the log cleaner and
+      // checkpoints the recovery point. The resolved offset never reaches into the committed prefix
+      // (below the high watermark restored from the checkpoint) or below the log start offset, and it is
+      // chosen so that the later truncation, which removes whole batches, cannot discard retained records.
+      if (log.unverifiedRecoveryStartOffset.isPresent)
+        log.resolveUnverifiedRecoveryFetchOffset(log.logStartOffset)
+      else
+        log.logEndOffset
+    } else
       log.highWatermark
   }
 

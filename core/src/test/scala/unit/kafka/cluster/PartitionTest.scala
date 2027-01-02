@@ -16,6 +16,7 @@
  */
 package kafka.cluster
 
+import java.io.File
 import java.net.InetAddress
 import com.yammer.metrics.core.Metric
 import kafka.utils._
@@ -1053,6 +1054,130 @@ class PartitionTest extends AbstractPartitionTest {
     )
     assertEquals(9L, log.logEndOffset, s"Log end offset after append of 1 record at offset 8:")
     assertEquals(newLogStartOffset, log.logStartOffset, s"Log start offset not expected to change:")
+  }
+
+  // Builds, independently of the partition's own (empty, logManager-tracked) log, a log that stands
+  // in for what this broker would have on disk after an unclean shutdown: a single stale record at
+  // offset 0 written before the crash, which recovery only validated structurally (CRC), never
+  // confirmed against any leader. Registers the result as this partition's log (including with
+  // logManager's own internal registry, which Partition#truncateTo/truncateFullyAndStartAt read from
+  // independently of partition.log) and returns it.
+  private def buildAndRegisterPostCrashRecoveredLog(epoch: Int, highWatermarkAfterRecovery: Long = 0L): UnifiedLog = {
+    val restartDir = new File(tmpDir, topicPartition.toString)
+    val preCrashLog = UnifiedLog.create(
+      restartDir,
+      logConfig,
+      0L,
+      0L,
+      time.scheduler,
+      new BrokerTopicStats,
+      time,
+      5 * 60 * 1000,
+      new ProducerStateManagerConfig(TransactionLogConfig.PRODUCER_ID_EXPIRATION_MS_DEFAULT, false),
+      TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
+      new LogDirFailureChannel(1),
+      true,
+      Optional.empty[Uuid]())
+    preCrashLog.appendAsLeader(
+      createRecords(util.List.of(new SimpleRecord("stale-k0".getBytes, "stale-v0".getBytes)), baseOffset = 0L, partitionLeaderEpoch = epoch),
+      epoch,
+      AppendOrigin.CLIENT)
+    preCrashLog.close()
+
+    // Re-open the same on-disk directory the way LogManager would after a broker restart following
+    // an unclean shutdown, with a recovery point behind the current log end offset.
+    val recoveredLog = UnifiedLog.create(
+      restartDir,
+      logConfig,
+      0L,
+      0L,
+      time.scheduler,
+      new BrokerTopicStats,
+      time,
+      5 * 60 * 1000,
+      new ProducerStateManagerConfig(TransactionLogConfig.PRODUCER_ID_EXPIRATION_MS_DEFAULT, false),
+      TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
+      new LogDirFailureChannel(1),
+      false,
+      Optional.empty[Uuid]())
+    assertEquals(1L, recoveredLog.logEndOffset())
+    assertTrue(recoveredLog.unverifiedRecoveryStartOffset.isPresent,
+      "Expected recovery to mark the recovered tail as unverified")
+    assertEquals(0L, recoveredLog.unverifiedRecoveryStartOffset.getAsLong)
+
+    if (highWatermarkAfterRecovery > 0L) {
+      recoveredLog.updateHighWatermark(highWatermarkAfterRecovery)
+    }
+
+    val currentLogsField = classOf[LogManager].getDeclaredField("currentLogs")
+    currentLogsField.setAccessible(true)
+    val currentLogs = currentLogsField.get(logManager)
+      .asInstanceOf[util.concurrent.ConcurrentHashMap[TopicPartition, UnifiedLog]]
+    partition.localLogOrException.close()
+    currentLogs.put(topicPartition, recoveredLog)
+    partition.log = Some(recoveredLog)
+    recoveredLog
+  }
+
+  private def makeFollowerForRecoveryTest(epoch: Int): Unit = {
+    partition.createLogIfNotExists(isNew = false, isFutureReplica = false, offsetCheckpoints, None)
+    val replicas = Array(0, 1, 2, brokerId)
+    val partitionRegistration = new PartitionRegistration.Builder()
+      .setLeader(1)
+      .setLeaderRecoveryState(LeaderRecoveryState.RECOVERED)
+      .setLeaderEpoch(epoch)
+      .setIsr(replicas)
+      .setPartitionEpoch(1)
+      .setReplicas(replicas)
+      .setDirectories(DirectoryId.unassignedArray(replicas.length))
+      .build()
+    partition.makeFollower(partitionRegistration, isNew = false, offsetCheckpoints, None)
+  }
+
+  @Test
+  def testAppendAsFollowerRecoversFromUnverifiedRecoveryTailConflict(): Unit = {
+    val epoch = 1
+    makeFollowerForRecoveryTest(epoch)
+    buildAndRegisterPostCrashRecoveredLog(epoch)
+
+    // The real leader has different content at the same offset/epoch. Without the fix this throws
+    // UnexpectedAppendOffsetException and the partition is marked failed; with the fix the follower
+    // discards its unverified tail and resyncs from the leader instead.
+    val leaderRecords = createRecords(
+      util.List.of(new SimpleRecord("leader-k0".getBytes, "leader-v0".getBytes)),
+      baseOffset = 0L,
+      partitionLeaderEpoch = epoch)
+    partition.appendRecordsToFollowerOrFutureReplica(leaderRecords, isFuture = false, partitionLeaderEpoch = epoch)
+
+    assertEquals(1L, partition.localLogOrException.logEndOffset)
+    assertFalse(partition.localLogOrException.unverifiedRecoveryStartOffset.isPresent,
+      "Marker should be cleared once the follower append is reconciled")
+  }
+
+  @Test
+  def testAppendAsFollowerDoesNotTruncateBelowHighWatermarkDuringRecovery(): Unit = {
+    val epoch = 1
+    makeFollowerForRecoveryTest(epoch)
+    // The recovery-point checkpoint (which the unverified-tail marker is derived from) tracks local
+    // flush position and can lag behind the replica's own high watermark. Simulate that: offset 0 is
+    // behind the recovery checkpoint (unverified) but also already below the high watermark (i.e.
+    // this replica considers it committed).
+    val recoveredLog = buildAndRegisterPostCrashRecoveredLog(epoch, highWatermarkAfterRecovery = 1L)
+
+    val leaderRecords = createRecords(
+      util.List.of(new SimpleRecord("leader-k0".getBytes, "leader-v0".getBytes)),
+      baseOffset = 0L,
+      partitionLeaderEpoch = epoch)
+
+    // Must not silently discard a record below the high watermark, even though it's within the
+    // unverified-recovery-tail region: that would mean rewriting data this replica (and potentially
+    // its consumers) already treat as committed. The append should fail loudly instead.
+    assertThrows(classOf[UnexpectedAppendOffsetException],
+      () => partition.appendRecordsToFollowerOrFutureReplica(leaderRecords, isFuture = false, partitionLeaderEpoch = epoch))
+
+    assertEquals(1L, recoveredLog.logEndOffset(), "The committed prefix must not be truncated")
+    assertTrue(recoveredLog.unverifiedRecoveryStartOffset.isPresent,
+      "Marker must be left untouched when the repair is correctly refused")
   }
 
   @Test

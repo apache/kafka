@@ -97,6 +97,23 @@ abstract class AbstractFetcherThread(name: String,
 
   protected def shouldFetchFromLastTieredOffset(topicPartition: TopicPartition, leaderEndOffset: Long, replicaEndOffset: Long): Boolean
 
+  /**
+   * Returns the offset to fetch from after the fetch position was reset to `fetchOffset` (e.g. after a
+   * truncation or an out-of-range reset). Subclasses whose log may hold a recovered tail that has not been
+   * verified against the leader return an earlier offset, so that the leader resends that tail instead of
+   * the fetcher skipping it. The default keeps `fetchOffset`.
+   *
+   * @param leaderLogStartOffset the leader's log start offset if known, otherwise the local log start offset
+   */
+  protected def recoveryAwareFetchOffset(topicPartition: TopicPartition, fetchOffset: Long, leaderLogStartOffset: Long): Long = fetchOffset
+
+  /**
+   * Returns the last fetched epoch to send when fetching from `fetchOffset`, i.e. the epoch of the record
+   * just before it. This only differs from `latestEpoch` when fetching below the log end offset, which
+   * `recoveryAwareFetchOffset` can cause. The default returns `latestEpoch`.
+   */
+  protected def lastFetchedEpochBefore(topicPartition: TopicPartition, fetchOffset: Long): Optional[Integer] = latestEpoch(topicPartition)
+
   override def shutdown(): Unit = {
     initiateShutdown()
     LockUtils.inLock[Exception](partitionMapLock, () => partitionMapCond.signalAll())
@@ -428,7 +445,9 @@ abstract class AbstractFetcherThread(name: String,
     if (currentState != null && currentState.currentLeaderEpoch == initialFetchState.currentLeaderEpoch) {
       currentState
     } else {
-      val lastFetchedEpoch = latestEpoch(tp)
+      // `initOffset` may be below the log end offset while a recovered tail is being re-fetched (see
+      // ReplicaManager#initialFetchOffset), or when a partition moves between fetcher threads mid re-fetch.
+      val lastFetchedEpoch = lastFetchedEpochBefore(tp, initialFetchState.initOffset)
       val state = if (lastFetchedEpoch.isPresent) ReplicaState.FETCHING else ReplicaState.TRUNCATING
       new PartitionFetchState(initialFetchState.topicId.toJava, initialFetchState.initOffset, Optional.empty(),
         initialFetchState.currentLeaderEpoch, state, lastFetchedEpoch)
@@ -475,8 +494,10 @@ abstract class AbstractFetcherThread(name: String,
     val newStates: Map[TopicPartition, PartitionFetchState] = partitionStates.partitionStateMap.asScala
       .map { case (topicPartition, currentFetchState) =>
         val updatedState = fetchOffsets.get(topicPartition) match {
-          case Some(fetchOffset) =>
-            val lastFetchedEpoch = latestEpoch(topicPartition)
+          case Some(truncationOffset) =>
+            // A truncation that only removed part of an unverified recovery tail must not skip the rest of it.
+            val fetchOffset = recoveryAwareFetchOffset(topicPartition, truncationOffset, logStartOffset(topicPartition))
+            val lastFetchedEpoch = lastFetchedEpochBefore(topicPartition, fetchOffset)
             new PartitionFetchState(currentFetchState.topicId, fetchOffset, currentFetchState.lag,
               currentFetchState.currentLeaderEpoch, currentFetchState.delay, ReplicaState.FETCHING, lastFetchedEpoch)
           case None => currentFetchState
@@ -569,9 +590,11 @@ abstract class AbstractFetcherThread(name: String,
         s"leader's latest offset $leaderEndOffset")
       truncate(topicPartition, leaderEndOffset)
 
-      fetcherLagStats.getAndMaybePut(topicPartition).lag = 0
-      new PartitionFetchState(topicId.toJava, leaderEndOffset, Optional.of(0L), currentLeaderEpoch,
-        ReplicaState.FETCHING, latestEpoch(topicPartition))
+      val offsetToFetch = recoveryAwareFetchOffset(topicPartition, leaderEndOffset, logStartOffset(topicPartition))
+      val initialLag = leaderEndOffset - offsetToFetch
+      fetcherLagStats.getAndMaybePut(topicPartition).lag = initialLag
+      new PartitionFetchState(topicId.toJava, offsetToFetch, Optional.of(initialLag), currentLeaderEpoch,
+        ReplicaState.FETCHING, lastFetchedEpochBefore(topicPartition, offsetToFetch))
     } else {
       /**
        * If the leader's log end offset is greater than the follower's log end offset, there are two possibilities:
@@ -596,7 +619,7 @@ abstract class AbstractFetcherThread(name: String,
        */
       val offsetAndEpoch = leader.fetchEarliestOffset(topicPartition, currentLeaderEpoch)
       val leaderStartOffset = offsetAndEpoch.offset
-      val offsetToFetch = Math.max(leaderStartOffset, replicaEndOffset)
+      val resetOffset = Math.max(leaderStartOffset, replicaEndOffset)
       // Only truncate log when current leader's log start offset is greater than follower's log end offset.
       if (leaderStartOffset > replicaEndOffset) {
         warn(s"Truncate fully and reset fetch offset for partition $topicPartition from $replicaEndOffset to the " +
@@ -605,13 +628,16 @@ abstract class AbstractFetcherThread(name: String,
         truncateFullyAndStartAt(topicPartition, leaderStartOffset)
       } else {
         info(s"Reset fetch offset for partition $topicPartition from $replicaEndOffset to " +
-          s"the current local replica's end offset $offsetToFetch")
+          s"the current local replica's end offset $resetOffset")
       }
 
+      // If part of an unverified recovery tail is still retained on the leader, re-fetch it from the
+      // first batch boundary at or above the leader's log start offset instead of skipping it.
+      val offsetToFetch = recoveryAwareFetchOffset(topicPartition, resetOffset, leaderStartOffset)
       val initialLag = leaderEndOffset - offsetToFetch
       fetcherLagStats.getAndMaybePut(topicPartition).lag = initialLag
       new PartitionFetchState(topicId.toJava, offsetToFetch, Optional.of(initialLag), currentLeaderEpoch,
-        ReplicaState.FETCHING, latestEpoch(topicPartition))
+        ReplicaState.FETCHING, lastFetchedEpochBefore(topicPartition, offsetToFetch))
     }
   }
 

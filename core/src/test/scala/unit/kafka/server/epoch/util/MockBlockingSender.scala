@@ -55,6 +55,7 @@ class MockBlockingSender(offsets: java.util.Map[TopicPartition, EpochEndOffset],
   var currentOffsets: util.Map[TopicPartition, EpochEndOffset] = offsets
   var fetchPartitionData: Map[TopicPartition, FetchResponseData.PartitionData] = Map.empty
   var listOffsets: Map[TopicPartition, ListOffsetsPartitionResponse] = Map.empty
+  private val queuedListOffsets = new util.ArrayDeque[Map[TopicPartition, ListOffsetsPartitionResponse]]()
   var topicIds: Map[String, Uuid] = Map.empty
   private val sourceNode = new Node(sourceBroker.id, sourceBroker.host, sourceBroker.port)
 
@@ -76,6 +77,14 @@ class MockBlockingSender(offsets: java.util.Map[TopicPartition, EpochEndOffset],
 
   def setListOffsetsDataForNextResponse(listOffsets: Map[TopicPartition, ListOffsetsPartitionResponse]): Unit = {
     this.listOffsets = listOffsets
+  }
+
+  /**
+   * Queues responses for the next LIST_OFFSETS requests, one per request in order, e.g. the latest and then
+   * the earliest offset looked up by an out-of-range reset. Once the queue is empty, `listOffsets` is used.
+   */
+  def enqueueListOffsetsResponses(responses: Map[TopicPartition, ListOffsetsPartitionResponse]*): Unit = {
+    responses.foreach(queuedListOffsets.add)
   }
 
   override def brokerEndPoint(): BrokerEndPoint = sourceBroker
@@ -122,7 +131,8 @@ class MockBlockingSender(offsets: java.util.Map[TopicPartition, EpochEndOffset],
       case ApiKeys.LIST_OFFSETS =>
         listOffsetsCount += 1
         val data = new ListOffsetsResponseData()
-        listOffsets.foreach {
+        val responses = if (queuedListOffsets.isEmpty) listOffsets else queuedListOffsets.poll()
+        responses.foreach {
           case (tp, partitionResponse) =>
             val topicResponse = data.topics().asScala.find(x => x.name().equals(tp.topic()))
               .getOrElse {
