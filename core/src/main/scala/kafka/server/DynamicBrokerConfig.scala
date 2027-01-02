@@ -146,6 +146,8 @@ class DynamicBrokerConfig(private val kafkaConfig: KafkaConfig) extends Logging 
   private[server] val staticDefaultConfigs = ConfigDef.convertToStringMapWithPasswordValues(KafkaConfig.defaultValues.asJava).asScala
   private val dynamicBrokerConfigs = mutable.Map[String, String]()
   private val dynamicDefaultConfigs = mutable.Map[String, String]()
+  private var pendingDynamicBrokerConfigs: Option[mutable.Map[String, String]] = None
+  private var pendingDynamicDefaultConfigs: Option[mutable.Map[String, String]] = None
 
   // Use COWArrayList to prevent concurrent modification exception when an item is added by one thread to these
   // collections, while another thread is iterating over them.
@@ -168,6 +170,8 @@ class DynamicBrokerConfig(private val kafkaConfig: KafkaConfig) extends Logging 
   private[server] def clear(): Unit = {
     dynamicBrokerConfigs.clear()
     dynamicDefaultConfigs.clear()
+    pendingDynamicBrokerConfigs = None
+    pendingDynamicDefaultConfigs = None
     reconfigurables.clear()
     brokerReconfigurables.clear()
   }
@@ -263,24 +267,42 @@ class DynamicBrokerConfig(private val kafkaConfig: KafkaConfig) extends Logging 
   })
 
   private[server] def updateBrokerConfig(brokerId: Int, persistentProps: Properties, doLog: Boolean = true): Unit = inWriteLock[Exception](lock, () => {
+    var candidateBrokerConfigs: Option[mutable.Map[String, String]] = None
     try {
-      val props = fromPersistentProps(persistentProps, perBrokerConfig = true)
-      dynamicBrokerConfigs.clear()
-      dynamicBrokerConfigs ++= props.asScala
-      updateCurrentConfig(doLog)
+      val props = fromPersistentProps(persistentProps, perBrokerConfig = true).asScala
+      candidateBrokerConfigs = Some(props)
+      val defaultConfigsToApply = pendingDynamicDefaultConfigs
+        .filter(canApplyConfig(_, props))
+        .getOrElse(dynamicDefaultConfigs)
+      updateCurrentConfig(doLog, defaultConfigsToApply, props)
+      pendingDynamicBrokerConfigs = None
+      if (defaultConfigsToApply ne dynamicDefaultConfigs) {
+        pendingDynamicDefaultConfigs = None
+      }
     } catch {
-      case e: Exception => error(s"Per-broker configs of $brokerId could not be applied: ${persistentProps.keySet()}", e)
+      case e: Exception =>
+        candidateBrokerConfigs.foreach(props => pendingDynamicBrokerConfigs = Some(props))
+        error(s"Per-broker configs of $brokerId could not be applied: ${persistentProps.keySet()}", e)
     }
   })
 
   private[server] def updateDefaultConfig(persistentProps: Properties, doLog: Boolean = true): Unit = inWriteLock[Exception](lock, () => {
+    var candidateDefaultConfigs: Option[mutable.Map[String, String]] = None
     try {
-      val props = fromPersistentProps(persistentProps, perBrokerConfig = false)
-      dynamicDefaultConfigs.clear()
-      dynamicDefaultConfigs ++= props.asScala
-      updateCurrentConfig(doLog)
+      val props = fromPersistentProps(persistentProps, perBrokerConfig = false).asScala
+      candidateDefaultConfigs = Some(props)
+      val brokerConfigsToApply = pendingDynamicBrokerConfigs
+        .filter(canApplyConfig(props, _))
+        .getOrElse(dynamicBrokerConfigs)
+      updateCurrentConfig(doLog, props, brokerConfigsToApply)
+      pendingDynamicDefaultConfigs = None
+      if (brokerConfigsToApply ne dynamicBrokerConfigs) {
+        pendingDynamicBrokerConfigs = None
+      }
     } catch {
-      case e: Exception => error(s"Cluster default configs could not be applied: ${persistentProps.keySet()}", e)
+      case e: Exception =>
+        candidateDefaultConfigs.foreach(props => pendingDynamicDefaultConfigs = Some(props))
+        error(s"Cluster default configs could not be applied: ${persistentProps.keySet()}", e)
     }
   })
 
@@ -413,11 +435,14 @@ class DynamicBrokerConfig(private val kafkaConfig: KafkaConfig) extends Logging 
     }
   }
 
-  private def updateCurrentConfig(doLog: Boolean): Unit = {
+  private def buildCandidateProps(
+    newDynamicDefaultConfigs: mutable.Map[String, String],
+    newDynamicBrokerConfigs: mutable.Map[String, String]
+  ): mutable.Map[String, String] = {
     val newProps = mutable.Map[String, String]()
     newProps ++= staticBrokerConfigs
-    overrideProps(newProps, dynamicDefaultConfigs)
-    overrideProps(newProps, dynamicBrokerConfigs)
+    overrideProps(newProps, newDynamicDefaultConfigs)
+    overrideProps(newProps, newDynamicBrokerConfigs)
     // The 2-arg AbstractConfig ctor used for clamping enforces org.apache.kafka.automatic.config.providers.
     // That allowlist is meant to gate providers supplied via dynamic config changes, not ones already
     // declared in server.properties, which are trusted regardless of it. Without this exclusion, a
@@ -427,9 +452,39 @@ class DynamicBrokerConfig(private val kafkaConfig: KafkaConfig) extends Logging 
     propsForClamping.keySet().removeIf(k => k.startsWith("config.providers"))
     KafkaConfig.clampDynamicConfigs(propsForClamping)
     propsForClamping.forEach((k, v) => newProps(k) = v)
+    newProps
+  }
+
+  private def canApplyConfig(
+    candidateDefaultConfigs: mutable.Map[String, String],
+    candidateBrokerConfigs: mutable.Map[String, String]
+  ): Boolean = {
+    try {
+      val newProps = buildCandidateProps(candidateDefaultConfigs, candidateBrokerConfigs)
+      processReconfiguration(newProps, validateOnly = true)
+      true
+    } catch {
+      case _: Exception => false
+    }
+  }
+
+  private def updateCurrentConfig(
+    doLog: Boolean,
+    newDynamicDefaultConfigs: mutable.Map[String, String],
+    newDynamicBrokerConfigs: mutable.Map[String, String]
+  ): Unit = {
+    val newProps = buildCandidateProps(newDynamicDefaultConfigs, newDynamicBrokerConfigs)
 
     val oldConfig = currentConfig
     val (newConfig, brokerReconfigurablesToUpdate) = processReconfiguration(newProps, validateOnly = false, doLog)
+    if (newDynamicDefaultConfigs ne dynamicDefaultConfigs) {
+      dynamicDefaultConfigs.clear()
+      dynamicDefaultConfigs ++= newDynamicDefaultConfigs
+    }
+    if (newDynamicBrokerConfigs ne dynamicBrokerConfigs) {
+      dynamicBrokerConfigs.clear()
+      dynamicBrokerConfigs ++= newDynamicBrokerConfigs
+    }
     if (newConfig ne currentConfig) {
       currentConfig = newConfig
       kafkaConfig.updateCurrentConfig(newConfig)
