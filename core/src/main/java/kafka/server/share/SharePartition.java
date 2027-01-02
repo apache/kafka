@@ -2750,6 +2750,12 @@ public class SharePartition implements AutoCloseable {
             return false;
         }
         boolean isBatchState = entry.getValue().offsetState() == null;
+        if (!isBatchState && !entry.getValue().offsetState().containsKey(startOffset)) {
+            // The start offset is in a gap after this batch. This can happen when the log start offset moves
+            // past the batch while it still has acquired records. The start offset can only move past the gap
+            // if there are later batches.
+            return cachedState.higherKey(startOffset) != null;
+        }
         boolean isOngoingTransition = isBatchState ?
             entry.getValue().batchHasOngoingStateTransition() :
             entry.getValue().offsetState().get(startOffset).hasOngoingStateTransition();
@@ -3195,6 +3201,11 @@ public class SharePartition implements AutoCloseable {
             NavigableMap<Long, InFlightBatch> subMap = fetchSubMap(recordBatch);
             archiveRecords(recordBatch.baseOffset(), recordBatch.lastOffset() + 1, subMap, RecordState.ACQUIRED, true);
         }
+        if (!recordsToArchive.isEmpty()) {
+            // The client never gets the archived records, so no acknowledgement moves the start offset past them.
+            // Move it here, otherwise they can use up the max in-flight records and nothing else can be acquired.
+            maybeUpdateCachedStateAndOffsets();
+        }
         return filterRecordBatchesFromAcquiredRecords(acquiredRecords, recordsToArchive);
     }
 
@@ -3290,14 +3301,17 @@ public class SharePartition implements AutoCloseable {
     private NavigableMap<Long, InFlightBatch> fetchSubMap(RecordBatch recordBatch) {
         lock.readLock().lock();
         try {
+            // There might be no floor entry when the start offset is inside the record batch.
             Map.Entry<Long, InFlightBatch> floorEntry = cachedState.floorEntry(recordBatch.baseOffset());
-            if (floorEntry == null) {
+            long firstKey = floorEntry == null ? recordBatch.baseOffset() : floorEntry.getKey();
+            NavigableMap<Long, InFlightBatch> subMap = cachedState.subMap(firstKey, true, recordBatch.lastOffset(), true);
+            if (subMap.isEmpty()) {
                 log.debug("Fetched batch record {} not found for share partition: {}-{}", recordBatch, groupId,
                     topicIdPartition);
                 throw new IllegalStateException(
                     "Batch record not found. The request batch offsets are not found in the cache.");
             }
-            return cachedState.subMap(floorEntry.getKey(), true, recordBatch.lastOffset(), true);
+            return subMap;
         } finally {
             lock.readLock().unlock();
         }
