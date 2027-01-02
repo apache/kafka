@@ -6953,7 +6953,7 @@ kafka.server:type=SharePartitionMetrics,name=InFlightMessageCount,group=([-.\w]+
 </td>  
 <td>
 
-The number of in-flight messages for the share partition.
+The number of in-flight messages for the share partition, including the messages waiting for their redelivery delay.
 </td> </tr>  
 <tr>  
 <td>
@@ -6967,6 +6967,19 @@ kafka.server:type=SharePartitionMetrics,name=InFlightBatchCount,group=([-.\w]+),
 <td>
 
 The number of in-flight batches for the share partition.
+</td> </tr>  
+<tr>  
+<td>
+
+RedeliveryDelayedRecordCount
+</td>  
+<td>
+
+kafka.server:type=SharePartitionMetrics,name=RedeliveryDelayedRecordCount,group=([-.\w]+),topic=([-.\w]+),partition=([0-9]+)
+</td>  
+<td>
+
+The number of records in the share partition that are waiting for their redelivery delay.
 </td> </tr>  
 <tr>  
 <td>

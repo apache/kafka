@@ -125,6 +125,102 @@ public class InFlightBatch {
     }
 
     /**
+     * @return the redelivery delay timer task for the batch, or null if the batch is not waiting for a redelivery delay.
+     * @throws IllegalStateException if the offset state is maintained and the batch state is not available.
+     */
+    public RedeliveryDelayTimerTask batchRedeliveryDelayTask() {
+        return inFlightState().redeliveryDelayTask();
+    }
+
+    /**
+     * @return true if the batch is acquirable, i.e. available with no ongoing state transition and not waiting
+     *         for its redelivery delay, false otherwise.
+     * @throws IllegalStateException if the offset state is maintained and the batch state is not available.
+     */
+    public boolean isBatchAcquirable() {
+        return inFlightState().isAcquirable();
+    }
+
+    /**
+     * Start the redelivery delay for the available records within the given offsets. The records are not
+     * acquirable until the delay is cleared. If the state is not maintained per offset, the delay applies
+     * to the complete batch, as the records of the batch are made available together.
+     *
+     * @param firstOffset The first offset of the records.
+     * @param lastOffset  The last offset of the records.
+     * @param timerTask   The timer task for the redelivery delay.
+     * @return true if the delay of any record was started, false otherwise.
+     */
+    public boolean startRedeliveryDelay(long firstOffset, long lastOffset, RedeliveryDelayTimerTask timerTask) {
+        if (offsetState == null) {
+            if (batchState.state() != RecordState.AVAILABLE) {
+                return false;
+            }
+            batchState.startRedeliveryDelay(timerTask);
+            return true;
+        }
+        boolean anyRecordDelayed = false;
+        for (InFlightState state : offsetState.subMap(firstOffset, true, lastOffset, true).values()) {
+            if (state.state() == RecordState.AVAILABLE) {
+                state.startRedeliveryDelay(timerTask);
+                anyRecordDelayed = true;
+            }
+        }
+        return anyRecordDelayed;
+    }
+
+    /**
+     * Clear the redelivery delay of the records within the given offsets which are waiting for the given timer
+     * task. The delay of the other records is not changed, as they can be waiting for another task.
+     *
+     * @param firstOffset The first offset of the records.
+     * @param lastOffset  The last offset of the records.
+     * @param timerTask   The timer task for the redelivery delay.
+     * @return true if the delay of any record was cleared, false otherwise.
+     */
+    public boolean clearRedeliveryDelay(long firstOffset, long lastOffset, RedeliveryDelayTimerTask timerTask) {
+        if (offsetState == null) {
+            if (batchState.redeliveryDelayTask() != timerTask) {
+                return false;
+            }
+            batchState.clearRedeliveryDelay();
+            return true;
+        }
+        boolean anyRecordCleared = false;
+        for (InFlightState state : offsetState.subMap(firstOffset, true, lastOffset, true).values()) {
+            if (state.redeliveryDelayTask() == timerTask) {
+                state.clearRedeliveryDelay();
+                anyRecordCleared = true;
+            }
+        }
+        return anyRecordCleared;
+    }
+
+    /**
+     * Count the records within the given offsets which are waiting for the given redelivery delay timer task.
+     *
+     * @param firstOffset The first offset of the records.
+     * @param lastOffset  The last offset of the records.
+     * @param timerTask   The timer task for the redelivery delay.
+     * @return the number of records waiting for the timer task.
+     */
+    public int countRedeliveryDelayed(long firstOffset, long lastOffset, RedeliveryDelayTimerTask timerTask) {
+        if (offsetState == null) {
+            if (batchState.redeliveryDelayTask() != timerTask) {
+                return 0;
+            }
+            return (int) (Math.min(lastOffset, this.lastOffset) - Math.max(firstOffset, this.firstOffset) + 1);
+        }
+        int numRecords = 0;
+        for (InFlightState state : offsetState.subMap(firstOffset, true, lastOffset, true).values()) {
+            if (state.redeliveryDelayTask() == timerTask) {
+                numRecords++;
+            }
+        }
+        return numRecords;
+    }
+
+    /**
      * @return the offset state map which maintains the state of the records per offset.
      */
     public NavigableMap<Long, InFlightState> offsetState() {
@@ -229,15 +325,21 @@ public class InFlightBatch {
             // from the first offset to the last offset. Mark the batch inflightState to null as
             // the state of the records is maintained in the offset state map now.
             for (long offset = this.firstOffset; offset <= this.lastOffset; offset++) {
+                AcquisitionLockTimerTask timerTask = null;
                 if (batchState.acquisitionLockTimeoutTask() != null) {
                     // The acquisition lock timeout task is already scheduled for the batch, hence we need to schedule
                     // the acquisition lock timeout task for the offset as well.
                     long delayMs = batchState.acquisitionLockTimeoutTask().expirationMs() - time.hiResClockMs();
-                    AcquisitionLockTimerTask timerTask = acquisitionLockTimerTask(batchState.memberId(), offset, offset, delayMs);
-                    offsetState.put(offset, new InFlightState(batchState.state(), batchState.deliveryCount(), batchState.memberId(), timerTask));
+                    timerTask = acquisitionLockTimerTask(batchState.memberId(), offset, offset, delayMs);
+                }
+                InFlightState state = new InFlightState(batchState.state(), batchState.deliveryCount(), batchState.memberId(), timerTask);
+                // The redelivery delay timer task covers the complete batch, hence the offsets share the same task.
+                if (batchState.redeliveryDelayTask() != null) {
+                    state.startRedeliveryDelay(batchState.redeliveryDelayTask());
+                }
+                offsetState.put(offset, state);
+                if (timerTask != null) {
                     timer.add(timerTask);
-                } else {
-                    offsetState.put(offset, new InFlightState(batchState.state(), batchState.deliveryCount(), batchState.memberId()));
                 }
             }
             // Cancel the acquisition lock timeout task for the batch as the offset state is maintained.

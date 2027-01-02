@@ -54,6 +54,9 @@ import org.apache.kafka.server.share.fetch.DeliveryCountOps;
 import org.apache.kafka.server.share.fetch.InFlightBatch;
 import org.apache.kafka.server.share.fetch.InFlightState;
 import org.apache.kafka.server.share.fetch.RecordState;
+import org.apache.kafka.server.share.fetch.RedeliveryDelayHandler;
+import org.apache.kafka.server.share.fetch.RedeliveryDelayPolicy;
+import org.apache.kafka.server.share.fetch.RedeliveryDelayTimerTask;
 import org.apache.kafka.server.share.fetch.ShareAcquiredRecords;
 import org.apache.kafka.server.share.metrics.SharePartitionMetrics;
 import org.apache.kafka.server.share.persister.GroupTopicPartitionData;
@@ -75,6 +78,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -260,6 +264,18 @@ public class SharePartition implements AutoCloseable {
     private final AcquisitionLockTimeoutHandler timeoutHandler;
 
     /**
+     * The redelivery delay handler is used to make records available for redelivery once their redelivery delay expires.
+     */
+    private final RedeliveryDelayHandler redeliveryDelayHandler;
+
+    /**
+     * The redelivery delay timer tasks which have been scheduled and have not expired yet. The tasks are
+     * cancelled when the share partition is fenced or closed, or once all of their records are archived.
+     * Guarded by the write lock.
+     */
+    private final Set<RedeliveryDelayTimerTask> pendingRedeliveryDelays;
+
+    /**
      * The metadata provider is used to resolve metadata for partition.
      */
     private final PartitionMetadataProvider metadataProvider;
@@ -401,6 +417,8 @@ public class SharePartition implements AutoCloseable {
         this.listener = listener;
         this.sharePartitionMetrics = sharePartitionMetrics;
         this.timeoutHandler = releaseAcquisitionLockOnTimeout();
+        this.redeliveryDelayHandler = releaseRecordsOnRedeliveryDelayExpiry();
+        this.pendingRedeliveryDelays = new HashSet<>();
         this.registerGaugeMetrics();
         this.deliveryCompleteCount = new AtomicInteger(0);
         this.shareGroupDlqEnableSupplier = shareGroupDlqEnableSupplier;
@@ -666,14 +684,14 @@ public class SharePartition implements AutoCloseable {
                 // Check if the state is maintained per offset or batch. If the offsetState
                 // is not maintained then the batch state is used to determine the offsets state.
                 if (entry.getValue().offsetState() == null) {
-                    if (entry.getValue().batchState() == RecordState.AVAILABLE && !entry.getValue().batchHasOngoingStateTransition()) {
+                    if (entry.getValue().isBatchAcquirable()) {
                         nextFetchOffset = entry.getValue().firstOffset();
                         break;
                     }
                 } else {
                     // The offset state is maintained hence find the next available offset.
                     for (Map.Entry<Long, InFlightState> offsetState : entry.getValue().offsetState().entrySet()) {
-                        if (offsetState.getValue().state() == RecordState.AVAILABLE && !offsetState.getValue().hasOngoingStateTransition()) {
+                        if (offsetState.getValue().isAcquirable()) {
                             nextFetchOffset = offsetState.getKey();
                             break;
                         }
@@ -927,7 +945,7 @@ public class SharePartition implements AutoCloseable {
                         // acquire subset of offsets from the in-flight batch but only if the
                         // complete batch is available yet. Hence, do a pre-check to avoid exploding
                         // the in-flight offset tracking unnecessarily.
-                        if (inFlightBatch.batchState() != RecordState.AVAILABLE || inFlightBatch.batchHasOngoingStateTransition()) {
+                        if (!inFlightBatch.isBatchAcquirable()) {
                             log.trace("The batch is not available to acquire in share partition: {}-{}, skipping: {}"
                                     + " skipping offset tracking for batch as well.", groupId,
                                 topicIdPartition, inFlightBatch);
@@ -953,7 +971,7 @@ public class SharePartition implements AutoCloseable {
                 }
 
                 // The in-flight batch is a full match hence change the state of the complete batch.
-                if (inFlightBatch.batchState() != RecordState.AVAILABLE || inFlightBatch.batchHasOngoingStateTransition()) {
+                if (!inFlightBatch.isBatchAcquirable()) {
                     log.trace("The batch is not available to acquire in share partition: {}-{}, skipping: {}",
                         groupId, topicIdPartition, inFlightBatch);
                     continue;
@@ -1131,6 +1149,12 @@ public class SharePartition implements AutoCloseable {
             log.warn("Closing share partition: {}-{} while in active state. Consider marking it fenced "
                 + "before close.", groupId, topicIdPartition);
         }
+        lock.writeLock().lock();
+        try {
+            cancelPendingRedeliveryDelays();
+        } finally {
+            lock.writeLock().unlock();
+        }
         // Deregister the share partition metrics on teardown.
         Utils.closeQuietly(sharePartitionMetrics, "sharePartitionMetrics");
     }
@@ -1173,7 +1197,7 @@ public class SharePartition implements AutoCloseable {
                 // Successfully updated the state of the offset and created a persister state batch for write to persister.
                 Throwable dlqCause = updateResult.state() == RecordState.ARCHIVING ? ShareGroupDLQManager.DELIVERY_COUNT_EXCEEDED : null;
                 persisterBatches.add(new PersisterBatch(updateResult, new PersisterStateBatch(offsetState.getKey(),
-                    offsetState.getKey(), updateResult.state().id(), (short) updateResult.deliveryCount()), dlqCause));
+                    offsetState.getKey(), updateResult.state().id(), (short) updateResult.deliveryCount()), dlqCause, false));
                 if (offsetState.getKey() >= startOffset && isStateTerminal(updateResult.state())) {
                     deliveryCompleteCount.incrementAndGet();
                 }
@@ -1217,7 +1241,7 @@ public class SharePartition implements AutoCloseable {
             // If DLQ support is enabled, then update the DLQ cause exception message.
             Throwable dlqCause = updateResult.state() == RecordState.ARCHIVING ? ShareGroupDLQManager.DELIVERY_COUNT_EXCEEDED : null;
             persisterBatches.add(new PersisterBatch(updateResult, new PersisterStateBatch(inFlightBatch.firstOffset(),
-                inFlightBatch.lastOffset(), updateResult.state().id(), (short) updateResult.deliveryCount()), dlqCause));
+                inFlightBatch.lastOffset(), updateResult.state().id(), (short) updateResult.deliveryCount()), dlqCause, false));
             if (isStateTerminal(updateResult.state())) {
                 deliveryCompleteCount.addAndGet(numInFlightRecordsInBatch(inFlightBatch.firstOffset(), inFlightBatch.lastOffset()));
             }
@@ -1273,9 +1297,11 @@ public class SharePartition implements AutoCloseable {
             // Archive the available records in the cached state that are before the new log start offset.
             boolean anyRecordArchived = archiveAvailableRecordsOnLsoMovement(logStartOffset);
             // If we have transitioned the state of any batch/offset from AVAILABLE to ARCHIVED,
-            // then there is a chance that the next fetch offset can change.
+            // then there is a chance that the next fetch offset can change. The archived records
+            // might have been waiting for their redelivery delay as well.
             if (anyRecordArchived) {
                 updateFindNextFetchOffset(true);
+                cancelRedeliveryDelaysOfArchivedRecords();
             }
 
             // The new startOffset will be the log start offset.
@@ -1337,9 +1363,11 @@ public class SharePartition implements AutoCloseable {
             boolean anyRecordArchived = archiveRecords(fetchOffset, baseOffset, subMap, RecordState.AVAILABLE, true);
 
             // If we have transitioned the state of any batch/offset from AVAILABLE to ARCHIVED,
-            // then there is a chance that the next fetch offset can change.
+            // then there is a chance that the next fetch offset can change. The archived records
+            // might have been waiting for their redelivery delay as well.
             if (anyRecordArchived) {
                 updateFindNextFetchOffset(true);
+                cancelRedeliveryDelaysOfArchivedRecords();
             }
         } finally {
             lock.writeLock().unlock();
@@ -1590,6 +1618,7 @@ public class SharePartition implements AutoCloseable {
         lock.writeLock().lock();
         try {
             partitionState = SharePartitionState.FENCED;
+            cancelPendingRedeliveryDelays();
         } finally {
             lock.writeLock().unlock();
         }
@@ -1641,6 +1670,7 @@ public class SharePartition implements AutoCloseable {
     private void registerGaugeMetrics() {
         sharePartitionMetrics.registerInFlightMessageCount(this::numInFlightRecords);
         sharePartitionMetrics.registerInFlightBatchCount(this.cachedState::size);
+        sharePartitionMetrics.registerRedeliveryDelayedRecordCount(this::numRedeliveryDelayedRecords);
     }
 
     private int numInFlightRecords() {
@@ -1656,6 +1686,27 @@ public class SharePartition implements AutoCloseable {
             lock.readLock().unlock();
         }
         return numRecords;
+    }
+
+    /**
+     * Returns the number of records which are waiting for their redelivery delay. A record waits for its
+     * delay only while it references one of the pending redelivery delay timer tasks, hence only the
+     * records within the offsets of those tasks are checked.
+     *
+     * @return The number of records which are waiting for their redelivery delay.
+     */
+    // Visible for testing
+    int numRedeliveryDelayedRecords() {
+        lock.readLock().lock();
+        try {
+            int numRecords = 0;
+            for (RedeliveryDelayTimerTask timerTask : pendingRedeliveryDelays) {
+                numRecords += numRedeliveryDelayedRecords(timerTask);
+            }
+            return numRecords;
+        } finally {
+            lock.readLock().unlock();
+        }
     }
 
     private boolean stateNotActive() {
@@ -1989,7 +2040,7 @@ public class SharePartition implements AutoCloseable {
                     break;
                 }
 
-                if (offsetState.getValue().state() != RecordState.AVAILABLE || offsetState.getValue().hasOngoingStateTransition()) {
+                if (!offsetState.getValue().isAcquirable()) {
                     log.trace("The offset {} is not available in share partition: {}-{}, skipping: {}",
                         offsetState.getKey(), groupId, topicIdPartition, inFlightBatch);
                     continue;
@@ -2109,10 +2160,10 @@ public class SharePartition implements AutoCloseable {
         int throttleRecordsDeliveryLimit = throttleRecordsDeliveryLimit(maxDeliveryCount());
         if (inFlightBatch.offsetState() == null) {
             // If offsetState is null, it means the batch is not split and represents a single batch.
-            // Check if the batch is in AVAILABLE state and has no ongoing transition.
-            // The requested batch shall always be within the request first and last offset as the sub
+            // Check if the batch is acquirable, i.e. AVAILABLE with no ongoing transition and no pending redelivery
+            // delay. The requested batch shall always be within the request first and last offset as the sub
             // map batches are only fetched to consider.
-            if (inFlightBatch.batchState() == RecordState.AVAILABLE && !inFlightBatch.batchHasOngoingStateTransition()) {
+            if (inFlightBatch.isBatchAcquirable()) {
                 return inFlightBatch.batchDeliveryCount() >= throttleRecordsDeliveryLimit;
             }
             return false;
@@ -2125,7 +2176,7 @@ public class SharePartition implements AutoCloseable {
             if (entry.getKey() > requestLastOffset) {
                 return false;
             }
-            return entry.getValue().state() == RecordState.AVAILABLE && !entry.getValue().hasOngoingStateTransition();
+            return entry.getValue().isAcquirable();
         }).mapToInt(entry -> entry.getValue().deliveryCount()).max().orElse(0) >= throttleRecordsDeliveryLimit;
     }
 
@@ -2414,8 +2465,10 @@ public class SharePartition implements AutoCloseable {
                     }
 
                     // Successfully updated the state of the offset and created a persister state batch for write to persister.
+                    // The redelivery delay applies to records released by the client.
                     persisterBatches.add(new PersisterBatch(updateResult, new PersisterStateBatch(offsetState.getKey(),
-                        offsetState.getKey(), updateResult.state().id(), (short) updateResult.deliveryCount()), dlqCause));
+                        offsetState.getKey(), updateResult.state().id(), (short) updateResult.deliveryCount()), dlqCause,
+                        ackType == AcknowledgeType.RELEASE.id));
                     if (isStateTerminal(updateResult.state())) {
                         deliveryCompleteCount.incrementAndGet();
                     }
@@ -2501,8 +2554,10 @@ public class SharePartition implements AutoCloseable {
             }
 
             // Successfully updated the state of the batch and created a persister state batch for write to persister.
+            // The redelivery delay applies to records released by the client.
             persisterBatches.add(new PersisterBatch(updateResult, new PersisterStateBatch(inFlightBatch.firstOffset(),
-                inFlightBatch.lastOffset(), updateResult.state().id(), (short) updateResult.deliveryCount()), dlqCause));
+                inFlightBatch.lastOffset(), updateResult.state().id(), (short) updateResult.deliveryCount()), dlqCause,
+                ackType == AcknowledgeType.RELEASE.id));
             if (isStateTerminal(updateResult.state())) {
                 deliveryCompleteCount.addAndGet((int) (inFlightBatch.lastOffset() - inFlightBatch.firstOffset() + 1));
             }
@@ -2593,15 +2648,31 @@ public class SharePartition implements AutoCloseable {
                     log.trace("State change request successful for share partition: {}-{}",
                         groupId, topicIdPartition);
 
+                    RedeliveryDelayPolicy delayPolicy = null;
+                    List<PersisterStateBatch> delayedStateBatches = new ArrayList<>();
                     for (PersisterBatch persisterBatch : persisterBatches) {
                         persisterBatch.updatedState().completeStateTransition(true);
                         if (persisterBatch.updatedState.state() == RecordState.AVAILABLE) {
+                            if (persisterBatch.delayOnAvailable()) {
+                                if (delayPolicy == null) {
+                                    // The release backoff is read once, for the first record released by the
+                                    // client, so that every record uses the same configuration.
+                                    delayPolicy = new RedeliveryDelayPolicy(configProvider.releaseBackoff(groupId));
+                                }
+                                if (delayPolicy.isEnabled()) {
+                                    // The records are not acquirable until the redelivery delay expires, hence the
+                                    // next fetch offset is updated when the delay expires instead.
+                                    delayedStateBatches.add(persisterBatch.stateBatch());
+                                    continue;
+                                }
+                            }
                             updateFindNextFetchOffset(true);
                         }
                         if (persisterBatch.updatedState.state() == RecordState.ARCHIVING) {
                             dlqBatches.add(persisterBatch);
                         }
                     }
+                    applyRedeliveryDelay(delayedStateBatches, delayPolicy);
 
                     // Update the cached state and start and end offsets after acknowledging/releasing the acquired records.
                     cacheStateUpdated = maybeUpdateCachedStateAndOffsets();
@@ -3141,6 +3212,183 @@ public class SharePartition implements AutoCloseable {
         }
     }
 
+    /**
+     * Apply the redelivery delay to the records which are made available again. The records are not acquirable
+     * until the delay expires. Contiguous records with the same delivery count share a single timer task, hence
+     * the same delay, including its jitter. If no delay applies, the records are available for redelivery
+     * immediately.
+     * <p>
+     * The delay is started for the records in the cached state within the offsets of the state batches, rather
+     * than for the states updated by the acknowledgement, as a batch can be split into per-offset states while
+     * its state is being written, for example when the log start offset moves into the batch.
+     * <p>
+     * No delay is started once the share partition is not active. It can be fenced while the state of the
+     * records is being written, and its pending delays are cancelled then, so that the timer does not retain it.
+     * <p>
+     * The method must be called while holding the write lock.
+     *
+     * @param stateBatches The state batches of the records made available again.
+     * @param delayPolicy  The redelivery delay policy of the share group, which is enabled if there are state batches.
+     */
+    private void applyRedeliveryDelay(List<PersisterStateBatch> stateBatches, RedeliveryDelayPolicy delayPolicy) {
+        if (stateBatches.isEmpty() || partitionState != SharePartitionState.ACTIVE) {
+            return;
+        }
+        int start = 0;
+        while (start < stateBatches.size()) {
+            PersisterStateBatch first = stateBatches.get(start);
+            int end = start;
+            while (end + 1 < stateBatches.size()
+                && stateBatches.get(end + 1).firstOffset() == stateBatches.get(end).lastOffset() + 1
+                && stateBatches.get(end + 1).deliveryCount() == first.deliveryCount()) {
+                end++;
+            }
+
+            long delayMs = delayPolicy.delayMs(first.deliveryCount());
+            if (delayMs <= 0) {
+                // No delay applies, hence the records are available for redelivery immediately.
+                updateFindNextFetchOffset(true);
+            } else {
+                startRedeliveryDelay(first.firstOffset(), stateBatches.get(end).lastOffset(), delayMs);
+            }
+            start = end + 1;
+        }
+    }
+
+    /**
+     * Start the redelivery delay for the available records within the given offsets, which share a single
+     * timer task. The task is not scheduled if none of the records is available. The method must be called
+     * while holding the write lock.
+     *
+     * @param firstOffset The first offset of the records.
+     * @param lastOffset  The last offset of the records.
+     * @param delayMs     The redelivery delay in milliseconds.
+     */
+    private void startRedeliveryDelay(long firstOffset, long lastOffset, long delayMs) {
+        RedeliveryDelayTimerTask timerTask = new RedeliveryDelayTimerTask(delayMs, firstOffset, lastOffset,
+            redeliveryDelayHandler);
+        boolean anyRecordDelayed = false;
+        for (InFlightBatch inFlightBatch : inFlightBatches(firstOffset, lastOffset)) {
+            anyRecordDelayed = inFlightBatch.startRedeliveryDelay(firstOffset, lastOffset, timerTask) || anyRecordDelayed;
+        }
+        if (!anyRecordDelayed) {
+            return;
+        }
+        pendingRedeliveryDelays.add(timerTask);
+        timer.add(timerTask);
+        log.trace("Delaying redelivery of offsets {}-{} by {} ms for share partition: {}-{}",
+            firstOffset, lastOffset, delayMs, groupId, topicIdPartition);
+    }
+
+    private RedeliveryDelayHandler releaseRecordsOnRedeliveryDelayExpiry() {
+        return timerTask -> {
+            boolean anyRecordAvailable;
+            lock.writeLock().lock();
+            try {
+                pendingRedeliveryDelays.remove(timerTask);
+                // The timer task is cancelled when the share partition is fenced or closed, or when its
+                // records are archived.
+                if (timerTask.isCancelled()) {
+                    log.debug("Redelivery delay timer task for offsets {}-{} is already cancelled, not executing "
+                        + "further for share partition: {}-{}", timerTask.firstOffset(), timerTask.lastOffset(),
+                        groupId, topicIdPartition);
+                    return;
+                }
+                // This is defensive: the share partition leaves the active state only when it's fenced, which
+                // cancels the timer task.
+                if (partitionState != SharePartitionState.ACTIVE) {
+                    log.debug("Share partition: {}-{} is in {} state, not executing further the redelivery delay "
+                        + "timer task for offsets {}-{}", groupId, topicIdPartition, partitionState,
+                        timerTask.firstOffset(), timerTask.lastOffset());
+                    return;
+                }
+
+                anyRecordAvailable = clearRedeliveryDelay(timerTask);
+                if (anyRecordAvailable) {
+                    updateFindNextFetchOffset(true);
+                }
+            } finally {
+                lock.writeLock().unlock();
+            }
+            // The records are available for redelivery now, hence complete the pending delayed share fetch
+            // requests for the share partition. The call should be made outside the lock to avoid deadlock.
+            maybeCompleteDelayedShareFetchRequest(anyRecordAvailable);
+        };
+    }
+
+    /**
+     * Clear the redelivery delay of the records which are waiting for the given timer task. The records might
+     * have been acquired or archived after the delay started, or might be waiting for another delay, hence only
+     * the delay of the records which still reference the task is cleared. The method must be called while
+     * holding the write lock.
+     *
+     * @param timerTask The redelivery delay timer task.
+     * @return true if the delay of any record was cleared, false otherwise.
+     */
+    private boolean clearRedeliveryDelay(RedeliveryDelayTimerTask timerTask) {
+        boolean anyRecordCleared = false;
+        for (InFlightBatch inFlightBatch : inFlightBatches(timerTask.firstOffset(), timerTask.lastOffset())) {
+            anyRecordCleared = inFlightBatch.clearRedeliveryDelay(timerTask.firstOffset(), timerTask.lastOffset(),
+                timerTask) || anyRecordCleared;
+        }
+        return anyRecordCleared;
+    }
+
+    /**
+     * Returns the number of records which are waiting for the given redelivery delay timer task. The method
+     * must be called while holding the lock.
+     *
+     * @param timerTask The redelivery delay timer task.
+     * @return The number of records waiting for the timer task.
+     */
+    private int numRedeliveryDelayedRecords(RedeliveryDelayTimerTask timerTask) {
+        int numRecords = 0;
+        for (InFlightBatch inFlightBatch : inFlightBatches(timerTask.firstOffset(), timerTask.lastOffset())) {
+            numRecords += inFlightBatch.countRedeliveryDelayed(timerTask.firstOffset(), timerTask.lastOffset(), timerTask);
+        }
+        return numRecords;
+    }
+
+    /**
+     * Cancel the redelivery delay timer tasks which no record is waiting for anymore, as their records were
+     * archived, so that the tasks are not retained until they expire. The method must be called while holding
+     * the write lock.
+     */
+    private void cancelRedeliveryDelaysOfArchivedRecords() {
+        pendingRedeliveryDelays.removeIf(timerTask -> {
+            if (numRedeliveryDelayedRecords(timerTask) > 0) {
+                return false;
+            }
+            timerTask.cancel();
+            return true;
+        });
+    }
+
+    /**
+     * Returns the in-flight batches in the cached state which contain any of the records within the given
+     * offsets. The method must be called while holding the lock.
+     *
+     * @param firstOffset The first offset of the records.
+     * @param lastOffset  The last offset of the records.
+     * @return The in-flight batches, in increasing offset order.
+     */
+    private Collection<InFlightBatch> inFlightBatches(long firstOffset, long lastOffset) {
+        // The first offset can be in the middle of a batch, hence the batch which contains it is included.
+        Map.Entry<Long, InFlightBatch> floorEntry = cachedState.floorEntry(firstOffset);
+        long fromKey = floorEntry != null && floorEntry.getValue().lastOffset() >= firstOffset
+            ? floorEntry.getKey() : firstOffset;
+        return cachedState.subMap(fromKey, true, lastOffset, true).values();
+    }
+
+    /**
+     * Cancel the redelivery delay timer tasks which have not expired yet, so that the timer does not retain
+     * the share partition. The method must be called while holding the write lock.
+     */
+    private void cancelPendingRedeliveryDelays() {
+        pendingRedeliveryDelays.forEach(RedeliveryDelayTimerTask::cancel);
+        pendingRedeliveryDelays.clear();
+    }
+
     private void maybeCompleteDelayedShareFetchRequest(boolean shouldComplete) {
         if (shouldComplete) {
             delayedRequestNotifier.accept(delayedShareFetchKey);
@@ -3575,11 +3823,14 @@ public class SharePartition implements AutoCloseable {
     /**
      * PersisterBatch class is used to record the state updates for a batch or an offset.
      * It contains the updated in-flight state and the persister state batch to be sent to persister.
+     * The delayOnAvailable flag indicates whether the redelivery delay applies if the records are made
+     * available again by the state update.
      */
     private record PersisterBatch(
         InFlightState updatedState,
         PersisterStateBatch stateBatch,
-        Throwable dlqCause
+        Throwable dlqCause,
+        boolean delayOnAvailable
     ) { }
 
     /**

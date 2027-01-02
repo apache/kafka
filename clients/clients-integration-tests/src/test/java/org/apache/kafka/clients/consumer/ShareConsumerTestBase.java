@@ -548,6 +548,14 @@ public abstract class ShareConsumerTestBase {
         alterShareGroupConfig(groupId, GroupConfig.SHARE_RECORD_LOCK_DURATION_MS_CONFIG, Integer.toString(newValue));
     }
 
+    protected void alterShareReleaseBackoffMode(String groupId, String newValue) {
+        alterShareGroupConfig(groupId, GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, newValue);
+    }
+
+    protected void alterShareReleaseBackoffMs(String groupId, int newValue) {
+        alterShareGroupConfig(groupId, GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, Integer.toString(newValue));
+    }
+
     /**
      * Alter a dynamic broker config at the cluster level, so that it applies to all brokers and controllers.
      */
