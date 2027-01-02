@@ -555,6 +555,23 @@ public class DumpLogSegmentsTest {
     }
 
     @Test
+    public void testNonConsecutiveOffsetsWithNonZeroStartingOffset() throws Exception {
+        File file = new File(logDir, "00000000000000000005.log");
+        SimpleRecord record = new SimpleRecord("value".getBytes());
+        try (FileRecords records = FileRecords.open(file, true)) {
+            records.append(MemoryRecords.withRecords(5L, Compression.NONE, record, record));
+            records.append(MemoryRecords.withRecords(9L, Compression.NONE, record));
+        }
+
+        String error = captureStandardErr(() ->
+            runDumpLogSegments(new String[] {"--deep-iteration", "--files", file.getAbsolutePath()}));
+        assertEquals(
+            List.of("Non-consecutive offsets in " + file.getAbsolutePath(), "  6 is followed by 9"),
+            error.lines().toList()
+        );
+    }
+
+    @Test
     public void testDumpRemoteLogMetadataWithCorruption() throws Exception {
         SimpleRecord[] metadataRecords = new SimpleRecord[] {new SimpleRecord(null, "corrupted".getBytes())};
 
