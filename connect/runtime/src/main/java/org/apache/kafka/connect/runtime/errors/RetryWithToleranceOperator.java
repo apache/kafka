@@ -30,7 +30,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
@@ -135,16 +134,10 @@ public class RetryWithToleranceOperator<T> implements AutoCloseable {
      */
     // Visible for testing
     synchronized Future<Void> report(ProcessingContext<T> context) {
-        if (reporters.size() == 1) {
-            return new WorkerErrantRecordReporter.ErrantRecordFuture(List.of(reporters.get(0).report(context)));
-        }
+        // Keep the futures that are already done, because they may have failed
         List<Future<RecordMetadata>> futures = reporters.stream()
                 .map(r -> r.report(context))
-                .filter(f -> !f.isDone())
                 .collect(Collectors.toList());
-        if (futures.isEmpty()) {
-            return CompletableFuture.completedFuture(null);
-        }
         return new WorkerErrantRecordReporter.ErrantRecordFuture(futures);
     }
 

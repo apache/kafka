@@ -19,6 +19,7 @@ package org.apache.kafka.connect.runtime.errors;
 
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.RecordTooLargeException;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.runtime.ConnectorConfig;
@@ -38,6 +39,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -50,6 +52,7 @@ import static org.mockito.Mockito.when;
 public class WorkerErrantRecordReporterTest {
 
     private WorkerErrantRecordReporter reporter;
+    private RetryWithToleranceOperator<ConsumerRecord<byte[], byte[]>> retryWithToleranceOperator;
 
     @Mock private Converter converter;
     @Mock private HeaderConverter headerConverter;
@@ -71,6 +74,36 @@ public class WorkerErrantRecordReporterTest {
         assertFalse(reporter.futures.isEmpty());
         reporter.awaitFutures(topicPartitions);
         assertTrue(reporter.futures.isEmpty());
+    }
+
+    @Test
+    public void testAwaitFuturesFailsAgainAfterFailedReport() {
+        initializeReporter(true);
+        TopicPartition failed = new TopicPartition("topic", 0);
+        TopicPartition other = new TopicPartition("topic", 1);
+        reporter.futures.put(failed, List.of(CompletableFuture.failedFuture(new RecordTooLargeException())));
+        reporter.futures.put(other, List.of(CompletableFuture.completedFuture(null)));
+
+        assertThrows(ConnectException.class, () -> reporter.awaitFutures(List.of(failed, other)));
+        assertThrows(ConnectException.class, () -> reporter.awaitFutures(List.of(failed, other)));
+        assertDoesNotThrow(() -> reporter.awaitFutures(List.of(other)));
+    }
+
+    @Test
+    public void testAwaitFuturesFailsIfReportFailedImmediately() {
+        initializeReporter(true);
+        // The same reporters as in a worker: one that only logs, and the dead letter queue
+        retryWithToleranceOperator.reporters(List.of(
+                ignored -> CompletableFuture.completedFuture(null),
+                errorReporter
+        ));
+        when(errorReporter.report(any())).thenReturn(CompletableFuture.failedFuture(new RecordTooLargeException()));
+        when(record.context()).thenReturn(context);
+        when(context.original()).thenReturn(new ConsumerRecord<>("topic", 0, 0, null, null));
+
+        reporter.report(record, new Throwable());
+
+        assertThrows(ConnectException.class, () -> reporter.awaitFutures(List.of(new TopicPartition("topic", 0))));
     }
 
     @Test
@@ -98,7 +131,7 @@ public class WorkerErrantRecordReporterTest {
     }
 
     private void initializeReporter(boolean errorsTolerated) {
-        RetryWithToleranceOperator<ConsumerRecord<byte[], byte[]>> retryWithToleranceOperator = new RetryWithToleranceOperator<>(
+        retryWithToleranceOperator = new RetryWithToleranceOperator<>(
                 5000,
                 ConnectorConfig.ERRORS_RETRY_MAX_DELAY_DEFAULT,
                 errorsTolerated ? ToleranceType.ALL : ToleranceType.NONE,
