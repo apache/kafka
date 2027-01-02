@@ -432,9 +432,12 @@ public abstract class AbstractWorkerSourceTask extends WorkerTask<SourceRecord, 
                         if (e != null) {
                             if (producerClosed) {
                                 log.trace("{} failed to send record to {}; this is expected as the producer has already been closed", AbstractWorkerSourceTask.this, topic, e);
-                            } else {
-                                log.error("{} failed to send record to {}: ", AbstractWorkerSourceTask.this, topic, e);
+                                log.trace("{} Failed record: {}", AbstractWorkerSourceTask.this, preTransformRecord);
+                                // We dropped the record ourselves, so this is not an error that can be tolerated. Do not
+                                // acknowledge the record: its offset must not be committed, or it will never be sent.
+                                return;
                             }
+                            log.error("{} failed to send record to {}: ", AbstractWorkerSourceTask.this, topic, e);
                             log.trace("{} Failed record: {}", AbstractWorkerSourceTask.this, preTransformRecord);
                             producerSendFailed(context, false, producerRecord, preTransformRecord, e);
                             if (retryWithToleranceOperator.getErrorToleranceType() == ToleranceType.ALL) {
