@@ -255,6 +255,11 @@ public class StreamsMembershipManager implements RequestManager {
     private Optional<CompletableFuture<Void>> leaveGroupInProgress = Optional.empty();
 
     /**
+     * True while waiting for the task release callback triggered by {@link #leaveGroup()} to complete.
+     */
+    private boolean leaveCallbackInProgress = false;
+
+    /**
      * The operation the member will perform on leaving the group. Remains {@code DEFAULT} until the
      * member is closing.
      *
@@ -508,6 +513,8 @@ public class StreamsMembershipManager implements RequestManager {
         if (isReconciliationInProgress()) {
             rejoinedWhileReconciliationInProgress = true;
         }
+        leaveCallbackInProgress = false;
+        maybeCompleteLeaveInProgress();
         leaveGroupOperation = CloseOptions.GroupMembershipOperation.DEFAULT;
         resetEpoch();
         transitionTo(MemberState.JOINING);
@@ -993,10 +1000,14 @@ public class StreamsMembershipManager implements RequestManager {
     }
 
     /**
-     * Complete the leave in progress (if any). This is expected to be used to complete the leave
-     * in progress when a member receives the response to the leave heartbeat.
+     * Complete the leave in progress (if any), unless the task release callback is still running.
+     * This is expected to be used to complete the leave in progress when a member receives the
+     * response to the leave heartbeat.
      */
     private boolean maybeCompleteLeaveInProgress() {
+        if (leaveCallbackInProgress) {
+            return false;
+        }
         if (leaveGroupInProgress.isPresent()) {
             leaveGroupInProgress.get().complete(null);
             leaveGroupInProgress = Optional.empty();
@@ -1101,6 +1112,11 @@ public class StreamsMembershipManager implements RequestManager {
     }
 
     private CompletableFuture<Void> leaveGroup(final boolean isOnClose) {
+        if (leaveCallbackInProgress && leaveGroupInProgress.isPresent()) {
+            log.debug("Leave group operation already in progress for member {}", memberId);
+            return leaveGroupInProgress.get();
+        }
+
         if (isNotInGroup()) {
             if (state == MemberState.FENCED) {
                 clearTaskAndPartitionAssignment();
@@ -1122,9 +1138,10 @@ public class StreamsMembershipManager implements RequestManager {
         if (isOnClose) {
             leaving();
         } else {
+            leaveCallbackInProgress = true;
             CompletableFuture<Void> onAllActiveTasksReleasedCallbackExecuted = releaseActiveTasks();
             onAllActiveTasksReleasedCallbackExecuted
-                .whenComplete((__, callbackError) -> leavingAfterReleasingActiveTasks(callbackError));
+                .whenComplete((__, callbackError) -> leavingAfterReleasingActiveTasks(onGroupLeft, callbackError));
         }
 
         return onGroupLeft;
@@ -1138,7 +1155,16 @@ public class StreamsMembershipManager implements RequestManager {
         }
     }
 
-    private void leavingAfterReleasingActiveTasks(Throwable callbackError) {
+    private void leavingAfterReleasingActiveTasks(
+        final CompletableFuture<Void> onGroupLeft,
+        final Throwable callbackError
+    ) {
+        if (leaveGroupInProgress.map(f -> f != onGroupLeft).orElse(true)) {
+            log.debug("Member {} completed callback to revoke task assignment for a leave operation " +
+                "that is no longer in progress. Ignoring callback completion.", memberId);
+            return;
+        }
+        leaveCallbackInProgress = false;
         if (callbackError != null) {
             log.error("Member {} callback to revoke task assignment failed. It will proceed " +
                     "to clear its assignment and send a leave group heartbeat",
@@ -1149,6 +1175,9 @@ public class StreamsMembershipManager implements RequestManager {
                 memberId);
         }
         leaving();
+        if (state == MemberState.UNSUBSCRIBED || state == MemberState.FATAL) {
+            maybeCompleteLeaveInProgress();
+        }
     }
 
     private void leaving() {
