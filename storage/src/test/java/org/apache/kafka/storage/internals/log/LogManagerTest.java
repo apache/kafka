@@ -1230,14 +1230,8 @@ public class LogManagerTest {
         assertEquals(1, metric.apply("OfflineLogDirectoryCount").value());
         assertEquals(1, logDirMetric.apply("LogDirectoryOffline", logDir).value());
         assertEquals(0, logDirMetric.apply("LogDirectoryOffline", logDir2).value());
-
-        try {
-            logManager.shutdown();
-        } catch (IOException t) {
-            // ignore
-        } finally {
-            logManager = null;
-        }
+        assertEquals(1, logManager.dirLocks().size());
+        assertEquals(logDir2, logManager.dirLocks().get(0).file().getParentFile());
     }
 
     private static Set<MetricName> allMetrics() {
