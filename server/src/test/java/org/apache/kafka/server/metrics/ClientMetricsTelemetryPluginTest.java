@@ -177,6 +177,33 @@ public class ClientMetricsTelemetryPluginTest {
     }
 
     @Test
+    public void testExportMetricsGivesEachReceiverAndExporterIndependentViewOfMetrics() throws UnknownHostException {
+        // Every receiver/exporter consumes the metrics buffer, so without an independent view only the first one
+        // in the iteration order gets the metrics
+        ClientMetricsTestUtils.ConsumingClientMetricsReceiver failingReceiver = new ClientMetricsTestUtils.ConsumingClientMetricsReceiver(true);
+        ClientMetricsTestUtils.ConsumingClientMetricsReceiver healthyReceiver = new ClientMetricsTestUtils.ConsumingClientMetricsReceiver(false);
+        ClientMetricsTestUtils.ConsumingClientTelemetryExporter failingExporter = new ClientMetricsTestUtils.ConsumingClientTelemetryExporter(true);
+        ClientMetricsTestUtils.ConsumingClientTelemetryExporter healthyExporter = new ClientMetricsTestUtils.ConsumingClientTelemetryExporter(false);
+        clientTelemetryExporterPlugin.add("failing-receiver", failingReceiver);
+        clientTelemetryExporterPlugin.add("healthy-receiver", healthyReceiver);
+        clientTelemetryExporterPlugin.add("failing-exporter", failingExporter);
+        clientTelemetryExporterPlugin.add("healthy-exporter", healthyExporter);
+
+        byte[] metrics = "test-metrics-independent-view".getBytes(StandardCharsets.UTF_8);
+        ByteBuffer requestMetrics = ByteBuffer.wrap(metrics);
+        int failures = clientTelemetryExporterPlugin.exportMetrics(ClientMetricsTestUtils.requestContext(),
+            new PushTelemetryRequest.Builder(new PushTelemetryRequestData().setMetrics(requestMetrics), true).build(), Uuid.randomUuid(), 5000, MetricConfigs.CLIENT_TELEMETRY_MAX_BYTES_DEFAULT);
+
+        assertEquals(2, failures);
+        assertEquals(List.of(ByteBuffer.wrap(metrics)), failingReceiver.metricsData);
+        assertEquals(List.of(ByteBuffer.wrap(metrics)), healthyReceiver.metricsData);
+        assertEquals(List.of(ByteBuffer.wrap(metrics)), failingExporter.metricsData);
+        assertEquals(List.of(ByteBuffer.wrap(metrics)), healthyExporter.metricsData);
+        // The buffer of the request is not consumed either
+        assertEquals(metrics.length, requestMetrics.remaining());
+    }
+
+    @Test
     public void testExportMetricsReturnsZeroWithoutFailures() throws UnknownHostException {
         clientTelemetryExporterPlugin.add("healthy-receiver", telemetryReceiver);
         clientTelemetryExporterPlugin.add("healthy-exporter", telemetryExporter);

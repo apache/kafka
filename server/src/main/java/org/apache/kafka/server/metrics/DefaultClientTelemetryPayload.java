@@ -34,10 +34,23 @@ public class DefaultClientTelemetryPayload implements ClientTelemetryPayload {
 
     DefaultClientTelemetryPayload(PushTelemetryRequest request, Uuid clientInstanceId, int maxDecompressedBytes) {
         // Resolved by the broker: from the request body in v0, from the request header in v1 (KIP-1313).
+        this(clientInstanceId, request.data().terminating(), request.metricsContentType(), request.metricsData(maxDecompressedBytes));
+    }
+
+    private DefaultClientTelemetryPayload(Uuid clientInstanceId, boolean isClientTerminating, String metricsContentType, ByteBuffer metricsData) {
         this.clientInstanceId = clientInstanceId;
-        this.isClientTerminating = request.data().terminating();
-        this.metricsContentType = request.metricsContentType();
-        this.metricsData = request.metricsData(maxDecompressedBytes);
+        this.isClientTerminating = isClientTerminating;
+        this.metricsContentType = metricsContentType;
+        this.metricsData = metricsData;
+    }
+
+    /**
+     * Returns a payload which shares the metrics content with this payload but has its own view of the buffer,
+     * i.e. an independent position, limit and mark. Hence, consuming the buffer returned by {@link #data()} of
+     * the returned payload affects neither this payload nor any other payload created by this method.
+     */
+    DefaultClientTelemetryPayload duplicate() {
+        return new DefaultClientTelemetryPayload(clientInstanceId, isClientTerminating, metricsContentType, metricsData.duplicate());
     }
 
     @Override
