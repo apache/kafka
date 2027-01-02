@@ -18,7 +18,10 @@
 package org.apache.kafka.streams.kstream.internals.foreignkeyjoin;
 
 import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.apache.kafka.common.serialization.Serializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.streams.kstream.ValueJoiner;
 import org.apache.kafka.streams.kstream.internals.KTableValueGetter;
@@ -34,6 +37,7 @@ import org.apache.kafka.test.MockInternalProcessorContext;
 
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +46,7 @@ import static org.apache.kafka.common.utils.Utils.mkEntry;
 import static org.apache.kafka.common.utils.Utils.mkMap;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ResponseJoinProcessorSupplierTest {
@@ -50,7 +55,7 @@ public class ResponseJoinProcessorSupplierTest {
         (value1, value2) -> "(" + value1 + "," + value2 + ")";
 
     private static class TestKTableValueGetterSupplier<K, V> implements KTableValueGetterSupplier<K, V> {
-        private final Map<K, V> map = new HashMap<>();
+        private final Map<K, ValueTimestampHeaders<V>> map = new HashMap<>();
 
         @Override
         public KTableValueGetter<K, V> get() {
@@ -61,7 +66,7 @@ public class ResponseJoinProcessorSupplierTest {
 
                 @Override
                 public ValueTimestampHeaders<V> get(final K key) {
-                    return ValueTimestampHeaders.make(map.get(key), -1, new RecordHeaders());
+                    return map.get(key);
                 }
 
                 @Override
@@ -77,7 +82,11 @@ public class ResponseJoinProcessorSupplierTest {
         }
 
         void put(final K key, final V value) {
-            map.put(key, value);
+            put(key, value, new RecordHeaders());
+        }
+
+        void put(final K key, final V value, final Headers headers) {
+            map.put(key, ValueTimestampHeaders.make(value, -1, headers));
         }
     }
 
@@ -253,6 +262,62 @@ public class ResponseJoinProcessorSupplierTest {
 
         // test dropped-records sensors
         assertEquals(0.0, getDroppedRecordsTotalMetric(context));
+    }
+
+    @Test
+    public void shouldUseLeftStoredHeadersWhenHashingLeftValue() {
+        final Serializer<String> headerSensitiveSerializer = new Serializer<>() {
+            @Override
+            public byte[] serialize(final String topic, final String data) {
+                return serialize(topic, null, data);
+            }
+
+            @Override
+            public byte[] serialize(final String topic, final Headers headers, final String data) {
+                if (data == null) {
+                    return null;
+                }
+                final Header header = headers == null ? null : headers.lastHeader("k");
+                if (headers != null) {
+                    headers.add("serializer-mutated", "yes".getBytes(StandardCharsets.UTF_8));
+                }
+                final String suffix = header == null ? "" : ":" + new String(header.value(), StandardCharsets.UTF_8);
+                return (data + suffix).getBytes(StandardCharsets.UTF_8);
+            }
+        };
+
+        final TestKTableValueGetterSupplier<String, String> valueGetterSupplier =
+            new TestKTableValueGetterSupplier<>();
+        final ResponseJoinProcessorSupplier<String, String, String, String> processorSupplier =
+            new ResponseJoinProcessorSupplier<>(
+                valueGetterSupplier,
+                headerSensitiveSerializer,
+                () -> "value-hash-dummy-topic",
+                JOINER,
+                false
+            );
+        final Processor<String, SubscriptionResponseWrapper<String>, String, String> processor = processorSupplier.get();
+        final MockInternalProcessorContext<String, String> context = new MockInternalProcessorContext<>();
+        processor.init(context);
+        context.setRecordMetadata("topic", 0, 0);
+
+        final RecordHeaders leftHeaders = new RecordHeaders();
+        leftHeaders.add("k", "left".getBytes(StandardCharsets.UTF_8));
+        final RecordHeaders rightHeaders = new RecordHeaders();
+        rightHeaders.add("k", "right".getBytes(StandardCharsets.UTF_8));
+
+        valueGetterSupplier.put("lhs1", "lhsValue", leftHeaders);
+        final long[] leftHash = Murmur3.hash128(
+            headerSensitiveSerializer.serialize("value-hash-dummy-topic", new RecordHeaders(leftHeaders), "lhsValue")
+        );
+        processor.process(new Record<>("lhs1", new SubscriptionResponseWrapper<>(leftHash, "rhsValue", 0), 0, rightHeaders));
+
+        final List<MockProcessorContext.CapturedForward<? extends String, ? extends String>> forwarded = context.forwarded();
+        assertEquals(1, forwarded.size());
+        assertEquals(new Record<>("lhs1", "(lhsValue,rhsValue)", 0, rightHeaders), forwarded.get(0).record());
+        assertEquals(0.0, getDroppedRecordsTotalMetric(context));
+        assertNull(leftHeaders.lastHeader("serializer-mutated"));
+        assertNull(forwarded.get(0).record().headers().lastHeader("serializer-mutated"));
     }
 
     static Object getDroppedRecordsTotalMetric(final InternalProcessorContext<String, ?> context) {
