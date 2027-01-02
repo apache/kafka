@@ -31,6 +31,7 @@ import org.apache.kafka.common.ClusterResourceListener;
 import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.message.ListOffsetsRequestData;
 import org.apache.kafka.common.requests.AbstractRequest;
@@ -659,9 +660,13 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
             Node node,
             Map<TopicPartition, ListOffsetsRequestData.ListOffsetsPartition> targetTimes,
             List<NetworkClientDelegate.UnsentRequest> unsentRequests) {
+
+        Map<String, Uuid> topicIds = ListOffsetsRequest.topicIdsIfAllKnown(targetTimes.keySet(), metadata.topicIds()::get);
+        Map<Uuid, String> topicNamesById = ListOffsetsRequest.topicNamesById(topicIds);
+
         ListOffsetsRequest.Builder builder = ListOffsetsRequest.Builder
-                .forConsumer(isolationLevel)
-                .setTargetTimes(ListOffsetsRequest.toListOffsetsTopics(targetTimes))
+                .forConsumer(isolationLevel, !topicIds.isEmpty())
+                .setTargetTimes(ListOffsetsRequest.toListOffsetsTopics(targetTimes, topicIds))
                 .setTimeoutMs(requestTimeoutMs);
 
         log.debug("Creating ListOffset request {} for broker {} to reset positions", builder,
@@ -683,7 +688,7 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
                 ListOffsetsResponse lor = (ListOffsetsResponse) response.responseBody();
                 log.trace("Received ListOffsetResponse {} from broker {}", lor, node);
                 try {
-                    ListOffsetResult listOffsetResult = offsetFetcherUtils.handleListOffsetResponse(lor);
+                    ListOffsetResult listOffsetResult = offsetFetcherUtils.handleListOffsetResponse(lor, topicNamesById);
                     result.complete(listOffsetResult);
                 } catch (RuntimeException e) {
                     result.completeExceptionally(e);

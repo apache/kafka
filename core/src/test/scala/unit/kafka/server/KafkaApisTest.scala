@@ -4496,7 +4496,7 @@ class KafkaApisTest extends Logging {
       .setPartitions(util.List.of(new ListOffsetsPartition()
         .setPartitionIndex(tp.partition)
         .setTimestamp(ListOffsetsRequest.LATEST_TIMESTAMP))))
-    val listOffsetRequest = ListOffsetsRequest.Builder.forReplica(ApiKeys.LIST_OFFSETS.latestVersion, 1)
+    val listOffsetRequest = ListOffsetsRequest.Builder.forReplica(ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES, 1)
       .setTargetTimes(targetTimes).build()
     val request = buildRequest(listOffsetRequest)
     kafkaApis = createKafkaApis(authorizer = Some(authorizer))
@@ -4508,6 +4508,36 @@ class KafkaApisTest extends Logging {
     val partitionData = response.topics.asScala.find(_.name == tp.topic).get
       .partitions.asScala.find(_.partitionIndex == tp.partition).get
     assertEquals(Errors.TOPIC_AUTHORIZATION_FAILED.code, partitionData.errorCode)
+  }
+
+  @Test
+  def testReplicaListOffsetWithTopicIdWithoutClusterAction(): Unit = {
+    val tp = new TopicPartition("foo", 0)
+    val topicId = Uuid.randomUuid()
+    val unknownTopicId = Uuid.randomUuid()
+    addTopicToMetadataCache(tp.topic, 1, topicId = topicId)
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    authorizeResource(authorizer, AclOperation.CLUSTER_ACTION, ResourceType.CLUSTER,
+      Resource.CLUSTER_NAME, AuthorizationResult.DENIED)
+
+    val targetTimes = util.List.of(topicId, unknownTopicId).asScala.map(id => new ListOffsetsTopic()
+      .setTopicId(id)
+      .setPartitions(util.List.of(new ListOffsetsPartition()
+        .setPartitionIndex(tp.partition)
+        .setTimestamp(ListOffsetsRequest.LATEST_TIMESTAMP)))).asJava
+    val listOffsetRequest = ListOffsetsRequest.Builder.forReplica(12.toShort, 1)
+      .setTargetTimes(targetTimes).build(12.toShort)
+    val request = buildRequest(listOffsetRequest)
+    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
+    kafkaApis.handleListOffsetRequest(request)
+
+    verify(replicaManager, never()).fetchOffset(any(), any(), any(), anyInt(), any(), anyInt(), anyShort(),
+      any(), any(), anyInt())
+    val response = verifyNoThrottling[ListOffsetsResponse](request)
+    // As for Fetch, a replica without ClusterAction does not learn whether a topic ID is known
+    assertEquals(Set(topicId, unknownTopicId), response.topics.asScala.map(_.topicId).toSet)
+    response.topics.forEach(topic =>
+      assertEquals(Errors.TOPIC_AUTHORIZATION_FAILED.code, topic.partitions.get(0).errorCode))
   }
 
   @Test
@@ -4547,7 +4577,7 @@ class KafkaApisTest extends Logging {
       callback.accept(util.List.of(new ListOffsetsTopicResponse().setName(tp.topic()).setPartitions(util.List.of(partitionResponse))))
     })
 
-    val listOffsetRequest = ListOffsetsRequest.Builder.forReplica(ApiKeys.LIST_OFFSETS.latestVersion, 1)
+    val listOffsetRequest = ListOffsetsRequest.Builder.forReplica(ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES, 1)
       .setTargetTimes(targetTimes).build()
     val request = buildRequest(listOffsetRequest)
     kafkaApis = createKafkaApis(authorizer = Some(authorizer))
@@ -4578,6 +4608,186 @@ class KafkaApisTest extends Logging {
   @Test
   def testListOffsetNegativeTimestampWithOneOrAboveVersion(): Unit = {
     testConsumerListOffsetWithUnsupportedVersion(-6, 1)
+  }
+
+  @Test
+  def testHandleListOffsetRequestWithTopicId(): Unit = {
+    val tp = new TopicPartition("foo", 0)
+    val topicId = Uuid.randomUuid()
+    val isolationLevel = IsolationLevel.READ_UNCOMMITTED
+    val currentLeaderEpoch = Optional.of[Integer](15)
+
+    // Add topic to metadata cache
+    addTopicToMetadataCache(tp.topic(), numPartitions = 1, topicId = topicId)
+
+    when(replicaManager.fetchOffset(
+      ArgumentMatchers.any[Seq[ListOffsetsTopic]](),
+      ArgumentMatchers.eq(Set.empty[TopicPartition]),
+      ArgumentMatchers.eq(isolationLevel),
+      ArgumentMatchers.eq(ListOffsetsRequest.CONSUMER_REPLICA_ID),
+      ArgumentMatchers.eq[String](clientId),
+      ArgumentMatchers.anyInt(), // correlationId
+      ArgumentMatchers.anyShort(), // version
+      ArgumentMatchers.any[(Errors, ListOffsetsPartition) => ListOffsetsPartitionResponse](),
+      ArgumentMatchers.any[Consumer[util.Collection[ListOffsetsTopicResponse]]],
+      ArgumentMatchers.anyInt() // timeoutMs
+    )).thenAnswer(ans => {
+      val callback = ans.getArgument[Consumer[util.List[ListOffsetsTopicResponse]]](8)
+      val partitionResponse = new ListOffsetsPartitionResponse()
+        .setErrorCode(Errors.NONE.code())
+        .setOffset(42L)
+        .setTimestamp(123456L)
+        .setPartitionIndex(tp.partition())
+      callback.accept(util.List.of(new ListOffsetsTopicResponse()
+        .setName(tp.topic())
+        .setTopicId(topicId)
+        .setPartitions(util.List.of(partitionResponse))))
+    })
+
+    // Version 12: use topic ID
+    val targetTimes = util.List.of(new ListOffsetsTopic()
+      .setName(tp.topic)
+      .setTopicId(topicId)
+      .setPartitions(util.List.of(new ListOffsetsPartition()
+        .setPartitionIndex(tp.partition)
+        .setTimestamp(ListOffsetsRequest.EARLIEST_TIMESTAMP)
+        .setCurrentLeaderEpoch(currentLeaderEpoch.get))))
+    val listOffsetRequest = ListOffsetsRequest.Builder.forConsumer(isolationLevel, true)
+      .setTargetTimes(targetTimes).build(12.toShort)
+    val request = buildRequest(listOffsetRequest)
+    when(clientRequestQuotaManager.maybeRecordAndGetThrottleTimeMs(any[Request](),
+      any[Long])).thenReturn(0)
+    kafkaApis = createKafkaApis()
+    kafkaApis.handleListOffsetRequest(request)
+
+    val response = verifyNoThrottling[ListOffsetsResponse](request)
+    // v12 does not return topic name, return topic id instead
+    assertTrue(response.topics.asScala.exists(_.name == ""), s"Topic ${tp.topic} not found in response. Found: ${response.topics.asScala.map(_.name).mkString(", ")}")
+    val topicResponse = response.topics.asScala.find(_.name == "").get
+    assertEquals(topicId, topicResponse.topicId)
+    val partitionData = topicResponse.partitions.asScala.find(_.partitionIndex == tp.partition).get
+    assertEquals(Errors.NONE.code, partitionData.errorCode)
+    assertEquals(42L, partitionData.offset)
+    assertEquals(123456L, partitionData.timestamp)
+  }
+
+  @Test
+  def testHandleListOffsetRequestWithUnknownTopicId(): Unit = {
+    val tp = new TopicPartition("foo", 0)
+    val unknownTopicId = Uuid.randomUuid()
+    val isolationLevel = IsolationLevel.READ_UNCOMMITTED
+    val currentLeaderEpoch = Optional.of[Integer](15)
+
+    // Don't add topic to metadata cache - simulate unknown topic ID
+
+    // Version 12: use unknown topic ID
+    val targetTimes = util.List.of(new ListOffsetsTopic()
+      .setName(tp.topic)
+      .setTopicId(unknownTopicId)
+      .setPartitions(util.List.of(new ListOffsetsPartition()
+        .setPartitionIndex(tp.partition)
+        .setTimestamp(ListOffsetsRequest.EARLIEST_TIMESTAMP)
+        .setCurrentLeaderEpoch(currentLeaderEpoch.get))))
+    val listOffsetRequest = ListOffsetsRequest.Builder.forConsumer(isolationLevel, true)
+      .setTargetTimes(targetTimes).build(12.toShort)
+    val request = buildRequest(listOffsetRequest)
+    when(clientRequestQuotaManager.maybeRecordAndGetThrottleTimeMs(any[Request](),
+      any[Long])).thenReturn(0)
+    kafkaApis = createKafkaApis()
+    kafkaApis.handleListOffsetRequest(request)
+
+    val response = verifyNoThrottling[ListOffsetsResponse](request)
+    val topicResponse = response.topics.asScala.find(_.topicId == unknownTopicId).get
+    assertEquals(unknownTopicId, topicResponse.topicId)
+    val partitionData = topicResponse.partitions.asScala.find(_.partitionIndex == tp.partition).get
+    assertEquals(Errors.UNKNOWN_TOPIC_ID.code, partitionData.errorCode)
+  }
+
+  @Test
+  def testHandleListOffsetRequestWithTopicIdWithoutTopicDescribe(): Unit = {
+    val tp = new TopicPartition("foo", 0)
+    val topicId = Uuid.randomUuid()
+    addTopicToMetadataCache(tp.topic, 1, topicId = topicId)
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    authorizeResource(authorizer, AclOperation.DESCRIBE, ResourceType.TOPIC,
+      tp.topic, AuthorizationResult.DENIED)
+
+    val targetTimes = util.List.of(new ListOffsetsTopic()
+      .setTopicId(topicId)
+      .setPartitions(util.List.of(new ListOffsetsPartition()
+        .setPartitionIndex(tp.partition)
+        .setTimestamp(ListOffsetsRequest.LATEST_TIMESTAMP))))
+    val listOffsetRequest = ListOffsetsRequest.Builder.forConsumer(IsolationLevel.READ_UNCOMMITTED, true)
+      .setTargetTimes(targetTimes).build(12.toShort)
+    val request = buildRequest(listOffsetRequest)
+    when(clientRequestQuotaManager.maybeRecordAndGetThrottleTimeMs(any[Request](),
+      any[Long])).thenReturn(0)
+    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
+    kafkaApis.handleListOffsetRequest(request)
+
+    verify(replicaManager, never()).fetchOffset(any(), any(), any(), anyInt(), any(), anyInt(), anyShort(),
+      any(), any(), anyInt())
+    val response = verifyNoThrottling[ListOffsetsResponse](request)
+    assertEquals(1, response.topics.size)
+    val topicResponse = response.topics.get(0)
+    // The response identifies the topic by ID, as the request does
+    assertEquals(topicId, topicResponse.topicId)
+    assertEquals(Errors.TOPIC_AUTHORIZATION_FAILED.code, topicResponse.partitions.get(0).errorCode)
+  }
+
+  @Test
+  def testHandleListOffsetRequestVersion11WithTopicName(): Unit = {
+    val tp = new TopicPartition("foo", 0)
+    val isolationLevel = IsolationLevel.READ_UNCOMMITTED
+    val currentLeaderEpoch = Optional.of[Integer](15)
+
+    // Add topic to metadata cache
+    addTopicToMetadataCache(tp.topic(), 1)
+
+    when(replicaManager.fetchOffset(
+      ArgumentMatchers.any[Seq[ListOffsetsTopic]](),
+      ArgumentMatchers.eq(Set.empty[TopicPartition]),
+      ArgumentMatchers.eq(isolationLevel),
+      ArgumentMatchers.eq(ListOffsetsRequest.CONSUMER_REPLICA_ID),
+      ArgumentMatchers.eq[String](clientId),
+      ArgumentMatchers.anyInt(), // correlationId
+      ArgumentMatchers.anyShort(), // version
+      ArgumentMatchers.any[(Errors, ListOffsetsPartition) => ListOffsetsPartitionResponse](),
+      ArgumentMatchers.any[Consumer[util.Collection[ListOffsetsTopicResponse]]],
+      ArgumentMatchers.anyInt() // timeoutMs
+    )).thenAnswer(ans => {
+      val callback = ans.getArgument[Consumer[util.List[ListOffsetsTopicResponse]]](8)
+      val partitionResponse = new ListOffsetsPartitionResponse()
+        .setErrorCode(Errors.NONE.code())
+        .setOffset(42L)
+        .setTimestamp(123456L)
+        .setPartitionIndex(tp.partition())
+      callback.accept(util.List.of(new ListOffsetsTopicResponse()
+        .setName(tp.topic())
+        .setPartitions(util.List.of(partitionResponse))))
+    })
+
+    // Version 11: use topic name
+    val targetTimes = util.List.of(new ListOffsetsTopic()
+      .setName(tp.topic)
+      .setPartitions(util.List.of(new ListOffsetsPartition()
+        .setPartitionIndex(tp.partition)
+        .setTimestamp(ListOffsetsRequest.EARLIEST_TIMESTAMP)
+        .setCurrentLeaderEpoch(currentLeaderEpoch.get))))
+    val listOffsetRequest = ListOffsetsRequest.Builder.forConsumer(isolationLevel, false)
+      .setTargetTimes(targetTimes).build(11.toShort)
+    val request = buildRequest(listOffsetRequest)
+    when(clientRequestQuotaManager.maybeRecordAndGetThrottleTimeMs(any[Request](),
+      any[Long])).thenReturn(0)
+    kafkaApis = createKafkaApis()
+    kafkaApis.handleListOffsetRequest(request)
+
+    val response = verifyNoThrottling[ListOffsetsResponse](request)
+    val topicResponse = response.topics.asScala.find(_.name == tp.topic).get
+    val partitionData = topicResponse.partitions.asScala.find(_.partitionIndex == tp.partition).get
+    assertEquals(Errors.NONE.code, partitionData.errorCode)
+    assertEquals(42L, partitionData.offset)
+    assertEquals(123456L, partitionData.timestamp)
   }
 
   private def topicNamesWithSameHashCode(count: Int): Seq[String] = {

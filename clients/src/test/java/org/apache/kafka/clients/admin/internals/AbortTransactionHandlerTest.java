@@ -53,7 +53,7 @@ public class AbortTransactionHandlerTest {
 
     @Test
     public void testInvalidBuildRequestCall() {
-        AbortTransactionHandler handler = new AbortTransactionHandler(abortSpec, logContext);
+        AbortTransactionHandler handler = new AbortTransactionHandler(abortSpec, logContext, new PartitionLeaderCache());
         assertThrows(IllegalArgumentException.class, () -> handler.buildRequest(1,
             emptySet()));
         assertThrows(IllegalArgumentException.class, () -> handler.buildRequest(1,
@@ -64,7 +64,7 @@ public class AbortTransactionHandlerTest {
 
     @Test
     public void testValidBuildRequestCall() {
-        AbortTransactionHandler handler = new AbortTransactionHandler(abortSpec, logContext);
+        AbortTransactionHandler handler = new AbortTransactionHandler(abortSpec, logContext, new PartitionLeaderCache());
         WriteTxnMarkersRequest.Builder request = handler.buildBatchedRequest(1, singleton(topicPartition));
         assertEquals(1, request.data.markers().size());
 
@@ -81,7 +81,7 @@ public class AbortTransactionHandlerTest {
 
     @Test
     public void testInvalidHandleResponseCall() {
-        AbortTransactionHandler handler = new AbortTransactionHandler(abortSpec, logContext);
+        AbortTransactionHandler handler = new AbortTransactionHandler(abortSpec, logContext, new PartitionLeaderCache());
         WriteTxnMarkersResponseData response = new WriteTxnMarkersResponseData();
         assertThrows(IllegalArgumentException.class, () -> handler.handleResponse(node,
             emptySet(), new WriteTxnMarkersResponse(response)));
@@ -93,7 +93,7 @@ public class AbortTransactionHandlerTest {
 
     @Test
     public void testInvalidResponse() {
-        AbortTransactionHandler handler = new AbortTransactionHandler(abortSpec, logContext);
+        AbortTransactionHandler handler = new AbortTransactionHandler(abortSpec, logContext, new PartitionLeaderCache());
 
         WriteTxnMarkersResponseData response = new WriteTxnMarkersResponseData();
         assertFailed(KafkaException.class, topicPartition, handler.handleResponse(node, singleton(topicPartition),
@@ -165,7 +165,7 @@ public class AbortTransactionHandlerTest {
         AbortTransactionSpec abortSpec,
         Errors error
     ) {
-        AbortTransactionHandler handler = new AbortTransactionHandler(abortSpec, logContext);
+        AbortTransactionHandler handler = new AbortTransactionHandler(abortSpec, logContext, new PartitionLeaderCache());
 
         WriteTxnMarkersResponseData.WritableTxnMarkerPartitionResult partitionResponse =
             new WriteTxnMarkersResponseData.WritableTxnMarkerPartitionResult()

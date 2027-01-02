@@ -29,6 +29,7 @@ import org.apache.kafka.clients.consumer.internals.OffsetsForLeaderEpochUtils.Of
 import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.RetriableException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.message.ListOffsetsRequestData.ListOffsetsPartition;
@@ -425,9 +426,12 @@ public class OffsetFetcher {
      */
     private RequestFuture<ListOffsetResult> sendListOffsetRequest(final Node node,
                                                                   final Map<TopicPartition, ListOffsetsPartition> timestampsToSearch) {
+        Map<String, Uuid> topicIds = ListOffsetsRequest.topicIdsIfAllKnown(timestampsToSearch.keySet(), metadata.topicIds()::get);
+        Map<Uuid, String> topicNamesById = ListOffsetsRequest.topicNamesById(topicIds);
+
         ListOffsetsRequest.Builder builder = ListOffsetsRequest.Builder
-                .forConsumer(isolationLevel)
-                .setTargetTimes(ListOffsetsRequest.toListOffsetsTopics(timestampsToSearch))
+                .forConsumer(isolationLevel, !topicIds.isEmpty())
+                .setTargetTimes(ListOffsetsRequest.toListOffsetsTopics(timestampsToSearch, topicIds))
                 .setTimeoutMs(requestTimeoutMs);
 
         log.debug("Sending ListOffsetRequest {} to broker {}", builder, node);
@@ -437,7 +441,7 @@ public class OffsetFetcher {
                     public void onSuccess(ClientResponse response, RequestFuture<ListOffsetResult> future) {
                         ListOffsetsResponse lor = (ListOffsetsResponse) response.responseBody();
                         log.trace("Received ListOffsetResponse {} from broker {}", lor, node);
-                        handleListOffsetResponse(lor, future);
+                        handleListOffsetResponse(lor, topicNamesById, future);
                     }
                 });
     }
@@ -452,9 +456,10 @@ public class OffsetFetcher {
      *                            particular error are simply left out of the future map.
      */
     private void handleListOffsetResponse(ListOffsetsResponse listOffsetsResponse,
+                                          Map<Uuid, String> topicNamesById,
                                           RequestFuture<ListOffsetResult> future) {
         try {
-            ListOffsetResult result = offsetFetcherUtils.handleListOffsetResponse(listOffsetsResponse);
+            ListOffsetResult result = offsetFetcherUtils.handleListOffsetResponse(listOffsetsResponse, topicNamesById);
             future.complete(result);
         } catch (RuntimeException e) {
             future.raise(e);

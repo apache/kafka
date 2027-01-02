@@ -24,11 +24,13 @@ import org.apache.kafka.common.errors.{FencedLeaderEpochException, UnknownLeader
 import org.apache.kafka.common.message.OffsetForLeaderEpochResponseData.EpochEndOffset
 import org.apache.kafka.common.utils.annotation.ApiKeyVersionsSource
 import org.apache.kafka.common.utils.internals.LogContext
-import org.apache.kafka.common.{TopicPartition, Uuid}
+import org.apache.kafka.common.{TopicIdPartition, TopicPartition, Uuid}
 import org.apache.kafka.common.message.ListOffsetsResponseData.ListOffsetsPartitionResponse
 import org.apache.kafka.common.message.OffsetForLeaderEpochRequestData.OffsetForLeaderPartition
 import org.apache.kafka.common.protocol.{ApiKeys, Errors}
+import org.apache.kafka.common.requests.ListOffsetsRequest
 import org.apache.kafka.server.common.{MetadataVersion, OffsetAndEpoch}
+import org.apache.kafka.server.config.ServerConfigs
 import org.apache.kafka.server.quota.QuotaFactory
 import org.apache.kafka.server.network.BrokerEndPoint
 import org.apache.kafka.server.util.MockTime
@@ -53,6 +55,7 @@ class RemoteLeaderEndPointTest {
     val localLogStartOffset = 100
     val logEndOffset = 300
     val replicaManager: ReplicaManager = mock(classOf[ReplicaManager])
+    val log: UnifiedLog = mock(classOf[UnifiedLog])
     var blockingSend: MockBlockingSender = _
     var endPoint: LeaderEndPoint = _
     var currentBrokerEpoch = 1L
@@ -65,6 +68,8 @@ class RemoteLeaderEndPointTest {
         val props = TestUtils.createBrokerConfig(sourceBroker.id, port = sourceBroker.port)
         val fetchSessionHandler = new FetchSessionHandler(new LogContext(logPrefix), sourceBroker.id)
         val config = KafkaConfig.fromProps(props)
+        when(replicaManager.localLogOrException(topicPartition)).thenReturn(log)
+        when(log.topicId).thenReturn(Optional.empty[Uuid])
         blockingSend = new MockBlockingSender(offsets = new util.HashMap[TopicPartition, EpochEndOffset](),
             sourceBroker = sourceBroker, time = time)
         endPoint = new RemoteLeaderEndPoint(logPrefix, blockingSend, fetchSessionHandler,
@@ -76,6 +81,62 @@ class RemoteLeaderEndPointTest {
         blockingSend.setListOffsetsDataForNextResponse(Map(topicPartition ->
           new ListOffsetsPartitionResponse().setLeaderEpoch(7).setOffset(logEndOffset)))
         assertEquals(new OffsetAndEpoch(logEndOffset, 7), endPoint.fetchLatestOffset(topicPartition, currentLeaderEpoch))
+    }
+
+    @Test
+    def testFetchOffsetWithoutTopicIdUsesTopicNameVersion(): Unit = {
+        val props = TestUtils.createBrokerConfig(0, port = 9092)
+        props.put(ServerConfigs.UNSTABLE_API_VERSIONS_ENABLE_CONFIG, "true")
+        val config = KafkaConfig.fromProps(props)
+        assertTrue(MetadataVersion.latestTesting.listOffsetRequestVersion(config.unstableApiVersionsEnabled) >
+          ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES)
+        endPoint = new RemoteLeaderEndPoint("remote-leader-endpoint", blockingSend,
+            new FetchSessionHandler(new LogContext(), 0), config, replicaManager, QuotaFactory.UNBOUNDED_QUOTA,
+            () => MetadataVersion.latestTesting, () => currentBrokerEpoch)
+        blockingSend.setListOffsetsDataForNextResponse(Map(topicPartition ->
+          new ListOffsetsPartitionResponse().setLeaderEpoch(7).setOffset(logEndOffset)))
+
+        assertEquals(new OffsetAndEpoch(logEndOffset, 7), endPoint.fetchLatestOffset(topicPartition, currentLeaderEpoch))
+        assertEquals(ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES, blockingSend.lastUsedListOffsetsVersion)
+    }
+
+    @Test
+    def testFetchOffsetWithTopicIdUsesTopicIdVersion(): Unit = {
+        val props = TestUtils.createBrokerConfig(0, port = 9092)
+        props.put(ServerConfigs.UNSTABLE_API_VERSIONS_ENABLE_CONFIG, "true")
+        val config = KafkaConfig.fromProps(props)
+        val version = MetadataVersion.latestTesting.listOffsetRequestVersion(config.unstableApiVersionsEnabled)
+        assertTrue(version > ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES)
+        endPoint = new RemoteLeaderEndPoint("remote-leader-endpoint", blockingSend,
+            new FetchSessionHandler(new LogContext(), 0), config, replicaManager, QuotaFactory.UNBOUNDED_QUOTA,
+            () => MetadataVersion.latestTesting, () => currentBrokerEpoch)
+        val topicId = Uuid.randomUuid()
+        when(log.topicId).thenReturn(Optional.of(topicId))
+        blockingSend.setIdsForNextResponse(Map(topicPartition.topic -> topicId))
+        blockingSend.setListOffsetsDataForNextResponse(Map(topicPartition ->
+          new ListOffsetsPartitionResponse().setLeaderEpoch(7).setOffset(logEndOffset)))
+
+        assertEquals(new OffsetAndEpoch(logEndOffset, 7), endPoint.fetchLatestOffset(topicPartition, currentLeaderEpoch))
+        assertEquals(version, blockingSend.lastUsedListOffsetsVersion)
+    }
+
+    @Test
+    def testFetchOffsetUsesTopicIdOfLocalLog(): Unit = {
+        val props = TestUtils.createBrokerConfig(0, port = 9092)
+        props.put(ServerConfigs.UNSTABLE_API_VERSIONS_ENABLE_CONFIG, "true")
+        endPoint = new RemoteLeaderEndPoint("remote-leader-endpoint", blockingSend,
+            new FetchSessionHandler(new LogContext(), 0), KafkaConfig.fromProps(props), replicaManager,
+            QuotaFactory.UNBOUNDED_QUOTA, () => MetadataVersion.latestTesting, () => currentBrokerEpoch)
+        // The topic is recreated, and the metadata cache has the new topic ID before the local log does.
+        val logTopicId = Uuid.randomUuid()
+        when(replicaManager.topicIdPartition(topicPartition)).thenReturn(new TopicIdPartition(Uuid.randomUuid(), topicPartition))
+        when(log.topicId).thenReturn(Optional.of(logTopicId))
+        blockingSend.setIdsForNextResponse(Map(topicPartition.topic -> logTopicId))
+        blockingSend.setListOffsetsDataForNextResponse(Map(topicPartition ->
+          new ListOffsetsPartitionResponse().setLeaderEpoch(7).setOffset(logEndOffset)))
+
+        assertEquals(new OffsetAndEpoch(logEndOffset, 7), endPoint.fetchLatestOffset(topicPartition, currentLeaderEpoch))
+        assertEquals(util.List.of(logTopicId), blockingSend.lastListOffsetsRequest.topics.asScala.map(_.topicId).asJava)
     }
 
     @Test

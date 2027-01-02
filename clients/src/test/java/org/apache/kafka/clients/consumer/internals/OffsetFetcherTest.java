@@ -62,6 +62,8 @@ import org.apache.kafka.common.utils.internals.LogContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.invocation.InvocationOnMock;
 
 import java.time.Duration;
@@ -74,6 +76,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -834,6 +837,7 @@ public class OffsetFetcherTest {
             List<ListOffsetsTopicResponse> topics = Collections.singletonList(
                     new ListOffsetsTopicResponse()
                         .setName(tp0.topic())
+                        .setTopicId(topicId)
                         .setPartitions(Arrays.asList(
                                 tp0NoError,
                                 new ListOffsetsPartitionResponse()
@@ -852,6 +856,7 @@ public class OffsetFetcherTest {
                     List<ListOffsetsTopic> expectedTopics = Collections.singletonList(
                             new ListOffsetsTopic()
                                 .setName(tp0.topic())
+                                .setTopicId(topicId)
                                 .setPartitions(Arrays.asList(
                                         new ListOffsetsPartition()
                                             .setPartitionIndex(tp1.partition())
@@ -874,6 +879,7 @@ public class OffsetFetcherTest {
             List<ListOffsetsTopicResponse> topicsWithFatalError = Collections.singletonList(
                     new ListOffsetsTopicResponse()
                         .setName(tp0.topic())
+                        .setTopicId(topicId)
                         .setPartitions(Arrays.asList(
                                 tp0NoError,
                                 new ListOffsetsPartitionResponse()
@@ -1015,6 +1021,87 @@ public class OffsetFetcherTest {
     }
 
     @Test
+    public void testGetOffsetsForTimesWhenTopicIsRemovedFromMetadataBeforeResponse() {
+        buildFetcher();
+        assignFromUser(Set.of(tp0));
+        Node leader = metadata.fetch().leaderFor(tp0);
+
+        // The metadata no longer has the topic when the response arrives, as it happens when the
+        // consumer unsubscribes from the topic while the request is in flight.
+        client.prepareResponseFrom(body -> {
+            ListOffsetsRequest request = (ListOffsetsRequest) body;
+            metadata.updateWithCurrentRequestVersion(
+                RequestTestUtils.metadataUpdateWithIds(1, emptyMap(), emptyMap()), false, time.milliseconds());
+            return request.version() > ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES &&
+                request.data().topics().get(0).topicId().equals(topicId);
+        }, listOffsetResponseWithTopicId(topicId, 11L), leader);
+
+        Map<TopicPartition, OffsetAndTimestamp> offsetAndTimestampMap =
+            offsetFetcher.offsetsForTimes(Map.of(tp0, ListOffsetsRequest.LATEST_TIMESTAMP), time.timer(5000L));
+
+        assertNotNull(offsetAndTimestampMap.get(tp0));
+        assertEquals(11L, offsetAndTimestampMap.get(tp0).offset());
+    }
+
+    @Test
+    public void testGetOffsetsForTimesRetriesWhenTopicIsRecreatedBeforeResponse() {
+        buildFetcher();
+        assignFromUser(Set.of(tp0));
+        Node leader = metadata.fetch().leaderFor(tp0);
+        Uuid newTopicId = Uuid.randomUuid();
+
+        // The topic is recreated while the request is in flight, so the response is for the old topic.
+        MetadataResponse recreatedTopic = RequestTestUtils.metadataUpdateWithIds("dummy", 1,
+            emptyMap(), singletonMap(topicName, 4), tp -> validLeaderEpoch, Map.of(topicName, newTopicId));
+        client.prepareResponseFrom(body -> {
+            ListOffsetsRequest request = (ListOffsetsRequest) body;
+            metadata.updateWithCurrentRequestVersion(recreatedTopic, false, time.milliseconds());
+            return request.data().topics().get(0).topicId().equals(topicId);
+        }, listOffsetResponseWithTopicId(topicId, 11L), leader);
+        client.prepareMetadataUpdate(recreatedTopic);
+        client.prepareResponseFrom(body -> {
+            ListOffsetsRequest request = (ListOffsetsRequest) body;
+            return request.data().topics().get(0).topicId().equals(newTopicId);
+        }, listOffsetResponseWithTopicId(newTopicId, 22L), leader);
+
+        Map<TopicPartition, OffsetAndTimestamp> offsetAndTimestampMap =
+            offsetFetcher.offsetsForTimes(Map.of(tp0, ListOffsetsRequest.LATEST_TIMESTAMP), time.timer(5000L));
+
+        assertNotNull(offsetAndTimestampMap.get(tp0));
+        assertEquals(22L, offsetAndTimestampMap.get(tp0).offset());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Errors.class, names = {"UNKNOWN_TOPIC_ID", "INCONSISTENT_TOPIC_ID"})
+    public void testCurrentLagRequestsMetadataUpdateOnTopicIdError(Errors error) {
+        buildFetcher();
+        assignFromUser(Set.of(tp0));
+        client.prepareResponse(listOffsetResponseWithTopicId(topicId, error, -1L));
+
+        assertEquals(OptionalLong.empty(), offsetFetcher.currentLag(tp0));
+        assertFalse(metadata.updateRequested());
+        consumerClient.poll(time.timer(0));
+
+        // The lag request is not retried, so the metadata must be updated for the next one to use the new topic ID
+        assertTrue(metadata.updateRequested());
+    }
+
+    private ListOffsetsResponse listOffsetResponseWithTopicId(Uuid topicId, long offset) {
+        return listOffsetResponseWithTopicId(topicId, Errors.NONE, offset);
+    }
+
+    private ListOffsetsResponse listOffsetResponseWithTopicId(Uuid topicId, Errors error, long offset) {
+        return new ListOffsetsResponse(new ListOffsetsResponseData()
+            .setTopics(List.of(new ListOffsetsTopicResponse()
+                .setTopicId(topicId)
+                .setPartitions(List.of(new ListOffsetsPartitionResponse()
+                    .setPartitionIndex(tp0.partition())
+                    .setErrorCode(error.code())
+                    .setTimestamp(1000L)
+                    .setOffset(offset))))));
+    }
+
+    @Test
     public void testGetOffsetsForTimesWhenSomeTopicPartitionLeadersDisconnectException() {
         buildFetcher();
         final String anotherTopic = "another-topic";
@@ -1069,6 +1156,7 @@ public class OffsetFetcherTest {
                 .setThrottleTimeMs(0)
                 .setTopics(Collections.singletonList(new ListOffsetsTopicResponse()
                         .setName(tp0.topic())
+                        .setTopicId(topicId)
                         .setPartitions(Arrays.asList(
                                 new ListOffsetsPartitionResponse()
                                     .setPartitionIndex(tp0.partition())
@@ -1149,6 +1237,7 @@ public class OffsetFetcherTest {
                 .setThrottleTimeMs(0)
                 .setTopics(Collections.singletonList(new ListOffsetsTopicResponse()
                         .setName(tp0.topic())
+                        .setTopicId(topicId)
                         .setPartitions(Collections.singletonList(new ListOffsetsPartitionResponse()
                                 .setPartitionIndex(tp0.partition())
                                 .setErrorCode(Errors.NONE.code())
@@ -1719,6 +1808,7 @@ public class OffsetFetcherTest {
         for (Map.Entry<String, List<ListOffsetsPartitionResponse>> response : responses.entrySet()) {
             topics.add(new ListOffsetsTopicResponse()
                     .setName(response.getKey())
+                    .setTopicId(topicIds.getOrDefault(response.getKey(), Uuid.ZERO_UUID))
                     .setPartitions(response.getValue()));
         }
         ListOffsetsResponseData data = new ListOffsetsResponseData().setTopics(topics);

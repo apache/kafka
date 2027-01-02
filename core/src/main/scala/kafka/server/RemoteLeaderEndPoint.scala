@@ -109,21 +109,38 @@ class RemoteLeaderEndPoint(logPrefix: String,
   }
 
   private def fetchOffset(topicPartition: TopicPartition, currentLeaderEpoch: Int, timestamp: Long): OffsetAndEpoch = {
-    val topic = new ListOffsetsTopic()
-      .setName(topicPartition.topic)
-      .setPartitions(Collections.singletonList(
-        new ListOffsetsPartition()
-          .setPartitionIndex(topicPartition.partition)
-          .setCurrentLeaderEpoch(currentLeaderEpoch)
-          .setTimestamp(timestamp)))
     val metadataVersion = metadataVersionSupplier()
-    val requestBuilder = ListOffsetsRequest.Builder.forReplica(metadataVersion.listOffsetRequestVersion(brokerConfig.unstableApiVersionsEnabled), brokerConfig.brokerId)
+    val listOffsetsVersion = metadataVersion.listOffsetRequestVersion(brokerConfig.unstableApiVersionsEnabled)
+    // The metadata cache is updated before the local log, so use the topic ID of the log
+    val topicId = replicaManager.localLogOrException(topicPartition).topicId.orElse(Uuid.ZERO_UUID)
+    val useTopicId = listOffsetsVersion > ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES && topicId != Uuid.ZERO_UUID
+
+    val topic = new ListOffsetsTopic()
+    if (useTopicId) {
+      topic.setTopicId(topicId)
+    } else {
+      topic.setName(topicPartition.topic)
+    }
+    topic.setPartitions(Collections.singletonList(
+      new ListOffsetsPartition()
+        .setPartitionIndex(topicPartition.partition)
+        .setCurrentLeaderEpoch(currentLeaderEpoch)
+        .setTimestamp(timestamp)))
+
+    // Without a topic ID, the request must use a version which identifies the topic by name.
+    val allowedVersion = if (useTopicId) listOffsetsVersion
+      else Math.min(listOffsetsVersion, ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES).toShort
+    val requestBuilder = ListOffsetsRequest.Builder.forReplica(allowedVersion, brokerConfig.brokerId)
       .setTargetTimes(Collections.singletonList(topic))
 
     val clientResponse = blockingSender.sendRequest(requestBuilder)
     val response = clientResponse.responseBody.asInstanceOf[ListOffsetsResponse]
-    val responsePartition = response.topics.asScala.find(_.name == topicPartition.topic).get
-      .partitions.asScala.find(_.partitionIndex == topicPartition.partition).get
+    val responseTopic = if (useTopicId) {
+      response.topics.asScala.find(_.topicId == topicId).get
+    } else {
+      response.topics.asScala.find(_.name == topicPartition.topic).get
+    }
+    val responsePartition = responseTopic.partitions.asScala.find(_.partitionIndex == topicPartition.partition).get
 
     Errors.forCode(responsePartition.errorCode) match {
       case Errors.NONE => new OffsetAndEpoch(responsePartition.offset, responsePartition.leaderEpoch)

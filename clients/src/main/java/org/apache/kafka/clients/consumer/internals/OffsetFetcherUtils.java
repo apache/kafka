@@ -25,6 +25,7 @@ import org.apache.kafka.clients.consumer.OffsetAndTimestamp;
 import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.RetriableException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.apache.kafka.common.message.ApiVersionsResponseData;
@@ -101,17 +102,39 @@ class OffsetFetcherUtils {
      * Callback for the response of the list offset call.
      *
      * @param listOffsetsResponse The response from the server.
+     * @param topicNamesById The names of the topics which the request identified by ID. The response is resolved
+     *                       with them instead of the metadata, which may no longer have the topics.
      * @return {@link OffsetFetcherUtils.ListOffsetResult} extracted from the response, containing the fetched offsets
      * and partitions to retry.
      */
-    OffsetFetcherUtils.ListOffsetResult handleListOffsetResponse(ListOffsetsResponse listOffsetsResponse) {
+    OffsetFetcherUtils.ListOffsetResult handleListOffsetResponse(ListOffsetsResponse listOffsetsResponse,
+                                                                 Map<Uuid, String> topicNamesById) {
         Map<TopicPartition, OffsetFetcherUtils.ListOffsetData> fetchedOffsets = new HashMap<>();
         Set<TopicPartition> partitionsToRetry = new HashSet<>();
         Set<String> unauthorizedTopics = new HashSet<>();
+        Map<String, Uuid> currentTopicIds = metadata.topicIds();
 
         for (ListOffsetsResponseData.ListOffsetsTopicResponse topic : listOffsetsResponse.topics()) {
+            String topicName = topic.name();
+            if (!Uuid.ZERO_UUID.equals(topic.topicId())) {
+                topicName = topicNamesById.get(topic.topicId());
+                if (topicName == null) {
+                    log.warn("ListOffsets response includes unknown topic ID {}", topic.topicId());
+                    continue;
+                }
+                Uuid currentTopicId = currentTopicIds.get(topicName);
+                if (currentTopicId != null && !currentTopicId.equals(topic.topicId())) {
+                    // The topic was recreated, so the offsets belong to the old topic.
+                    log.debug("Topic {} has a new topic ID {}, retrying the ListOffsets request for topic ID {}",
+                            topicName, currentTopicId, topic.topicId());
+                    for (ListOffsetsResponseData.ListOffsetsPartitionResponse partition : topic.partitions())
+                        partitionsToRetry.add(new TopicPartition(topicName, partition.partitionIndex()));
+                    continue;
+                }
+            }
+
             for (ListOffsetsResponseData.ListOffsetsPartitionResponse partition : topic.partitions()) {
-                TopicPartition topicPartition = new TopicPartition(topic.name(), partition.partitionIndex());
+                TopicPartition topicPartition = new TopicPartition(topicName, partition.partitionIndex());
                 Errors error = Errors.forCode(partition.errorCode());
                 switch (error) {
                     case NONE:
@@ -146,6 +169,13 @@ class OffsetFetcherUtils {
                         break;
                     case UNKNOWN_TOPIC_OR_PARTITION:
                         log.warn("Received unknown topic or partition error in ListOffset request for partition {}", topicPartition);
+                        partitionsToRetry.add(topicPartition);
+                        break;
+                    case UNKNOWN_TOPIC_ID:
+                    case INCONSISTENT_TOPIC_ID:
+                        log.debug("Attempt to fetch offsets for partition {} failed due to {}, retrying with new metadata.",
+                                topicPartition, error);
+                        metadata.requestUpdate(false);
                         partitionsToRetry.add(topicPartition);
                         break;
                     case TOPIC_AUTHORIZATION_FAILED:

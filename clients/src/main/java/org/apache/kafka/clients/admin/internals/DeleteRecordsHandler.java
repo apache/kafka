@@ -53,11 +53,12 @@ public final class DeleteRecordsHandler extends Batched<TopicPartition, DeletedR
 
     public DeleteRecordsHandler(
             Map<TopicPartition, RecordsToDelete> recordsToDelete,
-            LogContext logContext, int timeout
+            LogContext logContext, int timeout,
+            PartitionLeaderCache partitionLeaderCache
     ) {
         this.recordsToDelete = recordsToDelete;
         this.log = logContext.logger(DeleteRecordsHandler.class);
-        this.lookupStrategy = new PartitionLeaderStrategy(logContext);
+        this.lookupStrategy = new PartitionLeaderStrategy(logContext, partitionLeaderCache);
         this.timeout = timeout;
     }
 

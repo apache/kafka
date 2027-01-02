@@ -3539,7 +3539,7 @@ public class KafkaConsumerTest {
         Map<String, ListOffsetsTopicResponse> responses = new HashMap<>();
         for (Map.Entry<TopicPartition, Long> partitionOffset : partitionOffsets.entrySet()) {
             TopicPartition tp = partitionOffset.getKey();
-            ListOffsetsTopicResponse topic = responses.computeIfAbsent(tp.topic(), k -> new ListOffsetsTopicResponse().setName(tp.topic()));
+            ListOffsetsTopicResponse topic = responses.computeIfAbsent(tp.topic(), k -> listOffsetsTopicResponse(tp.topic()));
             topic.partitions().add(new ListOffsetsPartitionResponse()
                     .setPartitionIndex(tp.partition())
                     .setErrorCode(Errors.NONE.code())
@@ -3549,7 +3549,7 @@ public class KafkaConsumerTest {
 
         for (Map.Entry<TopicPartition, Errors> partitionError : partitionErrors.entrySet()) {
             TopicPartition tp = partitionError.getKey();
-            ListOffsetsTopicResponse topic = responses.computeIfAbsent(tp.topic(), k -> new ListOffsetsTopicResponse().setName(tp.topic()));
+            ListOffsetsTopicResponse topic = responses.computeIfAbsent(tp.topic(), k -> listOffsetsTopicResponse(tp.topic()));
             topic.partitions().add(new ListOffsetsPartitionResponse()
                     .setPartitionIndex(tp.partition())
                     .setErrorCode(partitionError.getValue().code())
@@ -3559,6 +3559,13 @@ public class KafkaConsumerTest {
         ListOffsetsResponseData data = new ListOffsetsResponseData()
                 .setTopics(new ArrayList<>(responses.values()));
         return new ListOffsetsResponse(data);
+    }
+
+    // The metadata of these tests has topic IDs, so the consumer sends a version which identifies the topics by ID,
+    // and the broker responds with topic IDs only.
+    private ListOffsetsTopicResponse listOffsetsTopicResponse(String topic) {
+        Uuid id = topicIds.get(topic);
+        return id == null ? new ListOffsetsTopicResponse().setName(topic) : new ListOffsetsTopicResponse().setTopicId(id);
     }
 
     private FetchResponse fetchResponse(Map<TopicPartition, FetchInfo> fetches) {

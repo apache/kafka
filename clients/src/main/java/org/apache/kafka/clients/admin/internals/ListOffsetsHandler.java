@@ -21,6 +21,7 @@ import org.apache.kafka.clients.admin.ListOffsetsResult.ListOffsetsResultInfo;
 import org.apache.kafka.clients.admin.internals.AdminApiHandler.Batched;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.ApiException;
 import org.apache.kafka.common.errors.RetriableException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
@@ -53,18 +54,23 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
     private final Logger log;
     private final AdminApiLookupStrategy<TopicPartition> lookupStrategy;
     private final int defaultApiTimeoutMs;
+    private final PartitionLeaderCache partitionLeaderCache;
+    // The names of the topics which the requests of this call identified by ID
+    private final Map<Uuid, String> topicNamesById = new HashMap<>();
 
     public ListOffsetsHandler(
         Map<TopicPartition, Long> offsetTimestampsByPartition,
         ListOffsetsOptions options,
         LogContext logContext,
-        int defaultApiTimeoutMs
+        int defaultApiTimeoutMs,
+        PartitionLeaderCache partitionLeaderCache
     ) {
         this.offsetTimestampsByPartition = offsetTimestampsByPartition;
         this.options = options;
         this.log = logContext.logger(ListOffsetsHandler.class);
-        this.lookupStrategy = new PartitionLeaderStrategy(logContext, false);
+        this.lookupStrategy = new PartitionLeaderStrategy(logContext, false, partitionLeaderCache);
         this.defaultApiTimeoutMs = defaultApiTimeoutMs;
+        this.partitionLeaderCache = partitionLeaderCache;
     }
 
     @Override
@@ -79,15 +85,19 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
 
     @Override
     ListOffsetsRequest.Builder buildBatchedRequest(int brokerId, Set<TopicPartition> keys) {
+        Map<String, Uuid> topicIds = ListOffsetsRequest.topicIdsIfAllKnown(keys, partitionLeaderCache::topicId);
+        topicNamesById.putAll(ListOffsetsRequest.topicNamesById(topicIds));
         Map<String, ListOffsetsTopic> topicsByName = new HashMap<>();
         for (TopicPartition topicPartition : keys) {
             ListOffsetsTopic topic = topicsByName.computeIfAbsent(
-                topicPartition.topic(), t -> new ListOffsetsTopic().setName(t));
+                topicPartition.topic(), t -> new ListOffsetsTopic().setName(t)
+                    .setTopicId(topicIds.getOrDefault(t, Uuid.ZERO_UUID)));
             long offsetTimestamp = offsetTimestampsByPartition.get(topicPartition);
             topic.partitions().add(new ListOffsetsPartition()
                 .setPartitionIndex(topicPartition.partition())
                 .setTimestamp(offsetTimestamp));
         }
+
         boolean supportsMaxTimestamp = keys
             .stream()
             .anyMatch(key -> offsetTimestampsByPartition.get(key) == ListOffsetsRequest.MAX_TIMESTAMP);
@@ -109,7 +119,8 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
                         supportsMaxTimestamp,
                         requireEarliestLocalTimestamp,
                         requireTieredStorageTimestamp,
-                        requireEarliestPendingUploadTimestamp)
+                        requireEarliestPendingUploadTimestamp,
+                        !topicIds.isEmpty())
                 .setTargetTimes(new ArrayList<>(topicsByName.values()))
                 .setTimeoutMs(timeoutMs);
     }
@@ -127,8 +138,16 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
         Set<TopicPartition> retriable = new HashSet<>();
 
         for (ListOffsetsTopicResponse topic : response.topics()) {
+            String topicName = topic.name();
+            if (!Uuid.ZERO_UUID.equals(topic.topicId())) {
+                topicName = topicNamesById.get(topic.topicId());
+                if (topicName == null) {
+                    log.warn("ListOffsets response includes unknown topic ID {}", topic.topicId());
+                    continue;
+                }
+            }
             for (ListOffsetsPartitionResponse partition : topic.partitions()) {
-                TopicPartition topicPartition = new TopicPartition(topic.name(), partition.partitionIndex());
+                TopicPartition topicPartition = new TopicPartition(topicName, partition.partitionIndex());
                 Errors error = Errors.forCode(partition.errorCode());
                 if (!offsetTimestampsByPartition.containsKey(topicPartition)) {
                     log.warn("ListOffsets response includes unknown topic partition {}", topicPartition);
@@ -173,7 +192,9 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
         List<TopicPartition> unmapped,
         Set<TopicPartition> retriable
     ) {
-        if (error == Errors.NOT_LEADER_OR_FOLLOWER || error == Errors.LEADER_NOT_AVAILABLE) {
+        // UNKNOWN_TOPIC_ID means that the cached topic ID is stale, so look up the metadata again. INCONSISTENT_TOPIC_ID
+        // means that the broker knows the topic ID but its log has not caught up, so it is retried on the same broker.
+        if (error == Errors.NOT_LEADER_OR_FOLLOWER || error == Errors.LEADER_NOT_AVAILABLE || error == Errors.UNKNOWN_TOPIC_ID) {
             log.debug(
                 "ListOffsets lookup request for topic partition {} will be retried due to invalid leader metadata {}",
                 topicPartition,

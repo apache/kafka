@@ -3391,7 +3391,7 @@ public class KafkaAdminClient extends AdminClient {
         if (options.timeoutMs() != null) {
             timeoutMs = options.timeoutMs();
         }
-        DeleteRecordsHandler handler = new DeleteRecordsHandler(recordsToDelete, logContext, timeoutMs);
+        DeleteRecordsHandler handler = new DeleteRecordsHandler(recordsToDelete, logContext, timeoutMs, partitionLeaderCache);
         invokeDriver(handler, future, options.timeoutMs);
 
         return new DeleteRecordsResult(future.all());
@@ -4397,7 +4397,8 @@ public class KafkaAdminClient extends AdminClient {
             ListOffsetsHandler.newFuture(topicPartitionOffsets.keySet(), partitionLeaderCache);
         Map<TopicPartition, Long> offsetQueriesByPartition = topicPartitionOffsets.entrySet().stream()
             .collect(Collectors.toMap(Map.Entry::getKey, e -> getOffsetFromSpec(e.getValue())));
-        ListOffsetsHandler handler = new ListOffsetsHandler(offsetQueriesByPartition, options, logContext, defaultApiTimeoutMs);
+        ListOffsetsHandler handler = new ListOffsetsHandler(offsetQueriesByPartition, options, logContext, defaultApiTimeoutMs,
+                partitionLeaderCache);
         invokeDriver(handler, future, options.timeoutMs);
         return new ListOffsetsResult(future.all());
     }
@@ -4999,7 +5000,7 @@ public class KafkaAdminClient extends AdminClient {
     public DescribeProducersResult describeProducers(Collection<TopicPartition> topicPartitions, DescribeProducersOptions options) {
         PartitionLeaderStrategy.PartitionLeaderFuture<DescribeProducersResult.PartitionProducerState> future =
             DescribeProducersHandler.newFuture(topicPartitions, partitionLeaderCache);
-        DescribeProducersHandler handler = new DescribeProducersHandler(options, logContext);
+        DescribeProducersHandler handler = new DescribeProducersHandler(options, logContext, partitionLeaderCache);
         invokeDriver(handler, future, options.timeoutMs);
         return new DescribeProducersResult(future.all());
     }
@@ -5017,7 +5018,7 @@ public class KafkaAdminClient extends AdminClient {
     public AbortTransactionResult abortTransaction(AbortTransactionSpec spec, AbortTransactionOptions options) {
         PartitionLeaderStrategy.PartitionLeaderFuture<Void> future =
             AbortTransactionHandler.newFuture(Collections.singleton(spec.topicPartition()), partitionLeaderCache);
-        AbortTransactionHandler handler = new AbortTransactionHandler(spec, logContext);
+        AbortTransactionHandler handler = new AbortTransactionHandler(spec, logContext, partitionLeaderCache);
         invokeDriver(handler, future, options.timeoutMs);
         return new AbortTransactionResult(future.all());
     }

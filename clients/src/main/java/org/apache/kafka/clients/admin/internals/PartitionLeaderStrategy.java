@@ -18,6 +18,7 @@ package org.apache.kafka.clients.admin.internals;
 
 import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.InvalidTopicException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
@@ -33,6 +34,7 @@ import org.slf4j.Logger;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -47,14 +49,19 @@ public class PartitionLeaderStrategy implements AdminApiLookupStrategy<TopicPart
 
     private final Logger log;
     private final boolean tolerateUnknownTopics;
+    private final PartitionLeaderCache partitionLeaderCache;
 
-    public PartitionLeaderStrategy(LogContext logContext) {
-        this(logContext, true);
+    public PartitionLeaderStrategy(LogContext logContext, PartitionLeaderCache partitionLeaderCache) {
+        this(logContext, true, partitionLeaderCache);
     }
 
-    public PartitionLeaderStrategy(LogContext logContext, boolean tolerateUnknownTopics) {
+    /**
+     * @param partitionLeaderCache the cache which keeps the topic IDs of the metadata responses
+     */
+    public PartitionLeaderStrategy(LogContext logContext, boolean tolerateUnknownTopics, PartitionLeaderCache partitionLeaderCache) {
         this.log = logContext.logger(PartitionLeaderStrategy.class);
         this.tolerateUnknownTopics = tolerateUnknownTopics;
+        this.partitionLeaderCache = partitionLeaderCache;
     }
 
     @Override
@@ -162,10 +169,17 @@ public class PartitionLeaderStrategy implements AdminApiLookupStrategy<TopicPart
         MetadataResponse response = (MetadataResponse) abstractResponse;
         Map<TopicPartition, Throwable> failed = new HashMap<>();
         Map<TopicPartition, Integer> mapped = new HashMap<>();
+        Map<String, Uuid> topicIds = new HashMap<>();
+        Set<String> topicsWithoutId = new HashSet<>();
 
         for (MetadataResponseData.MetadataResponseTopic topicMetadata : response.data().topics()) {
             String topic = topicMetadata.name();
             Errors topicError = Errors.forCode(topicMetadata.errorCode());
+            if (topicError == Errors.NONE && !Uuid.ZERO_UUID.equals(topicMetadata.topicId())) {
+                topicIds.put(topic, topicMetadata.topicId());
+            } else {
+                topicsWithoutId.add(topic);
+            }
             if (topicError != Errors.NONE) {
                 handleTopicError(topic, topicError, requestPartitions, failed);
                 continue;
@@ -195,6 +209,8 @@ public class PartitionLeaderStrategy implements AdminApiLookupStrategy<TopicPart
                 }
             }
         }
+        partitionLeaderCache.removeTopicIds(topicsWithoutId);
+        partitionLeaderCache.putTopicIds(topicIds);
         return new LookupResult<>(failed, mapped);
     }
 

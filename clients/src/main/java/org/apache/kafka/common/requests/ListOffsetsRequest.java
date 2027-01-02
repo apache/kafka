@@ -18,6 +18,8 @@ package org.apache.kafka.common.requests;
 
 import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.ListOffsetsRequestData;
 import org.apache.kafka.common.message.ListOffsetsRequestData.ListOffsetsPartition;
 import org.apache.kafka.common.message.ListOffsetsRequestData.ListOffsetsTopic;
@@ -29,11 +31,13 @@ import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 public class ListOffsetsRequest extends AbstractRequest {
     public static final long EARLIEST_TIMESTAMP = -2L;
@@ -49,24 +53,33 @@ public class ListOffsetsRequest extends AbstractRequest {
 
     public static final long EARLIEST_PENDING_UPLOAD_TIMESTAMP = -6L;
 
+    /**
+     * The latest version which identifies topics by name. Later versions identify topics by ID.
+     */
+    public static final short LATEST_VERSION_WITH_TOPIC_NAMES = 11;
+
     public static final int CONSUMER_REPLICA_ID = -1;
     public static final int DEBUGGING_REPLICA_ID = -2;
 
     private final ListOffsetsRequestData data;
-    private final Set<TopicPartition> duplicatePartitions;
 
     public static class Builder extends AbstractRequest.Builder<ListOffsetsRequest> {
         private final ListOffsetsRequestData data;
 
         public static Builder forConsumer(IsolationLevel isolationLevel) {
-            return forConsumer(isolationLevel, false, false, false, false);
+            return forConsumer(isolationLevel, false);
+        }
+
+        public static Builder forConsumer(IsolationLevel isolationLevel, boolean canUseTopicIds) {
+            return forConsumer(isolationLevel, false, false, false, false, canUseTopicIds);
         }
 
         public static Builder forConsumer(IsolationLevel isolationLevel,
                                           boolean requireMaxTimestamp,
                                           boolean requireEarliestLocalTimestamp,
                                           boolean requireTieredStorageTimestamp,
-                                          boolean requireEarliestPendingUploadTimestamp) {
+                                          boolean requireEarliestPendingUploadTimestamp,
+                                          boolean canUseTopicIds) {
             short minVersion = minVersionFor(isolationLevel);
             if (requireEarliestPendingUploadTimestamp)
                 minVersion = 11;
@@ -76,18 +89,20 @@ public class ListOffsetsRequest extends AbstractRequest {
                 minVersion = 8;
             else if (requireMaxTimestamp)
                 minVersion = 7;
-            return new Builder(minVersion, ApiKeys.LIST_OFFSETS.latestVersion(), CONSUMER_REPLICA_ID, isolationLevel);
+            short maxVersion = canUseTopicIds ? ApiKeys.LIST_OFFSETS.latestVersion() : LATEST_VERSION_WITH_TOPIC_NAMES;
+            return new Builder(minVersion, maxVersion, CONSUMER_REPLICA_ID, isolationLevel);
         }
 
         /**
          * @param isolationLevel       the isolation level
          * @param requestHeaderVersion the latest request header version which may be used
+         * @param canUseTopicIds       whether every topic of the request has a topic ID
          */
-        public static Builder forConsumer(IsolationLevel isolationLevel, short requestHeaderVersion) {
-            return new Builder(minVersionFor(isolationLevel),
-                ApiKeys.LIST_OFFSETS.latestVersionForRequestHeader(requestHeaderVersion),
-                CONSUMER_REPLICA_ID,
-                isolationLevel);
+        public static Builder forConsumer(IsolationLevel isolationLevel, short requestHeaderVersion, boolean canUseTopicIds) {
+            short maxVersion = ApiKeys.LIST_OFFSETS.latestVersionForRequestHeader(requestHeaderVersion);
+            if (!canUseTopicIds)
+                maxVersion = (short) Math.min(maxVersion, LATEST_VERSION_WITH_TOPIC_NAMES);
+            return new Builder(minVersionFor(isolationLevel), maxVersion, CONSUMER_REPLICA_ID, isolationLevel);
         }
 
         private static short minVersionFor(IsolationLevel isolationLevel) {
@@ -120,6 +135,22 @@ public class ListOffsetsRequest extends AbstractRequest {
 
         @Override
         public ListOffsetsRequest build(short version) {
+            if (version > LATEST_VERSION_WITH_TOPIC_NAMES) {
+                data.topics().forEach(topic -> {
+                    if (topic.topicId() == null || topic.topicId().equals(Uuid.ZERO_UUID)) {
+                        throw new UnsupportedVersionException("The broker list offsets api version " +
+                                version + " does require usage of topic ids.");
+                    }
+                });
+            } else {
+                data.topics().forEach(topic -> {
+                    if (topic.name() == null || topic.name().isEmpty()) {
+                        throw new UnsupportedVersionException("The broker list offsets api version " +
+                                version + " does require usage of topic names.");
+                    }
+                });
+            }
+
             return new ListOffsetsRequest(data, version);
         }
 
@@ -135,16 +166,6 @@ public class ListOffsetsRequest extends AbstractRequest {
     private ListOffsetsRequest(ListOffsetsRequestData data, short version) {
         super(ApiKeys.LIST_OFFSETS, version);
         this.data = data;
-        duplicatePartitions = new HashSet<>();
-        Set<TopicPartition> partitions = new HashSet<>();
-        for (ListOffsetsTopic topic : data.topics()) {
-            for (ListOffsetsPartition partition : topic.partitions()) {
-                TopicPartition tp = new TopicPartition(topic.name(), partition.partitionIndex());
-                if (!partitions.add(tp)) {
-                    duplicatePartitions.add(tp);
-                }
-            }
-        }
     }
 
     @Override
@@ -153,14 +174,16 @@ public class ListOffsetsRequest extends AbstractRequest {
 
         List<ListOffsetsTopicResponse> responses = new ArrayList<>();
         for (ListOffsetsTopic topic : data.topics()) {
-            ListOffsetsTopicResponse topicResponse = new ListOffsetsTopicResponse().setName(topic.name());
+            ListOffsetsTopicResponse topicResponse = new ListOffsetsTopicResponse()
+                    .setName(topic.name())
+                    .setTopicId(topic.topicId());
             List<ListOffsetsPartitionResponse> partitions = new ArrayList<>();
             for (ListOffsetsPartition partition : topic.partitions()) {
                 ListOffsetsPartitionResponse partitionResponse = new ListOffsetsPartitionResponse()
                         .setErrorCode(errorCode)
                         .setPartitionIndex(partition.partitionIndex());
                 partitionResponse.setOffset(ListOffsetsResponse.UNKNOWN_OFFSET)
-                         .setTimestamp(ListOffsetsResponse.UNKNOWN_TIMESTAMP);
+                        .setTimestamp(ListOffsetsResponse.UNKNOWN_TIMESTAMP);
                 partitions.add(partitionResponse);
             }
             topicResponse.setPartitions(partitions);
@@ -189,7 +212,21 @@ public class ListOffsetsRequest extends AbstractRequest {
         return data.topics();
     }
 
+    /**
+     * Returns the partitions which appear more than once in the request, identified by topic name.
+     * In the versions which use topic IDs, the topic IDs must be resolved to names first.
+     */
     public Set<TopicPartition> duplicatePartitions() {
+        Set<TopicPartition> duplicatePartitions = new HashSet<>();
+        Set<TopicPartition> partitions = new HashSet<>();
+        for (ListOffsetsTopic topic : data.topics()) {
+            for (ListOffsetsPartition partition : topic.partitions()) {
+                TopicPartition tp = new TopicPartition(topic.name(), partition.partitionIndex());
+                if (!partitions.add(tp)) {
+                    duplicatePartitions.add(tp);
+                }
+            }
+        }
         return duplicatePartitions;
     }
 
@@ -201,13 +238,44 @@ public class ListOffsetsRequest extends AbstractRequest {
         return new ListOffsetsRequest(new ListOffsetsRequestData(readable, version), version);
     }
 
-    public static List<ListOffsetsTopic> toListOffsetsTopics(Map<TopicPartition, ListOffsetsPartition> timestampsToSearch) {
+    /**
+     * Groups the partitions by topic. A topic gets its ID from {@code topicIds}, or no ID if it is not there.
+     */
+    public static List<ListOffsetsTopic> toListOffsetsTopics(Map<TopicPartition, ListOffsetsPartition> timestampsToSearch,
+                                                             Map<String, Uuid> topicIds) {
         Map<String, ListOffsetsTopic> topics = new HashMap<>();
         for (Map.Entry<TopicPartition, ListOffsetsPartition> entry : timestampsToSearch.entrySet()) {
             TopicPartition tp = entry.getKey();
-            ListOffsetsTopic topic = topics.computeIfAbsent(tp.topic(), k -> new ListOffsetsTopic().setName(tp.topic()));
+            ListOffsetsTopic topic = topics.computeIfAbsent(tp.topic(), k -> new ListOffsetsTopic()
+                    .setName(tp.topic())
+                    .setTopicId(topicIds.getOrDefault(tp.topic(), Uuid.ZERO_UUID)));
             topic.partitions().add(entry.getValue());
         }
         return new ArrayList<>(topics.values());
+    }
+
+    /**
+     * Returns the topic IDs of the given partitions if all of them have one, otherwise an empty map,
+     * so a request either identifies all its topics by ID or none of them.
+     */
+    public static Map<String, Uuid> topicIdsIfAllKnown(Collection<TopicPartition> partitions, Function<String, Uuid> topicIdOf) {
+        Map<String, Uuid> result = new HashMap<>();
+        for (TopicPartition tp : partitions) {
+            Uuid topicId = topicIdOf.apply(tp.topic());
+            if (topicId == null || Uuid.ZERO_UUID.equals(topicId))
+                return Map.of();
+            result.put(tp.topic(), topicId);
+        }
+        return result;
+    }
+
+    /**
+     * Returns the topic names by topic ID, so a response which identifies its topics by ID can be
+     * resolved with the topic IDs of its request.
+     */
+    public static Map<Uuid, String> topicNamesById(Map<String, Uuid> topicIds) {
+        Map<Uuid, String> result = new HashMap<>();
+        topicIds.forEach((name, id) -> result.put(id, name));
+        return result;
     }
 }

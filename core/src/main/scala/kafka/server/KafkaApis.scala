@@ -802,21 +802,43 @@ class KafkaApis(val requestChannel: RequestChannel,
         .setOffset(ListOffsetsResponse.UNKNOWN_OFFSET)
     }
 
-    val (authorizedRequestInfo, unauthorizedRequestInfo) =
+    val useTopicIds = ListOffsetsResponse.useTopicIds(version)
+    if (useTopicIds) {
+      offsetRequest.topics.forEach { topic =>
+        metadataCache.getTopicName(topic.topicId).ifPresent(name => topic.setName(name))
+      }
+    }
+
+    // If the topic name is undefined, it means that the topic id is unknown so the topic
+    // and all its partitions get UNKNOWN_TOPIC_ID.
+    val topics = offsetRequest.topics.asScala.toSeq
+    val (unknownTopicIdTopics, knownTopics) = topics.partition(topic => useTopicIds && topic.name.isEmpty)
+
+    val (authorizedRequestInfo, unauthorizedRequestInfo, unknownTopicIdRequestInfo) =
       if (offsetRequest.replicaId != ListOffsetsRequest.CONSUMER_REPLICA_ID) {
+        // As for Fetch, a replica without ClusterAction gets TOPIC_AUTHORIZATION_FAILED for every topic,
+        // including the topics whose ID is unknown.
         if (authHelper.authorize(request.context, CLUSTER_ACTION, CLUSTER, CLUSTER_NAME))
-          (offsetRequest.topics.asScala.toSeq, Seq.empty[ListOffsetsRequestData.ListOffsetsTopic])
+          (knownTopics, Seq.empty[ListOffsetsRequestData.ListOffsetsTopic], unknownTopicIdTopics)
         else
-          (Seq.empty[ListOffsetsRequestData.ListOffsetsTopic], offsetRequest.topics.asScala.toSeq)
+          (Seq.empty[ListOffsetsRequestData.ListOffsetsTopic], topics, Seq.empty[ListOffsetsRequestData.ListOffsetsTopic])
       } else {
         val partitionResult = authHelper.partitionByAuthorized(request.context,
-          DESCRIBE, TOPIC, offsetRequest.topics, (t: ListOffsetsRequestData.ListOffsetsTopic) => t.name)
-        (partitionResult.authorized.asScala.toSeq, partitionResult.unauthorized.asScala.toSeq)
+          DESCRIBE, TOPIC, knownTopics.asJava, (t: ListOffsetsRequestData.ListOffsetsTopic) => t.name)
+        (partitionResult.authorized.asScala.toSeq, partitionResult.unauthorized.asScala.toSeq, unknownTopicIdTopics)
       }
+
+    val unknownTopicIdResponses = unknownTopicIdRequestInfo.map(topic =>
+      new ListOffsetsTopicResponse()
+        .setTopicId(topic.topicId)
+        .setPartitions(topic.partitions.asScala.map(partition =>
+          buildErrorResponse(Errors.UNKNOWN_TOPIC_ID, partition)).asJava)
+    ).asJava
 
     val unauthorizedResponseStatus = unauthorizedRequestInfo.map(topic =>
       new ListOffsetsTopicResponse()
         .setName(topic.name)
+        .setTopicId(topic.topicId)
         .setPartitions(topic.partitions.asScala.map(partition =>
           buildErrorResponse(Errors.TOPIC_AUTHORIZATION_FAILED, partition)).asJava)
     ).asJava
@@ -824,6 +846,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     def sendResponseCallback(response: util.Collection[ListOffsetsTopicResponse]): Void = {
       val mergedResponses = new util.ArrayList(response)
       mergedResponses.addAll(unauthorizedResponseStatus)
+      mergedResponses.addAll(unknownTopicIdResponses)
       requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
         new ListOffsetsResponse(new ListOffsetsResponseData()
           .setThrottleTimeMs(requestThrottleMs)
