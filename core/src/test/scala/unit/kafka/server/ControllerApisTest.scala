@@ -58,7 +58,7 @@ import org.apache.kafka.network.metrics.RequestChannelMetrics
 import org.apache.kafka.raft.{KRaftConfigs, QuorumConfig, RaftManager}
 import org.apache.kafka.server.SimpleApiVersionManager
 import org.apache.kafka.server.authorizer.{AclCreateResult, Action, AuthorizableRequestContext, AuthorizationResult, Authorizer}
-import org.apache.kafka.server.common.{ApiMessageAndVersion, FinalizedFeatures, KRaftVersion, MetadataVersion, ProducerIdsBlock, RequestLocal}
+import org.apache.kafka.server.common.{ApiMessageAndVersion, FinalizedFeatures, KRaftVersion, MetadataVersion, MirrorVersion, ProducerIdsBlock, RequestLocal}
 import org.apache.kafka.server.config.ServerConfigs
 import org.apache.kafka.server.quota.{ClientQuotaManager, ClientRequestQuotaManager, ControllerMutationQuota, ControllerMutationQuotaManager, ReplicationQuotaManager}
 import org.apache.kafka.storage.internals.log.CleanerConfig
@@ -159,7 +159,8 @@ class ControllerApisTest {
   private def createControllerApis(authorizer: Option[Plugin[Authorizer]],
                                    controller: Controller,
                                    props: Properties = new Properties(),
-                                   throttle: Boolean = false): ControllerApis = {
+                                   throttle: Boolean = false,
+                                   featureVersions: Map[String, java.lang.Short] = Map.empty): ControllerApis = {
     props.put(KRaftConfigs.NODE_ID_CONFIG, nodeId: java.lang.Integer)
     props.put(KRaftConfigs.PROCESS_ROLES_CONFIG, "controller")
     props.put(KRaftConfigs.CONTROLLER_LISTENER_NAMES_CONFIG, "CONTROLLER")
@@ -178,7 +179,7 @@ class ControllerApisTest {
       new SimpleApiVersionManager(
         ListenerType.CONTROLLER,
         true,
-        () => FinalizedFeatures.fromMetadataVersion(MetadataVersion.latestTesting())),
+        () => FinalizedFeatures.of(MetadataVersion.latestTesting(), featureVersions.asJava, -1)),
       metadataCache
     )
   }
@@ -454,6 +455,88 @@ class ControllerApisTest {
       controllerApis.handleUnregisterController(buildRequest(new UnregisterControllerRequest.Builder(
         new UnregisterControllerRequestData()).build(0)))
     })
+  }
+
+  @Test
+  def testCreateClusterMirrorDisabled(): Unit = {
+    val authorizer = createMirrorAuthorizer("mirror-a", AuthorizationResult.ALLOWED)
+    controllerApis = createMirrorControllerApis(authorizer, MirrorVersion.MV_0)
+
+    val error = assertThrows(classOf[UnsupportedVersionException],
+      () => controllerApis.handleCreateClusterMirror(createClusterMirrorRequest("mirror-a")))
+
+    assertEquals("Cluster Mirroring requires mirror.version >= 1.", error.getMessage)
+  }
+
+  @Test
+  def testCreateClusterMirrorDirectControllerRequest(): Unit = {
+    val authorizer = createMirrorAuthorizer("mirror-a", AuthorizationResult.ALLOWED)
+    controllerApis = createMirrorControllerApis(authorizer)
+
+    val error = assertThrows(classOf[InvalidRequestException],
+      () => controllerApis.handleCreateClusterMirror(createClusterMirrorRequest("mirror-a", forwarded = false)))
+
+    assertEquals("This request must be sent to a broker, not directly to the controller.", error.getMessage)
+  }
+
+  @Test
+  def testCreateClusterMirrorUnauthorized(): Unit = {
+    // The name is also invalid, to check that authorization comes before validation.
+    val authorizer = createMirrorAuthorizer("mirror a", AuthorizationResult.DENIED)
+    controllerApis = createMirrorControllerApis(authorizer)
+    val request = createClusterMirrorRequest("mirror a")
+
+    val error = assertThrows(classOf[ClusterMirrorAuthorizationException],
+      () => controllerApis.handleCreateClusterMirror(request))
+
+    assertEquals(s"Request $request needs CREATE permission on ClusterMirror:mirror a.", error.getMessage)
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = Array("", ".", "..", "mirror a", "mirror/a"))
+  def testCreateClusterMirrorInvalidName(mirrorName: String): Unit = {
+    val authorizer = createMirrorAuthorizer(mirrorName, AuthorizationResult.ALLOWED)
+    controllerApis = createMirrorControllerApis(authorizer)
+
+    assertThrows(classOf[InvalidMirrorException],
+      () => controllerApis.handleCreateClusterMirror(createClusterMirrorRequest(mirrorName)))
+  }
+
+  @Test
+  def testCreateClusterMirrorNotImplemented(): Unit = {
+    val authorizer = createMirrorAuthorizer("mirror-a", AuthorizationResult.ALLOWED)
+    controllerApis = createMirrorControllerApis(authorizer)
+    val request = createClusterMirrorRequest("mirror-a")
+
+    controllerApis.handle(request, RequestLocal.noCaching)
+
+    val capturedResponse = ArgumentCaptor.forClass(classOf[AbstractResponse])
+    verify(requestChannel).sendResponse(ArgumentMatchers.eq(request), capturedResponse.capture())
+    val response = capturedResponse.getValue.asInstanceOf[CreateClusterMirrorResponse]
+    assertEquals(UNSUPPORTED_VERSION.code, response.data.errorCode)
+    assertEquals("CreateClusterMirror is not implemented yet.", response.data.errorMessage)
+  }
+
+  private def createMirrorAuthorizer(mirrorName: String, result: AuthorizationResult): Authorizer = {
+    val authorizer = mock(classOf[Authorizer])
+    val expectedActions = util.List.of(new Action(AclOperation.CREATE,
+      new ResourcePattern(ResourceType.CLUSTER_MIRROR, mirrorName, PatternType.LITERAL), 1, true, true))
+    when(authorizer.authorize(any(), ArgumentMatchers.eq(expectedActions))).thenReturn(singletonList(result))
+    authorizer
+  }
+
+  private def createMirrorControllerApis(authorizer: Authorizer,
+                                         mirrorVersion: MirrorVersion = MirrorVersion.MV_1): ControllerApis = {
+    createControllerApis(Some(Plugin.wrapInstance(authorizer, null, "authorizer.class.name")),
+      new MockController.Builder().build(),
+      featureVersions = Map(MirrorVersion.FEATURE_NAME -> Short.box(mirrorVersion.featureLevel)))
+  }
+
+  private def createClusterMirrorRequest(mirrorName: String, forwarded: Boolean = true): Request = {
+    val request = spy(buildRequest(new CreateClusterMirrorRequest.Builder(
+      new CreateClusterMirrorRequestData().setMirrorName(mirrorName), true).build()))
+    when(request.isForwarded).thenReturn(forwarded)
+    request
   }
 
   @Test

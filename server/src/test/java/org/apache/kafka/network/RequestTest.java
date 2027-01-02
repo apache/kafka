@@ -24,6 +24,8 @@ import org.apache.kafka.common.config.types.Password;
 import org.apache.kafka.common.memory.MemoryPool;
 import org.apache.kafka.common.message.AlterUserScramCredentialsRequestData;
 import org.apache.kafka.common.message.AlterUserScramCredentialsRequestData.ScramCredentialUpsertion;
+import org.apache.kafka.common.message.CreateClusterMirrorRequestData;
+import org.apache.kafka.common.message.CreateClusterMirrorRequestData.ClusterMirrorConfig;
 import org.apache.kafka.common.message.CreateDelegationTokenResponseData;
 import org.apache.kafka.common.message.CreateTopicsRequestData;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopic;
@@ -51,6 +53,7 @@ import org.apache.kafka.common.requests.AlterConfigsRequest.Config;
 import org.apache.kafka.common.requests.AlterConfigsRequest.ConfigEntry;
 import org.apache.kafka.common.requests.AlterUserScramCredentialsRequest;
 import org.apache.kafka.common.requests.ByteBufferChannel;
+import org.apache.kafka.common.requests.CreateClusterMirrorRequest;
 import org.apache.kafka.common.requests.CreateDelegationTokenResponse;
 import org.apache.kafka.common.requests.CreateTopicsRequest;
 import org.apache.kafka.common.requests.CreateTopicsResponse;
@@ -283,6 +286,23 @@ public class RequestTest {
         String alterConfigsDesc = RequestConvertToJson.requestDesc(
             req.header(), req.requestLog(), req.isForwarded()).toString();
         assertFalse(alterConfigsDesc.contains(SENSITIVE_VALUE), "Sensitive config logged " + alterConfigsDesc);
+    }
+
+    @Test
+    public void testCreateClusterMirrorRequestRedactsConfigValues() {
+        Request req = request(new CreateClusterMirrorRequest.Builder(new CreateClusterMirrorRequestData()
+            .setMirrorName("mirror-a")
+            .setConfig(List.of(new ClusterMirrorConfig().setName(SASL_JAAS_CONFIG).setValue(SENSITIVE_VALUE))), true).build());
+
+        CreateClusterMirrorRequest loggable = (CreateClusterMirrorRequest) req.loggableRequest();
+        assertEquals(List.of(new ClusterMirrorConfig().setName(SASL_JAAS_CONFIG).setValue(Password.HIDDEN)), loggable.data().config());
+
+        String desc = RequestConvertToJson.request(loggable).toString();
+        assertTrue(desc.contains(SASL_JAAS_CONFIG), desc);
+        assertFalse(desc.contains(SENSITIVE_VALUE), "Sensitive config logged " + desc);
+
+        // The request handed to the handler keeps the original value.
+        assertEquals(SENSITIVE_VALUE, req.body(CreateClusterMirrorRequest.class).data().config().get(0).value());
     }
 
     @Test
