@@ -85,7 +85,6 @@ public abstract class MaskField<R extends ConnectRecord<R>> implements Transform
         Map.entry(Double.class, 0d),
         Map.entry(BigInteger.class, BigInteger.ZERO),
         Map.entry(BigDecimal.class, BigDecimal.ZERO),
-        Map.entry(Date.class, new Date(0)),
         Map.entry(String.class, "")
     );
 
@@ -163,7 +162,9 @@ public abstract class MaskField<R extends ConnectRecord<R>> implements Transform
     private static Object maskWithNullValue(Object value) {
         Object maskedValue = PRIMITIVE_VALUE_MAPPING.get(value.getClass());
         if (maskedValue == null) {
-            if (value instanceof List)
+            if (value instanceof Date)
+                maskedValue = new Date(0);
+            else if (value instanceof List)
                 maskedValue = new ArrayList<>();
             else if (value instanceof Map)
                 maskedValue = new HashMap<>();

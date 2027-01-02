@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class MaskFieldTest {
@@ -152,6 +153,34 @@ public class MaskFieldTest {
         assertEquals(BigDecimal.ZERO, updatedValue.get("bigdec"));
         assertEquals(List.of(), updatedValue.get("list"));
         assertEquals(Map.of(), updatedValue.get("map"));
+    }
+
+    @Test
+    public void testMaskSqlTemporalValues() {
+        Schema schema = SchemaBuilder.struct()
+            .field("date", org.apache.kafka.connect.data.Date.SCHEMA)
+            .field("time", Time.SCHEMA)
+            .field("timestamp", Timestamp.SCHEMA)
+            .build();
+        Struct value = new Struct(schema)
+            .put("date", new java.sql.Date(86400000L))
+            .put("time", new java.sql.Time(1000L))
+            .put("timestamp", new java.sql.Timestamp(123456789L));
+
+        MaskField<SinkRecord> mask = transform(List.of("date", "time", "timestamp"), null);
+        Struct result = (Struct) mask.apply(record(schema, value)).value();
+        assertEquals(new Date(0), result.get("date"));
+        assertEquals(new Date(0), result.get("time"));
+        assertEquals(new Date(0), result.get("timestamp"));
+    }
+
+    @Test
+    public void testMaskedDatesAreNotShared() {
+        MaskField<SinkRecord> mask = transform(List.of("date"), null);
+        SinkRecord input = record(null, VALUES);
+        Map<?, ?> first = (Map<?, ?>) mask.apply(input).value();
+        Map<?, ?> second = (Map<?, ?>) mask.apply(input).value();
+        assertNotSame(first.get("date"), second.get("date"));
     }
 
     @Test
