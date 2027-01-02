@@ -254,6 +254,50 @@ public class ChunkedByteBufferOutputStreamTest {
         }
     }
 
+    @Test
+    public void testPositionRejectsNegativePosition() throws Exception {
+        int chunkSize = 4;
+        BufferPool p = pool(32, chunkSize);
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 2), p, false)) {
+            assertThrows(IllegalArgumentException.class, () -> stream.position(-1));
+            assertEquals(0, stream.position());
+            assertEquals(2 * chunkSize, stream.remaining());
+
+            stream.deallocate();
+        }
+    }
+
+    @Test
+    public void testPositionOutOfBoundsLeavesStreamUnchanged() throws Exception {
+        int chunkSize = 4;
+        BufferPool p = pool(32, chunkSize);
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 2), p, false)) {
+            assertThrows(IllegalArgumentException.class, () -> stream.position(2 * chunkSize + 1));
+            assertEquals(0, stream.position(), "failed position() must not mutate chunk positions");
+            assertEquals(2 * chunkSize, stream.remaining());
+
+            // Stream must remain usable for a valid position() call after a rejected one.
+            stream.position(6);
+            assertEquals(6, stream.position());
+            assertEquals(2, stream.remaining());
+
+            stream.deallocate();
+        }
+    }
+
+    @Test
+    public void testPositionRejectedAfterClose() throws Exception {
+        int chunkSize = 4;
+        BufferPool p = pool(32, chunkSize);
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 2), p, false)) {
+            stream.close();
+            assertThrows(IllegalStateException.class, () -> stream.position(1));
+            assertEquals(0, stream.position());
+
+            stream.deallocate();
+        }
+    }
+
     /**
      * Pins the invariant {@link ChunkedByteBufferOutputStream#position()} relies on, that every chunk before
      * the current one is full, for a growable stream growing from the pool.

@@ -327,22 +327,26 @@ public class ChunkedByteBufferOutputStream extends ByteBufferOutputStream {
     @Override
     public void position(int position) {
         ensureNotDeallocated();
+        ensureWritable();
         if (currentChunkIndex != 0 || currentChunk.position() != 0) {
             throw new IllegalStateException("position() can only be called before any writes");
         }
+        if (position < 0) {
+            throw new IllegalArgumentException("position must be non-negative, got " + position);
+        }
+        if (position > attachedCapacity()) {
+            throw new IllegalArgumentException("position " + position
+                + " exceeds total pre-allocated capacity (" + attachedCapacity() + ")");
+        }
         int remaining = position;
         int idx = 0;
-        while (remaining > 0 && idx < chunks.size()) {
+        while (remaining > 0) {
             ByteBuffer chunk = chunks.get(idx);
             int take = Math.min(remaining, chunk.capacity());
             chunk.position(take);
             remaining -= take;
             if (remaining > 0)
                 idx++;
-        }
-        if (remaining > 0) {
-            throw new IllegalArgumentException("position " + position
-                + " exceeds total pre-allocated capacity");
         }
         currentChunkIndex = idx;
         currentChunk = chunks.get(idx);
