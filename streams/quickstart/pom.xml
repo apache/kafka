@@ -32,6 +32,10 @@
         <version>18</version>
     </parent>
 
+    <properties>
+        <maven-archetype.version>3.4.1</maven-archetype.version>
+    </properties>
+
     <modules>
         <module>java</module>
     </modules>
@@ -40,7 +44,7 @@
             <extension>
                 <groupId>org.apache.maven.archetype</groupId>
                 <artifactId>archetype-packaging</artifactId>
-                <version>2.2</version>
+                <version>${maven-archetype.version}</version>
             </extension>
         </extensions>
         <pluginManagement>
@@ -48,14 +52,14 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-archetype-plugin</artifactId>
-                    <version>2.2</version>
+                    <version>${maven-archetype.version}</version>
                 </plugin>
             </plugins>
         </pluginManagement>
         <plugins>
             <plugin>
                 <artifactId>maven-archetype-plugin</artifactId>
-                <version>2.2</version>
+                <version>${maven-archetype.version}</version>
                 <configuration>
                     <skip>true</skip>
                 </configuration>
