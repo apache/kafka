@@ -1648,6 +1648,49 @@ class DefaultStateUpdaterTest {
     }
 
     @Test
+    public void shouldHandleTaskCorruptedExceptionForPausedTaskAndAddFailedTasksToQueue() throws Exception {
+        final StreamTask task1 = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
+        final StreamTask task2 = statefulTask(TASK_1_0, Set.of(TOPIC_PARTITION_B_0)).inState(State.RESTORING).build();
+        final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(task1.id()));
+        when(topologyMetadata.isPaused()).thenReturn(true);
+        doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(eq(Map.of()), anyLong());
+        stateUpdater.add(task1);
+        stateUpdater.add(task2);
+        stateUpdater.start();
+
+        final ExceptionAndTask expectedExceptionAndTask = new ExceptionAndTask(taskCorruptedException, task1);
+        verifyExceptionsAndFailedTasks(expectedExceptionAndTask);
+        verifyPausedTasks(task2);
+        verifyUpdatingTasks();
+        verifyRestoredActiveTasks();
+        verify(changelogReader).unregister(Set.of(TOPIC_PARTITION_A_0));
+        verify(task1).markChangelogAsCorrupted(Set.of(TOPIC_PARTITION_A_0));
+        assertTrue(stateUpdater.isRunning());
+    }
+
+    @Test
+    public void shouldHandleTaskCorruptedExceptionForUpdatingAndPausedTasks() throws Exception {
+        final StandbyTask pausedTask = standbyTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
+        final StreamTask updatingTask = statefulTask(TASK_1_0, Set.of(TOPIC_PARTITION_B_0)).inState(State.RESTORING).build();
+        final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(TASK_0_0, TASK_1_0));
+        // paused when the first task is added, no longer paused when the second task is added
+        when(topologyMetadata.isPaused()).thenReturn(true).thenReturn(false);
+        doThrow(taskCorruptedException).when(changelogReader).restore(eq(Map.of(TASK_1_0, updatingTask)), anyLong());
+        stateUpdater.add(pausedTask);
+        stateUpdater.add(updatingTask);
+        stateUpdater.start();
+
+        verifyExceptionsAndFailedTasks(
+            new ExceptionAndTask(taskCorruptedException, pausedTask),
+            new ExceptionAndTask(taskCorruptedException, updatingTask)
+        );
+        verifyPausedTasks();
+        verifyUpdatingTasks();
+        verify(changelogReader).unregister(Set.of(TOPIC_PARTITION_A_0, TOPIC_PARTITION_B_0));
+        assertTrue(stateUpdater.isRunning());
+    }
+
+    @Test
     public void shouldAddFailedTasksToQueueWhenUncaughtExceptionIsThrown() throws Exception {
         final StreamTask task1 = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
         final StandbyTask task2 = standbyTask(TASK_0_2, Set.of(TOPIC_PARTITION_B_0)).inState(State.RUNNING).build();
