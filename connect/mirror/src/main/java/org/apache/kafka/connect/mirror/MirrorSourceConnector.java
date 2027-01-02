@@ -105,6 +105,8 @@ public class MirrorSourceConnector extends SourceConnector {
     private Admin sourceAdminClient;
     private Admin targetAdminClient;
     private boolean heartbeatsReplicationEnabled;
+    // topics for which the warning about the source cluster alias in their name has been logged
+    private final Set<String> warnedTopics = new HashSet<>();
 
     public MirrorSourceConnector() {
         // nop
@@ -323,9 +325,14 @@ public class MirrorSourceConnector extends SourceConnector {
     // visible for testing
     List<TopicPartition> findSourceTopicPartitions()
             throws InterruptedException, ExecutionException {
-        Set<String> topics = listTopics(sourceAdminClient).stream()
-            .filter(this::shouldReplicateTopic)
-            .collect(Collectors.toSet());
+        Set<String> topics = new HashSet<>();
+        for (String topic : listTopics(sourceAdminClient)) {
+            if (shouldReplicateTopic(topic)) {
+                topics.add(topic);
+            } else {
+                maybeWarnSourceAliasInName(topic);
+            }
+        }
         return describeTopics(sourceAdminClient, topics).stream()
             .flatMap(MirrorSourceConnector::expandTopicDescription)
             .collect(Collectors.toList());
@@ -544,7 +551,8 @@ public class MirrorSourceConnector extends SourceConnector {
         );
     }
 
-    private Set<String> listTopics(Admin adminClient)
+    // visible for testing
+    Set<String> listTopics(Admin adminClient)
             throws InterruptedException, ExecutionException {
         return adminCall(
                 () -> adminClient.listTopics().names().get(),
@@ -580,7 +588,8 @@ public class MirrorSourceConnector extends SourceConnector {
         );
     }
 
-    private Collection<TopicDescription> describeTopics(Admin adminClient, Collection<String> topics)
+    // visible for testing
+    Collection<TopicDescription> describeTopics(Admin adminClient, Collection<String> topics)
             throws InterruptedException, ExecutionException {
         return adminCall(
                 () -> adminClient.describeTopics(topics).allTopicNames().get().values(),
@@ -695,9 +704,22 @@ public class MirrorSourceConnector extends SourceConnector {
     }
 
     boolean shouldReplicateTopic(String topic) {
+        return isSelected(topic) && !isCycle(topic);
+    }
+
+    private boolean isSelected(String topic) {
         return (topicFilter.shouldReplicateTopic(topic)
                 || (heartbeatsReplicationEnabled && replicationPolicy.isHeartbeatsTopic(topic)))
-            && !replicationPolicy.isInternalTopic(topic) && !isCycle(topic);
+            && !replicationPolicy.isInternalTopic(topic);
+    }
+
+    // A topic with the target alias in its name is an ordinary cycle, for example if two clusters replicate to each
+    // other. But a topic with the source alias in its name may have been created by an application on the source cluster.
+    private void maybeWarnSourceAliasInName(String topic) {
+        if (isSelected(topic) && sourceAndTarget.source().equals(cycleAlias(topic)) && warnedTopics.add(topic)) {
+            log.warn("Topic {} is not replicated from {} to {}. Its name contains the alias of the source cluster, " +
+                "so it is treated as a replication cycle.", topic, sourceAndTarget.source(), sourceAndTarget.target());
+        }
     }
 
     boolean shouldReplicateAcl(AclBinding aclBinding) {
@@ -715,9 +737,14 @@ public class MirrorSourceConnector extends SourceConnector {
 
     // Recurse upstream to detect cycles, i.e. whether this topic is already on the target cluster
     boolean isCycle(String topic) {
+        return cycleAlias(topic) != null;
+    }
+
+    // The first cluster alias in the name of the topic that makes it a cycle, or null if it is not a cycle
+    private String cycleAlias(String topic) {
         String source = replicationPolicy.topicSource(topic);
         if (source == null) {
-            return false;
+            return null;
         }
 
         final boolean condition;
@@ -728,14 +755,14 @@ public class MirrorSourceConnector extends SourceConnector {
         }
 
         if (condition) {
-            return true;
+            return source;
         } else {
             String upstreamTopic = replicationPolicy.upstreamTopic(topic);
             if (upstreamTopic == null || upstreamTopic.equals(topic)) {
                 // Extra check for IdentityReplicationPolicy and similar impls that don't prevent cycles.
-                return false;
+                return null;
             }
-            return isCycle(upstreamTopic);
+            return cycleAlias(upstreamTopic);
         }
     }
 
