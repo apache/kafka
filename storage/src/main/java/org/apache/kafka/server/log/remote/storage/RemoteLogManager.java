@@ -128,6 +128,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -1460,7 +1461,11 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
                 // COPY_SEGMENT_STARTED state is excluded from the `sizeInBytes` calculation as it can pollute the
                 // metric during the upload retries.
                 if (state == RemoteLogSegmentState.COPY_SEGMENT_FINISHED) {
-                    copyFinishedSegmentsSizeInBytes += segmentMetadata.segmentSizeInBytes();
+                    // A segment that is still being copied is counted in onlyLocalLogSegmentsSize, because RLMCopyTask
+                    // updates highestOffsetInRemoteStorage only after it has published COPY_SEGMENT_FINISHED.
+                    if (!segmentIdsBeingCopied.contains(segmentMetadata.remoteLogSegmentId())) {
+                        copyFinishedSegmentsSizeInBytes += segmentMetadata.segmentSizeInBytes();
+                    }
                     sizeInBytes += segmentMetadata.segmentSizeInBytes();
                 } else if (state == RemoteLogSegmentState.DELETE_SEGMENT_STARTED) {
                     sizeInBytes += segmentMetadata.segmentSizeInBytes();
@@ -1526,7 +1531,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
             long logStartOffset = log.logStartOffset();
             long logEndOffset = log.logEndOffset();
             Optional<RetentionSizeData> retentionSizeData = buildRetentionSizeData(log.config().retentionSize,
-                    log.onlyLocalLogSegmentsSize(), log.size(), logEndOffset, epochWithOffsets, log.config().localRetentionBytes(),
+                    log::onlyLocalLogSegmentsSize, log.size(), logEndOffset, epochWithOffsets, log.config().localRetentionBytes(),
                     stats.copyFinishedSegmentsSizeInBytes);
             Optional<RetentionTimeData> retentionTimeData = buildRetentionTimeData(log.config().retentionMs);
 
@@ -1675,7 +1680,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         }
 
         Optional<RetentionSizeData> buildRetentionSizeData(long retentionSize,
-                                                           long onlyLocalLogSegmentsSize,
+                                                           LongSupplier onlyLocalLogSegmentsSize,
                                                            long localLogSegmentsSize,
                                                            long logEndOffset,
                                                            NavigableMap<Integer, Long> epochEntries,
@@ -1684,7 +1689,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
             if (retentionSize < 0) {
                 return Optional.empty();
             }
-            long totalEstimateSize = onlyLocalLogSegmentsSize + fullCopyFinishedSegmentsSizeInBytes;
+            long totalEstimateSize = onlyLocalLogSegmentsSize.getAsLong() + fullCopyFinishedSegmentsSizeInBytes;
             if (totalEstimateSize <= retentionSize) {
                 calculateSizeInPercent(totalEstimateSize, retentionSize, localLogSegmentsSize, localRetentionBytes);
                 return Optional.empty();
@@ -1708,9 +1713,10 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
                         // "COPY_SEGMENT_STARTED" means copy didn't complete and we will count them later,
                         // "DELETE_SEGMENT_STARTED" means deletion failed in the previous attempt and we will retry later,
                         // "DELETE_SEGMENT_FINISHED" means deletion completed, so there is nothing to count.
+                        // Segments that are still being copied are counted in onlyLocalLogSegmentsSize.
                         if (segmentMetadata.state().equals(RemoteLogSegmentState.COPY_SEGMENT_FINISHED)) {
                             RemoteLogSegmentId segmentId = segmentMetadata.remoteLogSegmentId();
-                            if (!visitedSegmentIds.contains(segmentId)) {
+                            if (!segmentIdsBeingCopied.contains(segmentId) && !visitedSegmentIds.contains(segmentId)) {
                                 visitedSegmentIds.add(segmentId);
                                 boolean isValid = isRemoteSegmentWithinLeaderEpochs(segmentMetadata, logEndOffset, epochEntries);
                                 if (isValid) {
@@ -1731,7 +1737,8 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
                     time.milliseconds() - startTimeMs);
             // This is the total size of segments in local log that have their base-offset > local-log-start-offset
             // and size of the segments in remote storage which have their end-offset < local-log-start-offset.
-            long totalSize = onlyLocalLogSegmentsSize + remoteLogSizeBytes;
+            // Read the local size after the remote size, so that a segment whose copy finishes in between is not counted twice.
+            long totalSize = onlyLocalLogSegmentsSize.getAsLong() + remoteLogSizeBytes;
             calculateSizeInPercent(totalSize, retentionSize, localLogSegmentsSize, localRetentionBytes);
             if (totalSize > retentionSize) {
                 long remainingBreachedSize = totalSize - retentionSize;

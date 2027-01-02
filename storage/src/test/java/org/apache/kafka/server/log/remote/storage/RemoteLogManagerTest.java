@@ -1197,9 +1197,9 @@ public class RemoteLogManagerTest {
 
         TopicPartitionLog mockLeaderPartition = mockPartition(leaderTopicIdPartition);
 
-        // This method is called by both Copy and Expiration task. On the first call, both tasks should see 175 bytes as
-        // the local log segments size
-        when(mockLog.onlyLocalLogSegmentsSize()).thenReturn(175L, 175L, 100L);
+        // This method is called once by the Copy task and twice by the Expiration task. On these calls, both tasks should
+        // see 175 bytes as the local log segments size
+        when(mockLog.onlyLocalLogSegmentsSize()).thenReturn(175L, 175L, 175L, 100L);
         when(activeSegment.size()).thenReturn(100);
         when(mockLog.onlyLocalLogSegmentsCount()).thenReturn(2L).thenReturn(1L);
 
@@ -2325,13 +2325,13 @@ public class RemoteLogManagerTest {
 
         // 1. retentionSize < 0
         Optional<RemoteLogManager.RetentionSizeData> result = expirationTask
-                .buildRetentionSizeData(-1L, onlyLocalLogSegmentsSize, localLogSegmentsSize, logEndOffset, epochEntries, localLogRetentionBytes, fullCopyFinishedSegmentsSizeInBytes);
+                .buildRetentionSizeData(-1L, () -> onlyLocalLogSegmentsSize, localLogSegmentsSize, logEndOffset, epochEntries, localLogRetentionBytes, fullCopyFinishedSegmentsSizeInBytes);
         assertFalse(result.isPresent());
         assertFalse(expirationTask.isAllSegmentsValid());
 
         // 2. When (onlyLocalLogSegmentsSize + fullCopyFinishedSegmentsSizeInBytes) <= configure-retention-size
         result = expirationTask
-                .buildRetentionSizeData(retentionSize, onlyLocalLogSegmentsSize, localLogSegmentsSize, logEndOffset, epochEntries, localLogRetentionBytes, 500L);
+                .buildRetentionSizeData(retentionSize, () -> onlyLocalLogSegmentsSize, localLogSegmentsSize, logEndOffset, epochEntries, localLogRetentionBytes, 500L);
         assertFalse(result.isPresent());
         assertFalse(expirationTask.isAllSegmentsValid());
 
@@ -2340,7 +2340,7 @@ public class RemoteLogManagerTest {
         when(remoteLogMetadataManager.listRemoteLogSegments(eq(leaderTopicIdPartition), anyInt()))
                 .thenReturn(Collections.emptyIterator());
         result = expirationTask
-                .buildRetentionSizeData(retentionSize, onlyLocalLogSegmentsSize, localLogSegmentsSize, logEndOffset, epochEntries, localLogRetentionBytes, fullCopyFinishedSegmentsSizeInBytes);
+                .buildRetentionSizeData(retentionSize, () -> onlyLocalLogSegmentsSize, localLogSegmentsSize, logEndOffset, epochEntries, localLogRetentionBytes, fullCopyFinishedSegmentsSizeInBytes);
         assertFalse(result.isPresent());
         assertFalse(expirationTask.isAllSegmentsValid());
 
@@ -2356,7 +2356,7 @@ public class RemoteLogManagerTest {
                 });
 
         result = expirationTask
-                .buildRetentionSizeData(retentionSize, onlyLocalLogSegmentsSize, localLogSegmentsSize, logEndOffset, epochEntries, localLogRetentionBytes, fullCopyFinishedSegmentsSizeInBytes);
+                .buildRetentionSizeData(retentionSize, () -> onlyLocalLogSegmentsSize, localLogSegmentsSize, logEndOffset, epochEntries, localLogRetentionBytes, fullCopyFinishedSegmentsSizeInBytes);
         assertTrue(result.isPresent());
         assertEquals(1000L, result.get().retentionSize());
         assertEquals(500L, result.get().remainingBreachedSize()); // (500 + 1000) - 1000 = 500
@@ -2365,7 +2365,7 @@ public class RemoteLogManagerTest {
 
         // 5. Provide the valid `fullCopyFinishedSegmentsSizeInBytes` size
         result = expirationTask
-                .buildRetentionSizeData(retentionSize, onlyLocalLogSegmentsSize, localLogSegmentsSize, logEndOffset, epochEntries, localLogRetentionBytes, 1000L);
+                .buildRetentionSizeData(retentionSize, () -> onlyLocalLogSegmentsSize, localLogSegmentsSize, logEndOffset, epochEntries, localLogRetentionBytes, 1000L);
         assertTrue(result.isPresent());
         assertEquals(1000L, result.get().retentionSize());
         assertEquals(500L, result.get().remainingBreachedSize()); // (500 + 1000) - 1000 = 500
@@ -2376,7 +2376,7 @@ public class RemoteLogManagerTest {
         // listRemoteLogSegments(tpId, epoch) are same, then the next calls to `buildRetentionSizeData` should not
         // invoke listRemoteLogSegments(tpId, epoch) again.
         result = expirationTask
-                .buildRetentionSizeData(retentionSize, onlyLocalLogSegmentsSize, localLogSegmentsSize, logEndOffset, epochEntries, localLogRetentionBytes, 1000L);
+                .buildRetentionSizeData(retentionSize, () -> onlyLocalLogSegmentsSize, localLogSegmentsSize, logEndOffset, epochEntries, localLogRetentionBytes, 1000L);
         assertTrue(result.isPresent());
         assertEquals(500L, result.get().remainingBreachedSize());
         assertEquals(2, invocationCount.get());
@@ -2415,26 +2415,26 @@ public class RemoteLogManagerTest {
         // Each remote log segment size is 1024. There are 10 remote-log-segments. Total remote size = 10 * 1024 = 10240
         // RetentionSizeInPercent = ((100 + 10240) * 100) / 12288 = 84%
         // LocalRetentionSizeInPercent = (100 * 100) / 6144 = 1%
-        expirationTask.buildRetentionSizeData(12288, 100, 100, 1000, epochEntries, 6144, 12288);
+        expirationTask.buildRetentionSizeData(12288, () -> 100, 100, 1000, epochEntries, 6144, 12288);
         assertEquals(84, yammerMetricValue(retentionMetricName));
         assertEquals(1, yammerMetricValue(localRetentionMetricName));
 
         // Test case 2: Testing LocalRetentionSizeInPercent metric (local retention scenario)
         // localRetentionBytes = 200, localLogSegmentsSize = 100, so percentage = (100 * 100) / 200 = 50%
-        expirationTask.buildRetentionSizeData(12288, 100, 100, 1000, epochEntries, 200, 12288);
+        expirationTask.buildRetentionSizeData(12288, () -> 100, 100, 1000, epochEntries, 200, 12288);
         assertEquals(84, yammerMetricValue(retentionMetricName));
         assertEquals(50, yammerMetricValue(localRetentionMetricName));
 
         // Test case 3: Test retentionSizeInPercent metric >= 100%
         // 10 * 1024 (remote) + 3000 = 13240 / 12288 = 107%
         // LocalRetentionSizeInPercent = (4000 * 100) / 5000 = 80%
-        expirationTask.buildRetentionSizeData(12288, 3000, 4000, 1000, epochEntries, 5000, 12288);
+        expirationTask.buildRetentionSizeData(12288, () -> 3000, 4000, 1000, epochEntries, 5000, 12288);
         assertEquals(107, yammerMetricValue(retentionMetricName));
         assertEquals(80, yammerMetricValue(localRetentionMetricName));
         assertFalse(expirationTask.isAllSegmentsValid());
 
         // Repeat test-case 3 with valid fullCopyFinishedSegmentSizeInBytes
-        expirationTask.buildRetentionSizeData(12288, 3000, 4000, 1000, epochEntries, 5000, 10240);
+        expirationTask.buildRetentionSizeData(12288, () -> 3000, 4000, 1000, epochEntries, 5000, 10240);
         assertEquals(107, yammerMetricValue(retentionMetricName));
         assertEquals(80, yammerMetricValue(localRetentionMetricName));
         assertTrue(expirationTask.isAllSegmentsValid());
@@ -2442,7 +2442,7 @@ public class RemoteLogManagerTest {
         // Repeat test-case 3, once all the segments are valid.
         // 10 * 1024 (remote) + 2048 = 12288 / 12288 = 100%
         // LocalRetentionSizeInPercent = (3000 * 100) / 5000 = 60%
-        expirationTask.buildRetentionSizeData(12288, 2048, 3000, 1000, epochEntries, 5000, 10240);
+        expirationTask.buildRetentionSizeData(12288, () -> 2048, 3000, 1000, epochEntries, 5000, 10240);
         assertEquals(100, yammerMetricValue(retentionMetricName));
         assertEquals(60, yammerMetricValue(localRetentionMetricName));
         assertTrue(expirationTask.isAllSegmentsValid());
@@ -2477,7 +2477,7 @@ public class RemoteLogManagerTest {
 
         // RetentionSizeInPercent = ((100 + 10240) * 100) / 12288 = 84%
         // LocalRetentionSizeInPercent = (100 * 100) / 6144 = 1%
-        expirationTask.buildRetentionSizeData(12288, 100, 100, 1000, epochEntries, 6144, 12288);
+        expirationTask.buildRetentionSizeData(12288, () -> 100, 100, 1000, epochEntries, 6144, 12288);
 
         // Verify initial metrics are set via JMX
         assertEquals(84, yammerMetricValue(retentionMetricName));
@@ -2519,7 +2519,7 @@ public class RemoteLogManagerTest {
         String retentionMetricName = "name=RetentionSizeInPercent,topic=" + leaderTopicIdPartition.topic() + ",partition=" + leaderTopicIdPartition.partition();
         String localRetentionMetricName = "name=LocalRetentionSizeInPercent,topic=" + leaderTopicIdPartition.topic() + ",partition=" + leaderTopicIdPartition.partition();
 
-        expirationTask.buildRetentionSizeData(0, 100, 100, 1000, epochEntries, 0, Long.MAX_VALUE);
+        expirationTask.buildRetentionSizeData(0, () -> 100, 100, 1000, epochEntries, 0, Long.MAX_VALUE);
 
         // Should be 0% when retention sizes are 0
         assertEquals(0, yammerMetricValue(retentionMetricName));
@@ -2538,7 +2538,7 @@ public class RemoteLogManagerTest {
 
         // Test with negative retention (disabled)
         // Should return empty Optional when retention is disabled (-1)
-        Optional<RemoteLogManager.RetentionSizeData> result = expirationTask.buildRetentionSizeData(-1, 100, 100, 1000, epochEntries, -1, Long.MAX_VALUE);
+        Optional<RemoteLogManager.RetentionSizeData> result = expirationTask.buildRetentionSizeData(-1, () -> 100, 100, 1000, epochEntries, -1, Long.MAX_VALUE);
         assertEquals(Optional.empty(), result);
     }
 
@@ -3004,6 +3004,138 @@ public class RemoteLogManagerTest {
 
         verify(remoteStorageManager, never()).deleteLogSegmentData(any());
         assertEquals(0L, currentLogStartOffset.get());
+    }
+
+    // When withSegmentOutsideLeaderEpochs is true, remote storage also holds a segment that is not in the log's leader
+    // epochs. The first size estimate then exceeds retention.bytes, and the remote size is computed a second time.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testSizeRetentionCountsSegmentOnceWhileCopyIsFinishing(boolean withSegmentOutsideLeaderEpochs) throws Exception {
+        AtomicLong highestRemoteOffset = new AtomicLong(99L);
+        List<RemoteLogSegmentMetadata> remoteSegments = new ArrayList<>();
+        setupLogWithinRetentionSize(highestRemoteOffset, remoteSegments, withSegmentOutsideLeaderEpochs);
+
+        RemoteLogManager.RLMExpirationTask expirationTask = remoteLogManager.new RLMExpirationTask(leaderTopicIdPartition);
+        doAnswer(ans -> {
+            RemoteLogSegmentMetadataUpdate update = ans.getArgument(0);
+            applyUpdate(remoteSegments, update);
+            if (update.state() == RemoteLogSegmentState.COPY_SEGMENT_FINISHED) {
+                // The copied segment is visible as finished, but the copy task has not updated the highest remote offset yet.
+                assertEquals(99L, highestRemoteOffset.get());
+                expirationTask.cleanupExpiredRemoteLogSegments();
+            }
+            return CompletableFuture.completedFuture(null);
+        }).when(remoteLogMetadataManager).updateRemoteLogSegmentMetadata(any(RemoteLogSegmentMetadataUpdate.class));
+
+        remoteLogManager.new RLMCopyTask(leaderTopicIdPartition, 128).copyLogSegmentsToRemote(mockLog);
+
+        assertEquals(199L, highestRemoteOffset.get());
+        verify(remoteStorageManager, never()).deleteLogSegmentData(any());
+        assertEquals(0L, currentLogStartOffset.get());
+    }
+
+    @Test
+    public void testSizeRetentionCountsSegmentOnceWhenCopyFinishesDuringSizeCalculation() throws Exception {
+        AtomicLong highestRemoteOffset = new AtomicLong(99L);
+        List<RemoteLogSegmentMetadata> remoteSegments = new ArrayList<>();
+        setupLogWithinRetentionSize(highestRemoteOffset, remoteSegments, true);
+        doAnswer(ans -> {
+            applyUpdate(remoteSegments, ans.getArgument(0));
+            return CompletableFuture.completedFuture(null);
+        }).when(remoteLogMetadataManager).updateRemoteLogSegmentMetadata(any(RemoteLogSegmentMetadataUpdate.class));
+
+        RemoteLogManager.RLMCopyTask copyTask = remoteLogManager.new RLMCopyTask(leaderTopicIdPartition, 128);
+        doAnswer(ans -> {
+            // The whole copy runs after the first size estimate and before the segments of epoch 2 are listed.
+            if (highestRemoteOffset.get() == 99L) {
+                copyTask.copyLogSegmentsToRemote(mockLog);
+            }
+            return remoteSegmentsForEpoch(remoteSegments, 0);
+        }).when(remoteLogMetadataManager).listRemoteLogSegments(leaderTopicIdPartition, 0);
+
+        remoteLogManager.new RLMExpirationTask(leaderTopicIdPartition).cleanupExpiredRemoteLogSegments();
+
+        assertEquals(199L, highestRemoteOffset.get());
+        verify(remoteStorageManager, never()).deleteLogSegmentData(any());
+        assertEquals(0L, currentLogStartOffset.get());
+    }
+
+    /**
+     * Sets up a log of 2024 bytes with retention.bytes=2100, so that no segment breaches the retention size:
+     * offsets 0-99 are only in remote storage (800 bytes), offsets 100-199 are in a local segment that is ready to be
+     * copied (1024 bytes), and the active segment starts at offset 200 (200 bytes).
+     */
+    private void setupLogWithinRetentionSize(AtomicLong highestRemoteOffset,
+                                             List<RemoteLogSegmentMetadata> remoteSegments,
+                                             boolean withSegmentOutsideLeaderEpochs) throws Exception {
+        remoteSegments.add(createRemoteLogSegmentMetadata(new RemoteLogSegmentId(leaderTopicIdPartition, Uuid.randomUuid()),
+                0, 99, 800, List.of(epochEntry0), RemoteLogSegmentState.COPY_SEGMENT_FINISHED));
+        if (withSegmentOutsideLeaderEpochs) {
+            remoteSegments.add(createRemoteLogSegmentMetadata(new RemoteLogSegmentId(leaderTopicIdPartition, Uuid.randomUuid()),
+                    100, 199, 500, List.of(epochEntry1), RemoteLogSegmentState.COPY_SEGMENT_FINISHED));
+        }
+        when(remoteLogMetadataManager.listRemoteLogSegments(leaderTopicIdPartition))
+                .thenAnswer(ans -> List.copyOf(remoteSegments).iterator());
+        when(remoteLogMetadataManager.listRemoteLogSegments(eq(leaderTopicIdPartition), anyInt()))
+                .thenAnswer(ans -> remoteSegmentsForEpoch(remoteSegments, ans.getArgument(1)));
+        when(remoteLogMetadataManager.highestOffsetForEpoch(leaderTopicIdPartition, 2)).thenReturn(Optional.empty());
+        when(remoteLogMetadataManager.highestOffsetForEpoch(leaderTopicIdPartition, 0)).thenReturn(Optional.of(99L));
+        when(remoteLogMetadataManager.addRemoteLogSegmentMetadata(any(RemoteLogSegmentMetadata.class))).thenAnswer(ans -> {
+            remoteSegments.add(ans.getArgument(0));
+            return CompletableFuture.completedFuture(null);
+        });
+        when(remoteStorageManager.copyLogSegmentData(any(RemoteLogSegmentMetadata.class), any(LogSegmentData.class)))
+                .thenReturn(Optional.empty());
+        when(rlmCopyQuotaManager.getThrottleTimeMs()).thenReturn(quotaAvailableThrottleTime);
+
+        File tempFile = TestUtils.tempFile();
+        FileRecords fileRecords = mock(FileRecords.class);
+        when(fileRecords.file()).thenReturn(tempFile);
+        when(fileRecords.sizeInBytes()).thenReturn(1024);
+        OffsetIndex offsetIndex = mock(OffsetIndex.class);
+        when(offsetIndex.file()).thenReturn(tempFile);
+        TimeIndex timeIndex = mock(TimeIndex.class);
+        when(timeIndex.file()).thenReturn(tempFile);
+        TransactionIndex txnIndex = mock(TransactionIndex.class);
+        when(txnIndex.file()).thenReturn(tempFile);
+        LogSegment segmentToCopy = mock(LogSegment.class);
+        when(segmentToCopy.baseOffset()).thenReturn(100L);
+        when(segmentToCopy.size()).thenReturn(1024);
+        when(segmentToCopy.log()).thenReturn(fileRecords);
+        when(segmentToCopy.offsetIndex()).thenReturn(offsetIndex);
+        when(segmentToCopy.timeIndex()).thenReturn(timeIndex);
+        when(segmentToCopy.txnIndex()).thenReturn(txnIndex);
+        LogSegment activeSegment = mock(LogSegment.class);
+        when(activeSegment.baseOffset()).thenReturn(200L);
+        when(activeSegment.size()).thenReturn(200);
+        ProducerStateManager producerStateManager = mock(ProducerStateManager.class);
+        when(producerStateManager.fetchSnapshot(200L)).thenReturn(Optional.of(tempFile));
+
+        checkpoint.write(List.of(epochEntry0, new EpochEntry(2, 100)));
+        when(mockLog.leaderEpochCache()).thenReturn(new LeaderEpochFileCache(tp, checkpoint, scheduler));
+        when(mockLog.config()).thenReturn(new LogConfig(Map.of("retention.bytes", 2100L, "retention.ms", -1L)));
+        when(mockLog.topicPartition()).thenReturn(leaderTopicIdPartition.topicPartition());
+        when(mockLog.producerStateManager()).thenReturn(producerStateManager);
+        when(mockLog.activeSegment()).thenReturn(activeSegment);
+        when(mockLog.logSegments(anyLong(), anyLong())).thenReturn(List.of(segmentToCopy, activeSegment));
+        when(mockLog.lastStableOffset()).thenReturn(210L);
+        when(mockLog.logEndOffset()).thenReturn(210L);
+        when(mockLog.size()).thenReturn(1224L);
+        when(mockLog.highestOffsetInRemoteStorage()).thenAnswer(ans -> highestRemoteOffset.get());
+        doAnswer(ans -> {
+            highestRemoteOffset.accumulateAndGet(ans.getArgument(0), Math::max);
+            return null;
+        }).when(mockLog).updateHighestOffsetInRemoteStorage(anyLong());
+        when(mockLog.onlyLocalLogSegmentsSize()).thenAnswer(ans -> highestRemoteOffset.get() < 100L ? 1224L : 200L);
+    }
+
+    private static Iterator<RemoteLogSegmentMetadata> remoteSegmentsForEpoch(List<RemoteLogSegmentMetadata> remoteSegments, int epoch) {
+        return remoteSegments.stream().filter(segment -> segment.segmentLeaderEpochs().containsKey(epoch)).toList().iterator();
+    }
+
+    private static void applyUpdate(List<RemoteLogSegmentMetadata> remoteSegments, RemoteLogSegmentMetadataUpdate update) {
+        remoteSegments.replaceAll(segment -> segment.remoteLogSegmentId().equals(update.remoteLogSegmentId())
+                ? segment.createWithUpdates(update) : segment);
     }
 
     @ParameterizedTest(name = "testDeletionOnOverlappingRetentionBreachedSegments retentionSize={0} retentionMs={1}")
