@@ -158,6 +158,36 @@ public class MirrorSourceConnectorTest {
     }
 
     @Test
+    public void testWarnsOnceIfTopicIsNotReplicatedBecauseOfSourceAlias() throws Exception {
+        MirrorSourceConnector connector = spy(new MirrorSourceConnector(new SourceAndTarget("source", "target"),
+            new DefaultReplicationPolicy(), topic -> !topic.equals("source.excluded"), getConfigPropertyFilter()));
+        Set<String> sourceTopics = new HashSet<>(Set.of("topic1", "other.topic1", "target.topic1",
+            "source.topic1", "other.source.topic1", "source.excluded", "source.checkpoints.internal"));
+        doReturn(sourceTopics).when(connector).listTopics(any());
+        doReturn(List.of()).when(connector).describeTopics(any(), any());
+
+        try (LogCaptureAppender connectorLogs = LogCaptureAppender.createAndRegister(MirrorSourceConnector.class)) {
+            connector.findSourceTopicPartitions();
+            connector.findSourceTopicPartitions();
+            assertEquals(Set.of(sourceAliasWarning("source.topic1"), sourceAliasWarning("other.source.topic1")),
+                Set.copyOf(connectorLogs.getMessages(Level.WARN)));
+            assertEquals(2, connectorLogs.getMessages(Level.WARN).size(), "Should warn only once for each topic");
+
+            sourceTopics.add("source.topic2");
+            connector.findSourceTopicPartitions();
+            assertEquals(3, connectorLogs.getMessages(Level.WARN).size());
+            assertTrue(connectorLogs.getMessages(Level.WARN).contains(sourceAliasWarning("source.topic2")));
+        }
+
+        verify(connector, times(3)).describeTopics(any(), eq(Set.of("topic1", "other.topic1")));
+    }
+
+    private static String sourceAliasWarning(String topic) {
+        return "Topic " + topic + " is not replicated from source to target. Its name contains the alias of the " +
+            "source cluster, so it is treated as a replication cycle.";
+    }
+
+    @Test
     public void testIdentityReplication() {
         MirrorSourceConnector connector = new MirrorSourceConnector(new SourceAndTarget("source", "target"),
             new IdentityReplicationPolicy(), x -> true, getConfigPropertyFilter());
