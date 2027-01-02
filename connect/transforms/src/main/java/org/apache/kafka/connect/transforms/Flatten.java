@@ -111,7 +111,7 @@ public abstract class Flatten<R extends ConnectRecord<R>> implements Transformat
             final String fieldName = fieldName(fieldNamePrefix, entry.getKey());
             Object value = entry.getValue();
             if (value == null) {
-                newRecord.put(fieldName(fieldNamePrefix, entry.getKey()), null);
+                putField(newRecord, fieldName, null);
                 continue;
             }
 
@@ -131,7 +131,7 @@ public abstract class Flatten<R extends ConnectRecord<R>> implements Transformat
                 case STRING:
                 case BYTES:
                 case ARRAY:
-                    newRecord.put(fieldName(fieldNamePrefix, entry.getKey()), entry.getValue());
+                    putField(newRecord, fieldName, value);
                     break;
                 case MAP:
                     final Map<String, Object> fieldValue = requireMap(entry.getValue(), PURPOSE);
@@ -142,6 +142,13 @@ public abstract class Flatten<R extends ConnectRecord<R>> implements Transformat
                             + " for record without schemas (for field " + fieldName + ").");
             }
         }
+    }
+
+    private static void putField(Map<String, Object> record, String fieldName, Object value) {
+        if (record.containsKey(fieldName)) {
+            throw new DataException("Duplicate flattened field: " + fieldName);
+        }
+        record.put(fieldName, value);
     }
 
     private R applyWithSchema(R record) {
