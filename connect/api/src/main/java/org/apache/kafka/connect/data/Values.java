@@ -1009,11 +1009,9 @@ public class Values {
             double dValue = decimal.doubleValue();
             if (exactDecimal != null) {
                 return exactDecimal;
-            } else if (fValue != Float.NEGATIVE_INFINITY && fValue != Float.POSITIVE_INFINITY
-                    && decimal.scale() != 0) {
+            } else if (decimal.scale() != 0 && Float.isFinite(fValue) && fValue != 0.0f) {
                 return new SchemaAndValue(Schema.FLOAT32_SCHEMA, fValue);
-            } else if (dValue != Double.NEGATIVE_INFINITY && dValue != Double.POSITIVE_INFINITY
-                    && decimal.scale() != 0) {
+            } else if (decimal.scale() != 0 && Double.isFinite(dValue) && dValue != 0.0d) {
                 return new SchemaAndValue(Schema.FLOAT64_SCHEMA, dValue);
             } else {
                 Schema schema = Decimal.schema(decimal.scale());

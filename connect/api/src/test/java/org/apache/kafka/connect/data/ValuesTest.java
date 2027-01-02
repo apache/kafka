@@ -1180,6 +1180,17 @@ public class ValuesTest {
     }
 
     @Test
+    public void shouldParseSmallNonzeroNumbersWithoutUnderflow() {
+        assertEquals(new SchemaAndValue(Schema.INT8_SCHEMA, (byte) 0), Values.parseString("0.0"));
+        assertEquals(new SchemaAndValue(Schema.FLOAT32_SCHEMA, Float.MIN_VALUE),
+                Values.parseString(Float.toString(Float.MIN_VALUE)));
+        assertEquals(new SchemaAndValue(Schema.FLOAT64_SCHEMA, 1e-50), Values.parseString("1e-50"));
+        assertEquals(new SchemaAndValue(Schema.FLOAT64_SCHEMA, -Double.MIN_VALUE),
+                Values.parseString(Double.toString(-Double.MIN_VALUE)));
+        assertEquals(new SchemaAndValue(Decimal.schema(400), new BigDecimal("-1e-400")), Values.parseString("-1e-400"));
+    }
+
+    @Test
     public void avoidCpuAndMemoryIssuesConvertingExtremeBigDecimals() {
         String parsingBig = "1e+100000000"; // new BigDecimal().setScale(0, RoundingMode.FLOOR) takes around two minutes and uses 3GB;
         BigDecimal valueBig = new BigDecimal(parsingBig);
@@ -1187,7 +1198,7 @@ public class ValuesTest {
 
         String parsingSmall = "1e-100000000";
         BigDecimal valueSmall = new BigDecimal(parsingSmall);
-        assertEquals(new SchemaAndValue(Schema.FLOAT32_SCHEMA, (float) valueSmall.doubleValue()), Values.parseString(parsingSmall), "parsing number that's too big, strictly this should return a bigdecimal");
+        assertEquals(new SchemaAndValue(Decimal.schema(valueSmall.scale()), valueSmall), Values.parseString(parsingSmall));
     }
 
     protected void assertParsed(String input) {
