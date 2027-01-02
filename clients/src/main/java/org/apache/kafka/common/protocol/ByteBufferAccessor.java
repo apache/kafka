@@ -75,12 +75,10 @@ public class ByteBufferAccessor implements Readable, Writable {
         if (length < 0) {
             throw new RuntimeException("Error reading byte buffer of " + length + " byte(s): length cannot be negative");
         }
-        ByteBuffer res = buf.slice();
-        res.limit(length);
-
+        // Slice the limited view so clear() cannot expose subsequent fields.
+        ByteBuffer result = buf.slice().limit(length).slice();
         buf.position(buf.position() + length);
-
-        return res;
+        return result;
     }
 
     @Override

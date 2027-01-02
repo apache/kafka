@@ -290,6 +290,15 @@ public final class FieldSpec {
      */
     String fieldDefault(HeaderGenerator headerGenerator,
                         StructRegistry structRegistry) {
+        String defaultValue = computeFieldDefault(headerGenerator, structRegistry);
+        if (defaultValue.equals("null")) {
+            validateNullDefault();
+        }
+        return defaultValue;
+    }
+
+    private String computeFieldDefault(HeaderGenerator headerGenerator,
+                                       StructRegistry structRegistry) {
         if (type instanceof FieldType.BoolFieldType) {
             if (fieldDefault.isEmpty()) {
                 return "false";
@@ -426,14 +435,12 @@ public final class FieldSpec {
             }
         } else if (type instanceof FieldType.StringFieldType) {
             if (fieldDefault.equals("null")) {
-                validateNullDefault();
                 return "null";
             } else {
                 return "\"" + fieldDefault + "\"";
             }
         } else if (type.isBytes()) {
             if (fieldDefault.equals("null")) {
-                validateNullDefault();
                 return "null";
             } else if (!fieldDefault.isEmpty()) {
                 throw new RuntimeException("Invalid default for bytes field " +
@@ -448,10 +455,13 @@ public final class FieldSpec {
                 return "Bytes.EMPTY";
             }
         } else if (type.isRecords()) {
-            return "null";
+            if (nullableVersions().contains(versions)) {
+                return "null";
+            }
+            headerGenerator.addImport(MessageGenerator.MEMORY_RECORDS_CLASS);
+            return "MemoryRecords.EMPTY";
         } else if (type.isStruct()) {
             if (fieldDefault.equals("null")) {
-                validateNullDefault();
                 return "null";
             } else if (!fieldDefault.isEmpty()) {
                 throw new RuntimeException("Invalid default for struct field " +
@@ -461,7 +471,6 @@ public final class FieldSpec {
             return "new " + type + "()";
         } else if (type.isArray()) {
             if (fieldDefault.equals("null")) {
-                validateNullDefault();
                 return "null";
             } else if (!fieldDefault.isEmpty()) {
                 throw new RuntimeException("Invalid default for array field " +
@@ -616,7 +625,7 @@ public final class FieldSpec {
                         fieldPrefix, camelCaseName(), fieldPrefix, camelCaseName());
                 }
             }
-        } else if (type().isString() || type().isStruct() || type() instanceof FieldType.UUIDFieldType) {
+        } else if (type().isString() || type().isStruct() || type().isRecords() || type() instanceof FieldType.UUIDFieldType) {
             if (fieldDefault.equals("null")) {
                 buffer.printf("if (%s%s != null) {%n", fieldPrefix, camelCaseName());
             } else if (nullableVersions.empty()) {

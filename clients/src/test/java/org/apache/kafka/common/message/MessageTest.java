@@ -54,6 +54,7 @@ import org.apache.kafka.common.protocol.Message;
 import org.apache.kafka.common.protocol.MessageUtil;
 import org.apache.kafka.common.protocol.ObjectSerializationCache;
 import org.apache.kafka.common.protocol.types.RawTaggedField;
+import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.utils.annotation.ApiKeyVersionsSource;
 import org.apache.kafka.common.utils.internals.ByteUtils;
 
@@ -62,6 +63,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Method;
@@ -75,6 +77,7 @@ import java.util.function.Supplier;
 import static java.util.Collections.singletonList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -816,6 +819,42 @@ public final class MessageTest {
         verifyWriteSucceeds((short) 7,
                 new FetchRequestData().setForgottenTopicsData(singletonList(
                         new FetchRequestData.ForgottenTopic().setTopic("foo"))));
+    }
+
+    @Test
+    public void testDefaultRecordValues() {
+        assertEquals(MemoryRecords.EMPTY, new FetchSnapshotResponseData.PartitionSnapshot().unalignedRecords());
+        assertEquals(MemoryRecords.EMPTY, new ShareFetchResponseData.PartitionData().records());
+        assertNull(new ProduceRequestData.PartitionProduceData().records());
+        assertNull(new FetchResponseData.PartitionData().records());
+        assertEquals(MemoryRecords.EMPTY, new AllTypeMessageData().myRecords());
+        assertNull(new AllTypeMessageData().myNullableRecords());
+    }
+
+    private static List<Message> messagesWithRecords() {
+        return List.of(
+            new FetchSnapshotResponseData.PartitionSnapshot(),
+            new ShareFetchResponseData.PartitionData(),
+            new ProduceRequestData.PartitionProduceData(),
+            new ProduceRequestData.PartitionProduceData().setRecords(MemoryRecords.EMPTY),
+            new FetchResponseData.PartitionData(),
+            new FetchResponseData.PartitionData().setRecords(MemoryRecords.EMPTY),
+            new AllTypeMessageData()
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("messagesWithRecords")
+    public void testRecordsRoundTrip(Message message) throws Exception {
+        testAllMessageRoundTrips(message);
+    }
+
+    @Test
+    public void testDuplicatePreservesDefaultRecords() {
+        // A copied empty record set must still count as the default when the field is absent in a version.
+        AllTypeMessageData copy = new AllTypeMessageData().duplicate();
+        verifyWriteSucceeds((short) 0, copy);
+        verifyWriteSucceeds((short) 1, copy);
     }
 
     @Test
