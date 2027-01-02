@@ -299,6 +299,7 @@ public class MetadataQuorumCommandUnitTest {
                 assertEquals(0, MetadataQuorumCommand.mainNoExit("--bootstrap-server", "localhost:9092",
                     "add-controller",
                     "--controller-id", "5",
+                    "--cluster-id", CLUSTER_ID,
                     "--dry-run"))).split("\n"));
         assertTrue(outputs.contains("DRY RUN of adding KRaft controller 5"),
             "Failed to find expected output in stdout: " + outputs);
@@ -318,6 +319,7 @@ public class MetadataQuorumCommandUnitTest {
                         "--command-config", propsFile.getAbsolutePath(),
                         "add-controller",
                         "--controller-id", "7",
+                        "--cluster-id", CLUSTER_ID,
                         "--dry-run"))).split("\n"));
             assertEquals(List.of("DRY RUN of adding KRaft controller 7"), outputs);
         }
@@ -330,11 +332,30 @@ public class MetadataQuorumCommandUnitTest {
                 assertEquals(0, MetadataQuorumCommand.mainNoExit("--bootstrap-server", "localhost:9092",
                     "remove-controller",
                     "--controller-id", "3",
+                    "--cluster-id", CLUSTER_ID,
                     "--dry-run"))).split("\n"));
         assertTrue(outputs.contains("DRY RUN of removing KRaft controller 3"),
             "Failed to find expected output in stdout: " + outputs);
     }
 
+    @Test
+    public void testAddControllerByIdWithoutClusterIdFails() {
+        TerseException e = assertThrows(TerseException.class,
+            () -> MetadataQuorumCommand.handleAddControllerById(mock(Admin.class), true, 5, null));
+        assertEquals("--cluster-id is required when adding a controller with --controller-id.",
+            e.getMessage());
+    }
+
+    @Test
+    public void testRemoveControllerWithoutDirectoryIdAndClusterIdFails() {
+        TerseException e = assertThrows(TerseException.class,
+            () -> MetadataQuorumCommand.handleRemoveController(mock(Admin.class), 3,
+                null, null, true, false));
+        assertEquals("--cluster-id is required when removing a controller without " +
+            "--controller-directory-id.", e.getMessage());
+    }
+
+    private static final String CLUSTER_ID = "test-cluster-id";
     private static final int REMOVE_CONTROLLER_ID = 2;
     private static final String REMOVE_DIRECTORY_ID_STRING = "_KWDkTahTVaiVVVTaugNew";
     private static final Uuid REMOVE_DIRECTORY_ID = Uuid.fromString(REMOVE_DIRECTORY_ID_STRING);
@@ -405,11 +426,13 @@ public class MetadataQuorumCommandUnitTest {
         when(removeResult.all()).thenReturn(failedFuture(new UnsupportedProtocolFieldException(
             "zero voterDirectoryId", "REMOVE_RAFT_VOTER", 0, 1)));
         when(admin.removeRaftVoter(REMOVE_CONTROLLER_ID,
-            new RemoveRaftVoterOptions().setVoterDirectoryId(Optional.of(Uuid.ZERO_UUID))))
+            new RemoveRaftVoterOptions()
+                .setClusterId(Optional.of(CLUSTER_ID))
+                .setVoterDirectoryId(Optional.of(Uuid.ZERO_UUID))))
             .thenReturn(removeResult);
         TerseException e = assertThrows(TerseException.class,
             () -> MetadataQuorumCommand.handleRemoveController(admin, REMOVE_CONTROLLER_ID,
-                null, null, false, true));
+                null, CLUSTER_ID, false, true));
         assertTrue(e.getMessage().contains("Specify --controller-directory-id and retry"),
             "Expected --controller-directory-id hint; got: " + e.getMessage());
         assertFalse(e.getMessage().contains(".."), "Unexpected \"..\"; got: " + e.getMessage());
@@ -423,9 +446,10 @@ public class MetadataQuorumCommandUnitTest {
         AddRaftVoterResult addResult = mock(AddRaftVoterResult.class);
         when(addResult.all()).thenReturn(failedFuture(new UnsupportedProtocolFieldException(
             "zero voterDirectoryId", "ADD_RAFT_VOTER", 1, 2)));
-        when(admin.addRaftVoter(5, new AddRaftVoterOptions())).thenReturn(addResult);
+        when(admin.addRaftVoter(5, new AddRaftVoterOptions().setClusterId(Optional.of(CLUSTER_ID))))
+            .thenReturn(addResult);
         TerseException e = assertThrows(TerseException.class,
-            () -> MetadataQuorumCommand.handleAddControllerById(admin, false, 5, null));
+            () -> MetadataQuorumCommand.handleAddControllerById(admin, false, 5, CLUSTER_ID));
         assertTrue(e.getMessage().contains("Retry without --controller-id"),
             "Expected --controller-id hint; got: " + e.getMessage());
         assertFalse(e.getMessage().contains(".."), "Unexpected \"..\"; got: " + e.getMessage());

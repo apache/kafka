@@ -223,7 +223,8 @@ class MetadataQuorumCommandTest {
                 assertEquals(0, MetadataQuorumCommand.mainNoExit(
                     "--bootstrap-controller", cluster.bootstrapControllers(),
                     "add-controller",
-                    "--controller-id", String.valueOf(addedControllerId)
+                    "--controller-id", String.valueOf(addedControllerId),
+                    "--cluster-id", cluster.clusterId()
                 ))
             );
             assertTrue(addOutput.contains("Added KRaft controller " + addedControllerId),
@@ -241,7 +242,8 @@ class MetadataQuorumCommandTest {
             assertEquals(0, MetadataQuorumCommand.mainNoExit(
                 "--bootstrap-controller", cluster.bootstrapControllers(),
                 "remove-controller",
-                "--controller-id", String.valueOf(addedControllerId)
+                "--controller-id", String.valueOf(addedControllerId),
+                "--cluster-id", cluster.clusterId()
             ))
         );
         assertTrue(removeOutput.contains("Removed KRaft controller " + addedControllerId),
@@ -254,58 +256,6 @@ class MetadataQuorumCommandTest {
                 assertTrue(info.observers().stream().anyMatch(o -> o.replicaId() == addedControllerId),
                     "Controller " + addedControllerId + " has not yet transitioned to observer state");
             });
-        }
-    }
-
-    @ClusterTest(types = {Type.KRAFT}, controllers = 2, standalone = true)
-    public void testAddAndRemoveControllerByIdWithClusterId(ClusterInstance cluster) throws Exception {
-        AtomicInteger controllerId = new AtomicInteger();
-        try (Admin admin = cluster.admin(Map.of(), true)) {
-            TestUtils.retryOnExceptionWithTimeout(30_000, () -> {
-                QuorumInfo info = admin.describeMetadataQuorum().quorumInfo().get();
-                controllerId.set(info.observers().stream()
-                    .mapToInt(QuorumInfo.ReplicaState::replicaId)
-                    .filter(cluster.controllerIds()::contains)
-                    .findFirst()
-                    .orElseThrow(() -> new AssertionError("No controller observer found in quorum info " + info)));
-            });
-        }
-
-        int addedControllerId = controllerId.get();
-        // Retry until the leader has seen the controller's registration, from which it derives
-        // the endpoints.
-        TestUtils.retryOnExceptionWithTimeout(30_000, 1_000, () -> {
-            String addOutput = ToolsTestUtils.captureStandardOut(() ->
-                assertEquals(0, MetadataQuorumCommand.mainNoExit(
-                    "--bootstrap-controller", cluster.bootstrapControllers(),
-                    "add-controller",
-                    "--controller-id", String.valueOf(addedControllerId),
-                    "--cluster-id", cluster.clusterId()
-                ))
-            );
-            assertTrue(addOutput.contains("Added KRaft controller " + addedControllerId),
-                "Expected output to contain 'Added KRaft controller " + addedControllerId + "' but was: " + addOutput);
-        });
-
-        try (Admin admin = cluster.admin(Map.of(), true)) {
-            TestUtils.retryOnExceptionWithTimeout(30_000, () ->
-                assertEquals(2, admin.describeMetadataQuorum().quorumInfo().get().voters().size()));
-        }
-
-        String removeOutput = ToolsTestUtils.captureStandardOut(() ->
-            assertEquals(0, MetadataQuorumCommand.mainNoExit(
-                "--bootstrap-controller", cluster.bootstrapControllers(),
-                "remove-controller",
-                "--controller-id", String.valueOf(addedControllerId),
-                "--cluster-id", cluster.clusterId()
-            ))
-        );
-        assertTrue(removeOutput.contains("Removed KRaft controller " + addedControllerId),
-            "Expected output to contain 'Removed KRaft controller " + addedControllerId + "' but was: " + removeOutput);
-
-        try (Admin admin = cluster.admin(Map.of(), true)) {
-            TestUtils.retryOnExceptionWithTimeout(30_000, () ->
-                assertEquals(1, admin.describeMetadataQuorum().quorumInfo().get().voters().size()));
         }
     }
 

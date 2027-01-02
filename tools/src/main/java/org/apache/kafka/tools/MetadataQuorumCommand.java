@@ -369,7 +369,9 @@ public class MetadataQuorumCommand {
         addControllerParser
             .addArgument("--cluster-id")
             .help("The ID of the cluster to add the controller to. If provided, the command " +
-                "fails if it doesn't match the ID of the cluster the command connects to.")
+                "fails if it doesn't match the ID of the cluster the command connects to. " +
+                "Required with --controller-id, since a node ID alone doesn't identify the " +
+                "cluster the controller belongs to.")
             .action(Arguments.store());
 
         addControllerParser
@@ -464,6 +466,9 @@ public class MetadataQuorumCommand {
         if (controllerId < 0) {
             throw new TerseException("Invalid negative --controller-id: " + controllerId);
         }
+        if (clusterId == null) {
+            throw new TerseException("--cluster-id is required when adding a controller with --controller-id.");
+        }
         if (!dryRun) {
             try {
                 admin.addRaftVoter(controllerId,
@@ -550,7 +555,9 @@ public class MetadataQuorumCommand {
         removeControllerParser
             .addArgument("--cluster-id")
             .help("The ID of the cluster to remove the controller from. If provided, the command " +
-                "fails if it doesn't match the ID of the cluster the command connects to.")
+                "fails if it doesn't match the ID of the cluster the command connects to. " +
+                "Required without --controller-directory-id, since a node ID alone doesn't " +
+                "identify the cluster the controller belongs to.")
             .action(Arguments.store());
 
         removeControllerParser
@@ -576,6 +583,9 @@ public class MetadataQuorumCommand {
             throw new TerseException("Invalid negative --controller-id: " + controllerId);
         }
         Uuid directoryId = parseControllerDirectoryId(controllerDirectoryIdString);
+        if (directoryId.equals(Uuid.ZERO_UUID) && clusterId == null) {
+            throw new TerseException("--cluster-id is required when removing a controller without --controller-directory-id.");
+        }
         if (!dryRun) {
             removeRaftVoter(admin, controllerId, directoryId, clusterId, unregister);
         }

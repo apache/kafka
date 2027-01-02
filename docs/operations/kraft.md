@@ -218,10 +218,10 @@ The `--command-config` needs to point to the to-be-added controller's configurat
 
 Be sure that the `controller.quorum.bootstrap.servers` property in the specified `--command-config` file contains at least one controller currently in the quorum.
 
-Since Kafka 4.5, a controller can also be added by its node ID only, using the `--controller-id` flag, e.g.:
+Since Kafka 4.5, a controller can also be added by its node ID only, using the `--controller-id` flag. Since a node ID alone doesn't identify the cluster the controller belongs to, `--cluster-id` is required in this case, and the command fails if it doesn't match the ID of the cluster the command connects to, e.g.:
 
 ```bash
-$ bin/kafka-metadata-quorum.sh --bootstrap-controller localhost:9093 add-controller --controller-id <id>
+$ bin/kafka-metadata-quorum.sh --bootstrap-controller localhost:9093 add-controller --controller-id <id> --cluster-id <cluster-id>
 ```
 
 In this case `--command-config` is only needed for configs passed to the Admin Client, like the authentication configuration. Note that:
@@ -251,18 +251,18 @@ To remove a KRaft voter and then unregister that controller from the cluster, pa
 $ bin/kafka-metadata-quorum.sh --bootstrap-server localhost:9092 remove-controller --controller-id <id> --controller-directory-id <directory-id> --unregister
 ```
 
-Since Kafka 4.5, `--controller-directory-id` is optional. If it is omitted, the active controller derives the directory ID from the current voter set: 
+Since Kafka 4.5, `--controller-directory-id` is optional. If it is omitted, the active controller derives the directory ID from the current voter set. In this case `--cluster-id` is required, and the command fails if it doesn't match the ID of the cluster the command connects to: 
 
 ```bash
-$ bin/kafka-metadata-quorum.sh --bootstrap-controller localhost:9093 remove-controller --controller-id <id>
+$ bin/kafka-metadata-quorum.sh --bootstrap-controller localhost:9093 remove-controller --controller-id <id> --cluster-id <cluster-id>
 ```
 
 Note that removing a controller without its directory ID is not idempotent: running the same command again may remove a different replica with the same node ID, e.g. after the controller was added back with a new log directory. To make sure the intended controller is removed, specify `--controller-directory-id`. The brokers or controllers the command connects to must also be running Kafka 4.5 or later. Otherwise the command fails and asks you to specify `--controller-directory-id`.
 
-Since Kafka 4.5, both `add-controller` and `remove-controller` also accept `--cluster-id`. If it is provided, the command fails if it doesn't match the ID of the cluster the command connects to. This protects against running the command against the wrong cluster, which is easier to do when only the node ID is specified, e.g.:
+Since Kafka 4.5, both `add-controller` and `remove-controller` also accept `--cluster-id` when the directory ID is specified. If it is provided, the command fails if it doesn't match the ID of the cluster the command connects to, which protects against running the command against the wrong cluster, e.g.:
 
 ```bash
-$ bin/kafka-metadata-quorum.sh --bootstrap-controller localhost:9093 remove-controller --controller-id <id> --cluster-id <cluster-id>
+$ bin/kafka-metadata-quorum.sh --bootstrap-controller localhost:9093 remove-controller --controller-id <id> --controller-directory-id <directory-id> --cluster-id <cluster-id>
 ```
 
 ### Unregister Controller

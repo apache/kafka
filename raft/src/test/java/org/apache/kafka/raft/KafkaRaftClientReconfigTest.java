@@ -326,15 +326,32 @@ public class KafkaRaftClientReconfigTest {
         assertTrue(context.client.quorum().isVoter(follower));
     }
 
-    @Test
-    public void testAddVoter() throws Exception {
+    @ParameterizedTest
+    @CsvSource({
+        "KIP_853_PROTOCOL, false, false",
+        "KIP_1141_PROTOCOL, false, false",
+        "KIP_1141_PROTOCOL, true, false",
+        "KIP_1141_PROTOCOL, false, true",
+        "KIP_1141_PROTOCOL, true, true"
+    })
+    public void testAddVoter(
+        RaftProtocol raftProtocol,
+        boolean omitDirectoryId,
+        boolean omitEndpoints
+    ) throws Exception {
         ReplicaKey local = replicaKey(randomReplicaId(), true);
         ReplicaKey follower = replicaKey(local.id() + 1, true);
 
         VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower));
 
         RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
-            .withKip853Rpc(true)
+            .withRaftProtocol(raftProtocol)
+            .withNodeEndpointProvider(nodeId -> Endpoints.fromInetSocketAddresses(
+                Map.of(
+                    MockNetworkChannel.LISTENER_NAME,
+                    InetSocketAddress.createUnresolved("localhost", 9990 + nodeId)
+                )
+            ))
             .withBootstrapSnapshot(Optional.of(voters))
             .withUnknownLeader(3)
             .build();
@@ -357,59 +374,6 @@ public class KafkaRaftClientReconfigTest {
         assertEquals(Set.of(local.id(), follower.id()), context.client.latestVoterSet().voterIds());
 
         // Attempt to add new voter to the quorum
-        context.deliverRequest(context.addVoterRequest(Integer.MAX_VALUE, newVoter, newListeners));
-        completeApiVersions(context, newVoter, newAddress);
-
-        // Handle the API_VERSIONS response
-        context.poll();
-        // Append new VotersRecord to log
-        context.poll();
-
-        assertEquals(
-            Set.of(local.id(), follower.id(), newVoter.id()),
-            context.client.latestVoterSet().voterIds()
-        );
-
-        commitNewVoterSetForAddVoter(context, local, follower, newVoter, epoch);
-
-        // Expect reply for AddVoter request
-        context.pollUntilResponse();
-        context.assertSentAddVoterResponse(Errors.NONE);
-    }
-
-    @ParameterizedTest
-    @CsvSource({"true, true", "true, false", "false, true", "false, false"})
-    public void testAddVoterDerivesMissingDirectoryIdAndEndpoints(
-        boolean omitDirectoryId,
-        boolean omitEndpoints
-    ) throws Exception {
-        ReplicaKey local = replicaKey(randomReplicaId(), true);
-        ReplicaKey follower = replicaKey(local.id() + 1, true);
-        VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower));
-        ReplicaKey newVoter = replicaKey(local.id() + 2, true);
-        InetSocketAddress newAddress = InetSocketAddress.createUnresolved(
-            "localhost",
-            9990 + newVoter.id()
-        );
-        Endpoints newListeners = Endpoints.fromInetSocketAddresses(
-            Map.of(MockNetworkChannel.LISTENER_NAME, newAddress)
-        );
-
-        RaftClientTestContext context = new RaftClientTestContext.Builder(
-            local.id(),
-            local.directoryId().get()
-        )
-            .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
-            .withBootstrapSnapshot(Optional.of(voters))
-            .withNodeEndpointProvider(nodeId -> newListeners)
-            .withUnknownLeader(3)
-            .build();
-
-        context.unattachedToLeader();
-        int epoch = context.currentEpoch();
-
-        prepareLeaderToReceiveAddVoter(context, epoch, local, follower, newVoter);
-
         context.deliverRequest(
             context.addVoterRequest(
                 Integer.MAX_VALUE,
@@ -421,9 +385,14 @@ public class KafkaRaftClientReconfigTest {
         completeApiVersions(context, newVoter, newAddress);
 
         // Handle the API_VERSIONS response
-        context.client.poll();
+        context.poll();
         // Append new VotersRecord to log
-        context.client.poll();
+        context.poll();
+
+        assertEquals(
+            Set.of(local.id(), follower.id(), newVoter.id()),
+            context.client.latestVoterSet().voterIds()
+        );
 
         commitNewVoterSetForAddVoter(context, local, follower, newVoter, epoch);
 
@@ -1638,8 +1607,16 @@ public class KafkaRaftClientReconfigTest {
         context.assertSentAddVoterResponse(Errors.INVALID_REQUEST);
     }
 
-    @Test
-    public void testRemoveVoter() throws Exception {
+    @ParameterizedTest
+    @CsvSource({
+        "KIP_853_PROTOCOL, false",
+        "KIP_1141_PROTOCOL, false",
+        "KIP_1141_PROTOCOL, true"
+    })
+    public void testRemoveVoter(
+        RaftProtocol raftProtocol,
+        boolean omitDirectoryId
+    ) throws Exception {
         ReplicaKey local = replicaKey(randomReplicaId(), true);
         ReplicaKey follower1 = replicaKey(local.id() + 1, true);
         ReplicaKey follower2 = replicaKey(local.id() + 2, true);
@@ -1647,7 +1624,7 @@ public class KafkaRaftClientReconfigTest {
         VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower1, follower2));
 
         RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
-            .withKip853Rpc(true)
+            .withRaftProtocol(raftProtocol)
             .withBootstrapSnapshot(Optional.of(voters))
             .withUnknownLeader(3)
             .build();
@@ -1667,7 +1644,11 @@ public class KafkaRaftClientReconfigTest {
         context.assertSentFetchPartitionResponse(Errors.NONE, epoch, OptionalInt.of(local.id()));
 
         // Attempt to remove follower2
-        context.deliverRequest(context.removeVoterRequest(follower2));
+        context.deliverRequest(
+            context.removeVoterRequest(
+                omitDirectoryId ? ReplicaKey.of(follower2.id(), Uuid.ZERO_UUID) : follower2
+            )
+        );
 
         // Handle the remove voter request
         context.poll();
@@ -1691,9 +1672,8 @@ public class KafkaRaftClientReconfigTest {
         context.assertSentRemoveVoterResponse(Errors.NONE);
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    public void testRemoveVoterDerivesDirectoryId(boolean omitDirectoryId) throws Exception {
+    @Test
+    void testRemoveVoterWithMissingDirectoryId() throws Exception {
         ReplicaKey local = replicaKey(randomReplicaId(), true);
         ReplicaKey follower1 = replicaKey(local.id() + 1, true);
         ReplicaKey follower2 = replicaKey(local.id() + 2, true);
@@ -1704,7 +1684,7 @@ public class KafkaRaftClientReconfigTest {
             local.id(),
             local.directoryId().get()
         )
-            .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
+            .withRaftProtocol(RaftProtocol.KIP_853_PROTOCOL)
             .withBootstrapSnapshot(Optional.of(voters))
             .withUnknownLeader(3)
             .build();
@@ -1719,32 +1699,13 @@ public class KafkaRaftClientReconfigTest {
         context.pollUntilResponse();
         context.assertSentFetchPartitionResponse(Errors.NONE, epoch, OptionalInt.of(local.id()));
 
-        // Attempt to remove follower2
+        // Attempt to remove follower2 without its directory ID
         context.deliverRequest(
-            context.removeVoterRequest(
-                omitDirectoryId ? ReplicaKey.of(follower2.id(), Uuid.ZERO_UUID) : follower2
-            )
-        );
-
-
-        // Handle the remove voter request
-        context.client.poll();
-        // Append the VotersRecord to the log
-        context.client.poll();
-
-        // follower2 should not be a voter in the latest voter set
-        assertFalse(context.client.quorum().isVoter(follower2));
-
-        // Send a FETCH to increase the HWM and commit the new voter set
-        context.deliverRequest(
-            context.fetchRequest(epoch, follower1, context.log.endOffset().offset(), epoch, 0)
+            context.removeVoterRequest(ReplicaKey.of(follower2.id(), Uuid.ZERO_UUID))
         );
         context.pollUntilResponse();
-        context.assertSentFetchPartitionResponse(Errors.NONE, epoch, OptionalInt.of(local.id()));
-
-        // Expect reply for RemoveVoter request
-        context.pollUntilResponse();
-        context.assertSentRemoveVoterResponse(Errors.NONE);
+        context.assertSentRemoveVoterResponse(Errors.INVALID_REQUEST);
+        assertTrue(context.client.quorum().isVoter(follower2));
     }
 
     @Test
