@@ -19,6 +19,7 @@ KAFKA_CONSOLE_CONSUMER="fixtures/kafka/bin/kafka-console-consumer.sh"
 KAFKA_CONSOLE_SHARE_CONSUMER="fixtures/kafka/bin/kafka-console-share-consumer.sh"
 KAFKA_CONFIGS="fixtures/kafka/bin/kafka-configs.sh"
 KAFKA_RUN_CLASS="fixtures/kafka/bin/kafka-run-class.sh"
+KAFKA_PRODUCER_PERF_TEST="fixtures/kafka/bin/kafka-producer-perf-test.sh"
 
 COMBINED_MODE_COMPOSE="fixtures/mode/combined/docker-compose.yml"
 ISOLATED_MODE_COMPOSE="fixtures/mode/isolated/docker-compose.yml"
@@ -38,6 +39,10 @@ SHARE_GROUP_PROTOCOL_TESTS="Share Group Protocol Tests"
 SHARE_GROUP_PROTOCOL_TOPIC="test-topic-share-group-protocol"
 SHARE_GROUP_PROTOCOL_GROUP_ID="docker-sanity-share-group"
 SHARE_GROUP_CONFIG_TIMEOUT_SECONDS=20
+
+TRANSACTION_TESTS="Transaction Tests"
+TRANSACTION_TOPIC="test-topic-transaction"
+TRANSACTIONAL_ID="docker-sanity-transactional-id"
 
 SSL_FLOW_TESTS="SSL Flow Tests"
 SSL_CLIENT_CONFIG="fixtures/secrets/client-ssl.properties"
@@ -67,6 +72,7 @@ BROKER_METRICS_ERROR_PREFIX="BROKER_METRICS_ERR"
 COMPRESSION_ERROR_PREFIX="COMPRESSION_ERR"
 CONSUMER_GROUP_PROTOCOL_ERROR_PREFIX="CONSUMER_GROUP_PROTOCOL_ERR"
 SHARE_GROUP_PROTOCOL_ERROR_PREFIX="SHARE_GROUP_PROTOCOL_ERR"
+TRANSACTION_ERROR_PREFIX="TRANSACTION_ERR"
 
 PLAINTEXT_FLOW_TESTS="PLAINTEXT Flow Tests"
 PLAINTEXT_TOPIC="test-topic-plaintext"

@@ -370,12 +370,40 @@ class DockerSanityTestDefaultMode(DockerSanityTest):
             errors.append(constants.PLAINTEXT_ERROR_PREFIX + str(e))
         return errors
 
+    def transaction_flow(self):
+        print(f"Running {constants.TRANSACTION_TESTS}")
+        errors = []
+        bootstrap_config = ["--bootstrap-server", "localhost:9092"]
+        topic = constants.TRANSACTION_TOPIC
+        try:
+            self.assertTrue(self.create_topic(topic, bootstrap_config))
+            command = [f"{self.FIXTURES_DIR}/{constants.KAFKA_PRODUCER_PERF_TEST}", "--topic", topic, "--transactional-id", constants.TRANSACTIONAL_ID, "--num-records", "1", "--payload-monotonic", "--throughput", "-1"]
+            command.extend(bootstrap_config)
+            subprocess.run(command, check=True)
+
+            message = self.consume_message(topic, bootstrap_config + ["--isolation-level", "read_committed"])
+            self.assertEqual(message, "null:0")
+        except (AssertionError, subprocess.CalledProcessError) as e:
+            errors.append(f"{constants.TRANSACTION_ERROR_PREFIX} {e}")
+
+        return errors
+
     def execute(self):
         total_errors = []
         try:
             total_errors.extend(self.plaintext_flow())
         except Exception as e:
             print(constants.PLAINTEXT_ERROR_PREFIX, str(e))
+            total_errors.append(str(e))
+        try:
+            total_errors.extend(self.transaction_flow())
+        except Exception as e:
+            print(constants.TRANSACTION_ERROR_PREFIX, str(e))
+            total_errors.append(str(e))
+        try:
+            total_errors.extend(self.share_group_protocol_flow())
+        except Exception as e:
+            print(constants.SHARE_GROUP_PROTOCOL_ERROR_PREFIX, str(e))
             total_errors.append(str(e))
         try:
             total_errors.extend(self.broker_restart_flow())
