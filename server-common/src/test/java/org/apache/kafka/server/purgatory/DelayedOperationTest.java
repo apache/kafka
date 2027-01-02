@@ -179,6 +179,48 @@ public class DelayedOperationTest {
     }
 
     @Test
+    public void testCheckAndCompleteAllChecksEachOperationOnce() {
+        AtomicInteger r1Checks = new AtomicInteger();
+        MockDelayedOperation r1 = new MockDelayedOperation(100000L) {
+            @Override
+            public boolean tryComplete() {
+                r1Checks.incrementAndGet();
+                return super.tryComplete();
+            }
+        };
+        MockDelayedOperation r2 = new MockDelayedOperation(100000L);
+        MockDelayedOperation r3 = new MockDelayedOperation(100000L);
+        purgatory.tryCompleteElseWatch(r1, List.of(test1, test2, test3));
+        purgatory.tryCompleteElseWatch(r2, List.of(test2));
+        purgatory.tryCompleteElseWatch(r3, List.of(test3));
+        r1Checks.set(0);
+
+        assertEquals(0, purgatory.checkAndCompleteAll(List.of()), "Nothing satisfied without keys");
+        assertEquals(0, purgatory.checkAndCompleteAll(List.of(new MockKey("unknown"))), "Nothing is watched on the key");
+        assertEquals(0, r1Checks.get());
+
+        assertEquals(0, purgatory.checkAndCompleteAll(List.of(test1, test2, test3)), "Nothing satisfied yet");
+        assertEquals(1, r1Checks.get(), "r1 should be checked once although it is watched on all the keys");
+        assertEquals(5, purgatory.watched());
+
+        // r3 is completable as well, but its key is not checked
+        r1.completable = true;
+        r2.completable = true;
+        r3.completable = true;
+        assertEquals(2, purgatory.checkAndCompleteAll(List.of(test1, test2)), "r1 and r2 satisfied");
+        assertEquals(2, r1Checks.get());
+        assertTrue(r1.isCompleted());
+        assertTrue(r2.isCompleted());
+        assertFalse(r3.isCompleted());
+        assertEquals(2, purgatory.watched(), "r1 and r3 should still be on the watch list of test3");
+
+        // the entry of r1, which is already completed, is removed without checking it again
+        assertEquals(1, purgatory.checkAndCompleteAll(List.of(test3)), "r3 satisfied");
+        assertEquals(2, r1Checks.get());
+        assertEquals(0, purgatory.watched());
+    }
+
+    @Test
     public void shouldCancelForKeyReturningCancelledOperations() {
         purgatory.tryCompleteElseWatch(new MockDelayedOperation(10000L), List.of(test1));
         purgatory.tryCompleteElseWatch(new MockDelayedOperation(10000L), List.of(test1));

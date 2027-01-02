@@ -71,6 +71,7 @@ import org.apache.kafka.server.{ActionQueue, DelayedActionQueue, HostedPartition
 import org.apache.kafka.storage.internals.checkpoint.{LazyOffsetCheckpoints, OffsetCheckpointFile, OffsetCheckpoints}
 import org.apache.kafka.storage.internals.log.{AppendOrigin, FetchDataInfo, FetchPartitionStatus, LeaderHwChange, LogAppendInfo, LogConfig, LogDirFailureChannel, LogManager, LogOffsetMetadata, LogReadInfo, LogReadResult, OffsetResultHolder, RecordValidationException, RecordValidationStats, RemoteLogReadResult, RemoteStorageFetchInfo, UnifiedLog, VerificationGuard}
 import org.apache.kafka.storage.log.metrics.BrokerTopicStats
+import org.slf4j.event.Level
 
 import java.io.File
 import java.lang.{Long => JLong}
@@ -822,22 +823,28 @@ class ReplicaManager(val config: KafkaConfig,
     appendResults: Map[TopicIdPartition, LogAppendResult]
   ): Unit = {
     actionQueue.add {
-      () => appendResults.foreach { case (topicIdPartition, result) =>
-        val requestKey = new TopicPartitionOperationKey(topicIdPartition.topicPartition)
-        result.logAppendSummary.leaderHwChange match {
-          case LeaderHwChange.INCREASED =>
-            // some delayed operations may be unblocked after HW changed
-            delayedProducePurgatory.checkAndComplete(requestKey)
-            delayedFetchPurgatory.checkAndComplete(requestKey)
-            delayedDeleteRecordsPurgatory.checkAndComplete(requestKey)
-            if (topicIdPartition.topicId != Uuid.ZERO_UUID) delayedShareFetchPurgatory.checkAndComplete(new DelayedShareFetchPartitionKey(
-              topicIdPartition.topicId, topicIdPartition.partition))
-          case LeaderHwChange.SAME =>
-            // probably unblock some follower fetch requests since log end offset has been updated
-            delayedFetchPurgatory.checkAndComplete(requestKey)
-          case LeaderHwChange.NONE =>
-          // nothing
+      () => {
+        val fetchKeys = new util.ArrayList[TopicPartitionOperationKey](appendResults.size)
+        appendResults.foreach { case (topicIdPartition, result) =>
+          val requestKey = new TopicPartitionOperationKey(topicIdPartition.topicPartition)
+          result.logAppendSummary.leaderHwChange match {
+            case LeaderHwChange.INCREASED =>
+              // some delayed operations may be unblocked after HW changed
+              delayedProducePurgatory.checkAndComplete(requestKey)
+              fetchKeys.add(requestKey)
+              delayedDeleteRecordsPurgatory.checkAndComplete(requestKey)
+              if (topicIdPartition.topicId != Uuid.ZERO_UUID) delayedShareFetchPurgatory.checkAndComplete(new DelayedShareFetchPartitionKey(
+                topicIdPartition.topicId, topicIdPartition.partition))
+            case LeaderHwChange.SAME =>
+              // probably unblock some follower fetch requests since log end offset has been updated
+              fetchKeys.add(requestKey)
+            case LeaderHwChange.NONE =>
+            // nothing
+          }
         }
+        // A delayed fetch goes through all of its partitions in every check, so check it once for the whole request
+        // rather than once for each appended partition.
+        delayedFetchPurgatory.checkAndCompleteAll(fetchKeys)
       }
     }
   }
@@ -1741,6 +1748,8 @@ class ReplicaManager(val config: KafkaConfig,
     quota: ReplicaQuota,
     readFromPurgatory: Boolean): Seq[(TopicIdPartition, LogReadResult)] = {
     val traceEnabled = isTraceEnabled
+    // partitions whose high watermark or low watermark was advanced by this read, which only a follower fetch does
+    val delayedFetchKeys = new util.ArrayList[TopicPartitionOperationKey]
 
     def checkFetchDataInfo(partition: Partition, givenFetchedDataInfo: FetchDataInfo) = {
       if (params.isFromFollower && ReplicaManagerAdapter.shouldLeaderThrottle(quota, partition, params.replicaId)) {
@@ -1808,7 +1817,8 @@ class ReplicaManager(val config: KafkaConfig,
             fetchTimeMs = fetchTimeMs,
             maxBytes = adjustedMaxBytes,
             minOneMessage = minOneMessage,
-            updateFetchState = !readFromPurgatory)
+            updateFetchState = !readFromPurgatory,
+            delayedFetchKeys = delayedFetchKeys)
 
           val fetchDataInfo = checkFetchDataInfo(partition, readInfo.fetchedData)
 
@@ -1861,18 +1871,24 @@ class ReplicaManager(val config: KafkaConfig,
     var limitBytes = params.maxBytes
     val result = new mutable.ArrayBuffer[(TopicIdPartition, LogReadResult)]
     var minOneMessage = true
-    readPartitionInfo.foreach { case (tp, fetchInfo) =>
-      val readResult = read(tp, fetchInfo, limitBytes, minOneMessage)
-      val recordBatchSize = readResult.info.records.sizeInBytes
-      // Because we don't know how much data will be retrieved in remote fetch yet, and we don't want to block the API call
-      // to query remoteLogMetadata, assume it will fetch the max bytes size of data to avoid to exceed the "fetch.max.bytes" setting.
-      val estimatedRecordBatchSize = if (recordBatchSize == 0 && readResult.info.delayedRemoteStorageFetch.isPresent)
-        readResult.info.delayedRemoteStorageFetch.get.fetchMaxBytes else recordBatchSize
-      // Once we read from a non-empty partition, we stop ignoring request and partition level size limits
-      if (estimatedRecordBatchSize > 0)
-        minOneMessage = false
-      limitBytes = math.max(0, limitBytes - estimatedRecordBatchSize)
-      result += (tp -> readResult)
+    try {
+      readPartitionInfo.foreach { case (tp, fetchInfo) =>
+        val readResult = read(tp, fetchInfo, limitBytes, minOneMessage)
+        val recordBatchSize = readResult.info.records.sizeInBytes
+        // Because we don't know how much data will be retrieved in remote fetch yet, and we don't want to block the API call
+        // to query remoteLogMetadata, assume it will fetch the max bytes size of data to avoid to exceed the "fetch.max.bytes" setting.
+        val estimatedRecordBatchSize = if (recordBatchSize == 0 && readResult.info.delayedRemoteStorageFetch.isPresent)
+          readResult.info.delayedRemoteStorageFetch.get.fetchMaxBytes else recordBatchSize
+        // Once we read from a non-empty partition, we stop ignoring request and partition level size limits
+        if (estimatedRecordBatchSize > 0)
+          minOneMessage = false
+        limitBytes = math.max(0, limitBytes - estimatedRecordBatchSize)
+        result += (tp -> readResult)
+      }
+    } finally {
+      // No partition lock is held here. A failure must not affect the response to the follower.
+      if (!delayedFetchKeys.isEmpty)
+        Utils.swallow(this.logger.underlying, Level.ERROR, () => delayedFetchPurgatory.checkAndCompleteAll(delayedFetchKeys))
     }
     result
   }

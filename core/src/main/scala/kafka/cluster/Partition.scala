@@ -69,6 +69,13 @@ class DelayedOperations(topicId: Option[Uuid],
   def checkAndCompleteAll(): Unit = {
     val requestKey = new TopicPartitionOperationKey(topicPartition)
     Utils.swallow(this.logger.underlying, Level.ERROR, () => fetch.checkAndComplete(requestKey))
+    checkAndCompleteAllExceptFetch(requestKey)
+  }
+
+  /**
+   * Check all the delayed operations but the fetches. The caller has to check the fetches of the given key later.
+   */
+  def checkAndCompleteAllExceptFetch(requestKey: TopicPartitionOperationKey): Unit = {
     Utils.swallow(this.logger.underlying, Level.ERROR, () => produce.checkAndComplete(requestKey))
     Utils.swallow(this.logger.underlying, Level.ERROR, () => deleteRecords.checkAndComplete(requestKey))
     if (topicId.isDefined) Utils.swallow(this.logger.underlying, Level.ERROR, () => shareFetch.checkAndComplete(
@@ -772,7 +779,8 @@ class Partition(val topicPartition: TopicPartition,
     followerStartOffset: Long,
     followerFetchTimeMs: Long,
     leaderEndOffset: Long,
-    brokerEpoch: Long
+    brokerEpoch: Long,
+    delayedFetchKeys: util.Collection[TopicPartitionOperationKey]
   ): Unit = {
     // No need to calculate low watermark if there is no delayed DeleteRecordsRequest
     val oldLeaderLW = if (delayedOperations.numDelayedDelete > 0) lowWatermarkIfLeader else -1L
@@ -811,8 +819,13 @@ class Partition(val topicPartition: TopicPartition,
     }
 
     // some delayed operations may be unblocked after HW or LW changed
-    if (leaderLWIncremented || leaderHWIncremented)
-      tryCompleteDelayedRequests()
+    if (leaderLWIncremented || leaderHWIncremented) {
+      // A delayed fetch goes through all of its partitions in every check, so leave it to the caller to check it once
+      // for all the partitions of the follower fetch.
+      val requestKey = new TopicPartitionOperationKey(topicPartition)
+      delayedFetchKeys.add(requestKey)
+      delayedOperations.checkAndCompleteAllExceptFetch(requestKey)
+    }
 
     debug(s"Recorded replica ${replica.brokerId} log end offset (LEO) position " +
       s"${followerFetchOffsetMetadata.messageOffset} and log start offset $followerStartOffset.")
@@ -1263,6 +1276,9 @@ class Partition(val topicPartition: TopicPartition,
    * @param maxBytes the maximum bytes to return
    * @param minOneMessage whether to ensure that at least one complete message is returned
    * @param updateFetchState true if the Fetch should update replica state (only applies to follower fetches)
+   * @param delayedFetchKeys the key of this partition is added if updating the replica state may have unblocked
+   *                         delayed fetches. The caller must check them, without holding the leaderIsrUpdateLock,
+   *                         even if this method throws an exception.
    * @return [[LogReadInfo]] containing the fetched records or the diverging epoch if present
    * @throws NotLeaderOrFollowerException if this node is not the current leader and `FetchParams.fetchOnlyLeader`
    *                                      is enabled, or if this is a follower fetch with an older request version
@@ -1284,7 +1300,8 @@ class Partition(val topicPartition: TopicPartition,
     fetchTimeMs: Long,
     maxBytes: Int,
     minOneMessage: Boolean,
-    updateFetchState: Boolean
+    updateFetchState: Boolean,
+    delayedFetchKeys: util.Collection[TopicPartitionOperationKey]
   ): LogReadInfo = {
     def readFromLocalLog(log: UnifiedLog): LogReadInfo = {
       readRecords(
@@ -1320,7 +1337,8 @@ class Partition(val topicPartition: TopicPartition,
           followerStartOffset = fetchPartitionData.logStartOffset,
           followerFetchTimeMs = fetchTimeMs,
           leaderEndOffset = logReadInfo.logEndOffset,
-          fetchParams.replicaEpoch
+          fetchParams.replicaEpoch,
+          delayedFetchKeys
         )
       }
 
