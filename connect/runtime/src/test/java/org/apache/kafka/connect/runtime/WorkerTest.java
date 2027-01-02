@@ -29,6 +29,7 @@ import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsOptions;
 import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsResult;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.consumer.internals.AutoOffsetResetStrategy;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerConfig;
@@ -38,6 +39,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.AbstractConfig;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.config.ConfigException;
+import org.apache.kafka.common.config.provider.DirectoryConfigProvider;
 import org.apache.kafka.common.config.provider.MockFileConfigProvider;
 import org.apache.kafka.common.errors.ClusterAuthorizationException;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
@@ -97,6 +99,7 @@ import org.apache.kafka.connect.util.TopicAdmin;
 import org.apache.logging.log4j.Level;
 import org.apache.maven.artifact.versioning.VersionRange;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -110,7 +113,10 @@ import org.mockito.MockitoSession;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.quality.Strictness;
 
+import java.io.IOException;
 import java.lang.management.ManagementFactory;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -249,6 +255,7 @@ public class WorkerTest {
     private MockedConstruction<WorkerSourceTask> sourceTaskMockedConstruction;
     private MockedConstruction<ExactlyOnceWorkerSourceTask> eosSourceTaskMockedConstruction;
     private MockedConstruction<WorkerSinkTask> sinkTaskMockedConstruction;
+    private AutoOffsetResetStrategy lastSinkTaskAutoOffsetResetStrategy;
     private MockitoSession mockitoSession;
 
 
@@ -312,7 +319,14 @@ public class WorkerTest {
         sinkTaskMockedConstruction = Mockito.mockConstruction(
                 WorkerSinkTask.class,
                 context -> Mockito.withSettings().defaultAnswer(this::workerTaskMethod),
-                WorkerTest::workerTaskConstructor);
+                (mock, context) -> {
+                    workerTaskConstructor(mock, context);
+                    for (Object argument : context.arguments()) {
+                        if (argument instanceof AutoOffsetResetStrategy) {
+                            lastSinkTaskAutoOffsetResetStrategy = (AutoOffsetResetStrategy) argument;
+                        }
+                    }
+                });
     }
 
     @AfterEach
@@ -716,13 +730,28 @@ public class WorkerTest {
     private SinkTask startTestSinkTask(
             Map<String, String> connectorOverrides,
             ConnectorClientConfigOverridePolicy overridePolicy) {
+        return startTestSinkTask(connectorOverrides, overridePolicy, true);
+    }
+
+    private SinkTask startTestSinkTask(
+            Map<String, String> connectorOverrides,
+            ConnectorClientConfigOverridePolicy overridePolicy,
+            boolean expectStarted) {
         SinkTask task = mock(TestSinkTask.class);
         mockKafkaClusterId();
-        mockVersionedTaskIsolation(SampleSinkConnector.class, TestSinkTask.class, null, task);
+        if (expectStarted) {
+            mockVersionedTaskIsolation(SampleSinkConnector.class, TestSinkTask.class, null, task);
+            mockExecutorFakeSubmit(WorkerTask.class);
+        } else {
+            // The sink task is never constructed, so the loader swapper and executor are not used
+            mockGenericIsolation();
+            doReturn(SampleSinkConnector.class).when(plugins).connectorClass(SampleSinkConnector.class.getName(), null);
+            when(plugins.newTask(TestSinkTask.class)).thenReturn(task);
+            when(task.version()).thenReturn("unknown");
+        }
         mockVersionedTaskConverterFromConnector(ConnectorConfig.KEY_CONVERTER_CLASS_CONFIG, ConnectorConfig.KEY_CONVERTER_VERSION_CONFIG, taskKeyConverter);
         mockVersionedTaskConverterFromConnector(ConnectorConfig.VALUE_CONVERTER_CLASS_CONFIG, ConnectorConfig.VALUE_CONVERTER_VERSION_CONFIG, taskValueConverter);
         mockVersionedTaskHeaderConverterFromConnector(taskHeaderConverter);
-        mockExecutorFakeSubmit(WorkerTask.class);
 
         Map<String, String> origProps = Map.of(TaskConfig.TASK_CLASS_CONFIG, TestSinkTask.class.getName());
 
@@ -751,8 +780,52 @@ public class WorkerTest {
                 Set.of(),
                 Set.of()
         );
-        assertTrue(worker.startSinkTask(TASK_ID, configState, connectorConfigs, origProps, taskStatusListener, TargetState.STARTED));
+        assertEquals(expectStarted, worker.startSinkTask(TASK_ID, configState, connectorConfigs, origProps, taskStatusListener, TargetState.STARTED));
         return task;
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testSinkTaskAutoOffsetResetStrategyFromConnectorOverride(boolean enableTopicCreation) {
+        setup(enableTopicCreation);
+        Map<String, String> props = new HashMap<>(workerProps);
+        props.put("consumer." + ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        config = new StandaloneConfig(props);
+
+        startTestSinkTask(
+                Map.of(ConnectorConfig.CONNECTOR_CLIENT_CONSUMER_OVERRIDES_PREFIX + ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, " by_duration:PT30M "),
+                allConnectorClientConfigOverridePolicy);
+
+        assertEquals(AutoOffsetResetStrategy.fromString("by_duration:PT30M"), lastSinkTaskAutoOffsetResetStrategy);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testSinkTaskAutoOffsetResetStrategyResolvesConsumerConfigProviders(boolean enableTopicCreation, @TempDir Path dir) throws IOException {
+        setup(enableTopicCreation);
+        Files.writeString(dir.resolve("reset"), "by_duration:PT30M");
+        Map<String, String> props = new HashMap<>(workerProps);
+        props.put("consumer.config.providers", "dir");
+        props.put("consumer.config.providers.dir.class", DirectoryConfigProvider.class.getName());
+        props.put("consumer." + ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "${dir:" + dir + ":reset}");
+        config = new StandaloneConfig(props);
+
+        startTestSinkTask(Map.of(), noneConnectorClientConfigOverridePolicy);
+
+        assertEquals(AutoOffsetResetStrategy.fromString("by_duration:PT30M"), lastSinkTaskAutoOffsetResetStrategy);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testSinkTaskInvalidAutoOffsetResetFailsWithConfigException(boolean enableTopicCreation) {
+        setup(enableTopicCreation);
+        Map<String, String> props = new HashMap<>(workerProps);
+        props.put("consumer." + ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "by_duration:not-a-duration");
+        config = new StandaloneConfig(props);
+
+        startTestSinkTask(Map.of(), noneConnectorClientConfigOverridePolicy, false);
+
+        verify(taskStatusListener).onFailure(eq(TASK_ID), any(ConfigException.class));
     }
 
     @ParameterizedTest

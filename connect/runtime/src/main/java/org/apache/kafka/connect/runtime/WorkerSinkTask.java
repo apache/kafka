@@ -20,9 +20,11 @@ import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.consumer.OffsetAndTimestamp;
 import org.apache.kafka.clients.consumer.OffsetCommitCallback;
 import org.apache.kafka.clients.consumer.RebalanceConsumer;
 import org.apache.kafka.clients.consumer.RebalanceListener;
+import org.apache.kafka.clients.consumer.internals.AutoOffsetResetStrategy;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.WakeupException;
@@ -65,6 +67,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -106,6 +109,7 @@ class WorkerSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]>, SinkReco
     private boolean taskStopped;
     private final WorkerErrantRecordReporter workerErrantRecordReporter;
     private final String version;
+    private final AutoOffsetResetStrategy autoOffsetResetStrategy;
 
     public WorkerSinkTask(ConnectorTaskId id,
                           SinkTask task,
@@ -127,7 +131,8 @@ class WorkerSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]>, SinkReco
                           StatusBackingStore statusBackingStore,
                           Supplier<List<ErrorReporter<ConsumerRecord<byte[], byte[]>>>> errorReportersSupplier,
                           TaskPluginsMetadata pluginsMetadata,
-                          Function<ClassLoader, LoaderSwap> pluginLoaderSwapper) {
+                          Function<ClassLoader, LoaderSwap> pluginLoaderSwapper,
+                          AutoOffsetResetStrategy autoOffsetResetStrategy) {
         super(id, statusListener, initialState, loader, connectMetrics, errorMetrics,
                 retryWithToleranceOperator, transformationChain, errorReportersSupplier, time, statusBackingStore, pluginsMetadata, pluginLoaderSwapper);
 
@@ -156,6 +161,7 @@ class WorkerSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]>, SinkReco
         this.taskStopped = false;
         this.workerErrantRecordReporter = workerErrantRecordReporter;
         this.version = task.version();
+        this.autoOffsetResetStrategy = autoOffsetResetStrategy;
     }
 
     @Override
@@ -731,11 +737,50 @@ class WorkerSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]>, SinkReco
         return nextCommit;
     }
 
+    private void resetByDurationPartitions(Collection<TopicPartition> partitions) {
+        if (autoOffsetResetStrategy.type() != AutoOffsetResetStrategy.StrategyType.BY_DURATION || partitions.isEmpty()) {
+            return;
+        }
+        Map<TopicPartition, OffsetAndMetadata> committed = consumer.committed(Set.copyOf(partitions));
+        Duration resetDuration = autoOffsetResetStrategy.duration().orElseThrow();
+        long nowMs = time.milliseconds();
+        long targetTimestamp = resetDuration.compareTo(Duration.ofMillis(nowMs)) >= 0
+                ? 0L
+                : nowMs - resetDuration.toMillis();
+
+        Map<TopicPartition, Long> timestampsToSearch = new HashMap<>();
+        for (TopicPartition tp : partitions) {
+            if (committed.get(tp) == null) {
+                timestampsToSearch.put(tp, targetTimestamp);
+            }
+        }
+        if (timestampsToSearch.isEmpty()) {
+            return;
+        }
+
+        Map<TopicPartition, OffsetAndTimestamp> resetOffsets = consumer.offsetsForTimes(timestampsToSearch);
+        Set<TopicPartition> seekToEnd = new HashSet<>();
+        for (TopicPartition tp : timestampsToSearch.keySet()) {
+            OffsetAndTimestamp offsetAndTimestamp = resetOffsets.get(tp);
+            if (offsetAndTimestamp != null) {
+                consumer.seek(tp, new OffsetAndMetadata(offsetAndTimestamp.offset(), offsetAndTimestamp.leaderEpoch(), ""));
+            } else {
+                log.debug("{} Cannot reset offset to non-existing timestamp {} (larger than timestamp of last record) for partition {}. Seeking to end instead.",
+                        this, targetTimestamp, tp);
+                seekToEnd.add(tp);
+            }
+        }
+        if (!seekToEnd.isEmpty()) {
+            consumer.seekToEnd(seekToEnd);
+        }
+    }
+
     private class HandleRebalance implements RebalanceListener {
         @Override
         public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
             log.debug("{} Partitions assigned {}", WorkerSinkTask.this, partitions);
 
+            resetByDurationPartitions(partitions);
             for (TopicPartition tp : partitions) {
                 long pos = consumer.position(tp);
                 lastCommittedOffsets.put(tp, new OffsetAndMetadata(pos));
