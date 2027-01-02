@@ -209,6 +209,21 @@ public final class ListOffsetsHandlerTest {
     }
 
     @Test
+    public void testHandleRetriablePartitionInconsistentTopicIdResponse() {
+        TopicPartition errorPartition = t0p0;
+        Map<TopicPartition, Short> errorsByPartition = Map.of(errorPartition, Errors.INCONSISTENT_TOPIC_ID.code());
+
+        ApiResult<TopicPartition, ListOffsetsResultInfo> result =
+            handleResponse(createResponse(errorsByPartition));
+
+        // The broker knows the topic ID but its log has not caught up, so the partition is retried on the same broker.
+        Set<TopicPartition> retriable = singleton(errorPartition);
+        Set<TopicPartition> completed = new HashSet<>(offsetTimestampsByPartition.keySet());
+        completed.removeAll(retriable);
+        assertResult(result, completed, emptyMap(), emptyList(), retriable);
+    }
+
+    @Test
     public void testHandleLookupRetriablePartitionInvalidMetadataResponse() {
         TopicPartition errorPartition = t0p0;
         Errors error = Errors.NOT_LEADER_OR_FOLLOWER;
