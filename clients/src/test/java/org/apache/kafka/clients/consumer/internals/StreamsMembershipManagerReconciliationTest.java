@@ -17,6 +17,7 @@
 package org.apache.kafka.clients.consumer.internals;
 
 import org.apache.kafka.clients.consumer.internals.events.BackgroundEventHandler;
+import org.apache.kafka.clients.consumer.internals.events.ErrorEvent;
 import org.apache.kafka.clients.consumer.internals.events.StreamsOnAllTasksLostCallbackNeededEvent;
 import org.apache.kafka.clients.consumer.internals.events.StreamsOnTasksRevokedCallbackNeededEvent;
 import org.apache.kafka.clients.consumer.internals.events.StreamsTasksAssignedEvent;
@@ -823,6 +824,53 @@ public class StreamsMembershipManagerReconciliationTest {
         membershipManager.onHeartbeatRequestGenerated();
 
         verifyInStateStable(membershipManager);
+    }
+
+    @Test
+    public void testInconsistentPartitionsAfterAssignmentCallbackFailureTransitionsToFatal() {
+        setupStreamsRebalanceDataWithOneSubtopologyOneSourceTopic(SUBTOPOLOGY_ID_0, TOPIC_0);
+        when(metadata.fetch()).thenReturn(TestUtils.clusterWith(1, Map.of(TOPIC_0, 1)));
+        final Set<StreamsRebalanceData.TaskId> assignedActiveTasks = Set.of(
+            new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_0)
+        );
+        final Set<TopicPartition> assignedActivePartitions = Set.of(
+            new TopicPartition(TOPIC_0, PARTITION_0)
+        );
+        joining();
+
+        reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
+        final StreamsTasksAssignedEvent pendingAssignment = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            assignedActiveTasks,
+            Set.of(),
+            Set.of(),
+            assignedActivePartitions,
+            Set.of(),
+            Set.of(),
+            0L,
+            true
+        );
+
+        // The subscription has changed, but the failed callback leaves currentAssignment unchanged.
+        membershipManager.applyAssignment(pendingAssignment.assignedPartitions(), pendingAssignment.addedPartitions());
+        when(subscriptionState.assignedPartitions()).thenReturn(assignedActivePartitions);
+        pendingAssignment.future().completeExceptionally(new RuntimeException("Assignment callback failed"));
+        verifyInStateReconciling(membershipManager);
+        assertFalse(membershipManager.isReconciliationInProgress());
+        verify(backgroundEventHandler, never()).add(any(ErrorEvent.class));
+
+        membershipManager.poll(time.milliseconds());
+
+        assertEquals(MemberState.FATAL, membershipManager.state());
+        assertFalse(membershipManager.isReconciliationInProgress());
+
+        final ArgumentCaptor<ErrorEvent> errorEventCaptor =
+            ArgumentCaptor.forClass(ErrorEvent.class);
+        verify(backgroundEventHandler).add(errorEventCaptor.capture());
+
+        final String message = errorEventCaptor.getValue().error().getMessage();
+        assertTrue(message.contains("Owned partitions from subscription state: " + assignedActivePartitions));
+        assertTrue(message.contains("Owned partitions from assigned active tasks: []"));
+        verifyNoAdditionalTasksAssigned();
     }
 
     @Test
