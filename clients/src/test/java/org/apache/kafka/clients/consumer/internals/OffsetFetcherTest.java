@@ -62,6 +62,8 @@ import org.apache.kafka.common.utils.internals.LogContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.invocation.InvocationOnMock;
 
 import java.time.Duration;
@@ -74,6 +76,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -1068,13 +1071,32 @@ public class OffsetFetcherTest {
         assertEquals(22L, offsetAndTimestampMap.get(tp0).offset());
     }
 
+    @ParameterizedTest
+    @EnumSource(value = Errors.class, names = {"UNKNOWN_TOPIC_ID", "INCONSISTENT_TOPIC_ID"})
+    public void testCurrentLagRequestsMetadataUpdateOnTopicIdError(Errors error) {
+        buildFetcher();
+        assignFromUser(Set.of(tp0));
+        client.prepareResponse(listOffsetResponseWithTopicId(topicId, error, -1L));
+
+        assertEquals(OptionalLong.empty(), offsetFetcher.currentLag(tp0));
+        assertFalse(metadata.updateRequested());
+        consumerClient.poll(time.timer(0));
+
+        // The lag request is not retried, so the metadata must be updated for the next one to use the new topic ID
+        assertTrue(metadata.updateRequested());
+    }
+
     private ListOffsetsResponse listOffsetResponseWithTopicId(Uuid topicId, long offset) {
+        return listOffsetResponseWithTopicId(topicId, Errors.NONE, offset);
+    }
+
+    private ListOffsetsResponse listOffsetResponseWithTopicId(Uuid topicId, Errors error, long offset) {
         return new ListOffsetsResponse(new ListOffsetsResponseData()
             .setTopics(List.of(new ListOffsetsTopicResponse()
                 .setTopicId(topicId)
                 .setPartitions(List.of(new ListOffsetsPartitionResponse()
                     .setPartitionIndex(tp0.partition())
-                    .setErrorCode(Errors.NONE.code())
+                    .setErrorCode(error.code())
                     .setTimestamp(1000L)
                     .setOffset(offset))))));
     }

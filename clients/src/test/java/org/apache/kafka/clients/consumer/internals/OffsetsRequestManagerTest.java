@@ -48,6 +48,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 
@@ -58,6 +59,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -992,6 +994,29 @@ public class OffsetsRequestManagerTest {
         topicIdResponse(unsentRequest, newTopicId, 22L).onComplete();
         assertTrue(result.isDone());
         assertEquals(22L, result.get().get(TEST_PARTITION_1).offset());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Errors.class, names = {"UNKNOWN_TOPIC_ID", "INCONSISTENT_TOPIC_ID"})
+    public void testCurrentLagRequestsMetadataUpdateOnTopicIdError(Errors error) {
+        Uuid topicId = Uuid.randomUuid();
+        when(metadata.topicIds()).thenReturn(Map.of(TEST_TOPIC, topicId));
+        mockSuccessfulRequest(Collections.singletonMap(TEST_PARTITION_1, LEADER_1));
+        // The end offset is not known
+        when(subscriptionState.partitionLag(TEST_PARTITION_1, DEFAULT_ISOLATION_LEVEL)).thenReturn(null);
+        when(subscriptionState.partitionEndOffset(TEST_PARTITION_1, DEFAULT_ISOLATION_LEVEL)).thenReturn(null);
+        assertEquals(OptionalLong.empty(), requestManager.currentLag(TEST_PARTITION_1, DEFAULT_ISOLATION_LEVEL));
+
+        NetworkClientDelegate.PollResult pollResult = requestManager.poll(time.milliseconds());
+        assertEquals(1, pollResult.unsentRequests.size());
+        buildClientResponse(pollResult.unsentRequests.get(0), List.of(new ListOffsetsResponseData.ListOffsetsTopicResponse()
+            .setTopicId(topicId)
+            .setPartitions(List.of(new ListOffsetsResponseData.ListOffsetsPartitionResponse()
+                .setPartitionIndex(TEST_PARTITION_1.partition())
+                .setErrorCode(error.code()))))).onComplete();
+
+        // The lag request is not retried, so the metadata must be updated for the next one to use the new topic ID
+        verify(metadata).requestUpdate(false);
     }
 
     private ClientResponse topicIdResponse(NetworkClientDelegate.UnsentRequest request, Uuid topicId, long offset) {

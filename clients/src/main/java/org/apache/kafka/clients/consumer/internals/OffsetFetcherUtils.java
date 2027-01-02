@@ -175,6 +175,7 @@ class OffsetFetcherUtils {
                     case INCONSISTENT_TOPIC_ID:
                         log.debug("Attempt to fetch offsets for partition {} failed due to {}, retrying with new metadata.",
                                 topicPartition, error);
+                        metadata.requestUpdate(false);
                         partitionsToRetry.add(topicPartition);
                         break;
                     case TOPIC_AUTHORIZATION_FAILED:
