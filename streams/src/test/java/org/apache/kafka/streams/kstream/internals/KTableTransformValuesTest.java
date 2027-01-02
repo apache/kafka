@@ -304,9 +304,47 @@ public class KTableTransformValuesTest {
     }
 
     @Test
+    public void shouldIncludeStateStoreNamesInViewStoreNamesIfNotMaterialized() {
+        final KTableTransformValues<String, String, String> transformValues =
+            new KTableTransformValues<>(parent, new ExclamationValueTransformerSupplier(), null, "extra1", "store1", "extra2");
+
+        when(parent.valueGetterSupplier()).thenReturn(parentGetterSupplier);
+        when(parentGetterSupplier.storeNames()).thenReturn(new String[]{"store1", "store2"});
+
+        final String[] storeNames = transformValues.view().storeNames();
+
+        assertArrayEquals(new String[]{"store1", "store2", "extra1", "extra2"}, storeNames);
+    }
+
+    @Test
+    public void shouldIncludeConnectedStoreNamesInViewStoreNamesIfNotMaterialized() {
+        final ValueTransformerWithKeySupplier<String, String, String> supplierWithStores =
+            new ValueTransformerWithKeySupplier<>() {
+                @Override
+                public ValueTransformerWithKey<String, String, String> get() {
+                    return new NoOpValueTransformerWithKeySupplier<String, String>().get();
+                }
+
+                @Override
+                public Set<StoreBuilder<?>> stores() {
+                    return Set.of(storeBuilder("connectedStore"));
+                }
+            };
+        final KTableTransformValues<String, String, String> transformValues =
+            new KTableTransformValues<>(parent, supplierWithStores, null, "extraStore");
+
+        when(parent.valueGetterSupplier()).thenReturn(parentGetterSupplier);
+        when(parentGetterSupplier.storeNames()).thenReturn(new String[]{"store1"});
+
+        final String[] storeNames = transformValues.view().storeNames();
+
+        assertArrayEquals(new String[]{"store1", "extraStore", "connectedStore"}, storeNames);
+    }
+
+    @Test
     public void shouldGetQueryableStoreNameIfMaterialized() {
         final KTableTransformValues<String, String, String> transformValues =
-            new KTableTransformValues<>(parent, new ExclamationValueTransformerSupplier(), QUERYABLE_NAME);
+            new KTableTransformValues<>(parent, new ExclamationValueTransformerSupplier(), QUERYABLE_NAME, "extraStore");
 
         final String[] storeNames = transformValues.view().storeNames();
 
@@ -525,6 +563,47 @@ public class KTableTransformValuesTest {
         assertEquals(
             Set.of("inputTopic-STATE-STORE-0000000000", "KTABLE-AGGREGATE-STATE-STORE-0000000005"),
             driver.getAllStateStores().keySet()
+        );
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void shouldJoinAfterUnmaterializedTransformValuesWithConnectedStore(final boolean withHeaders) {
+        final StoreBuilder<KeyValueStore<Long, Long>> connectedStore = storeBuilder(STORE_NAME);
+        final ValueTransformerWithKeySupplier<Object, String, String> supplier =
+            new ValueTransformerWithKeySupplier<>() {
+                @Override
+                public ValueTransformerWithKey<Object, String, String> get() {
+                    return new ExclamationValueTransformer(List.of(STORE_NAME));
+                }
+
+                @Override
+                public Set<StoreBuilder<?>> stores() {
+                    return Set.of(connectedStore);
+                }
+            };
+
+        final var transformed = builder
+            .table(INPUT_TOPIC, CONSUMED)
+            .transformValues(supplier);
+
+        transformed
+            .join(transformed, (v1, v2) -> v1 + "|" + v2)
+            .toStream()
+            .process(capture);
+
+        driver = new TopologyTestDriverBuilder(builder.build()).withConfig(props(withHeaders)).build();
+        final TestInputTopic<String, String> inputTopic =
+            driver.createInputTopic(INPUT_TOPIC, new StringSerializer(), new StringSerializer());
+
+        inputTopic.pipeInput("A", "a", 5L);
+        // Self-join emits once from joinThis and once from joinOther
+        assertEquals(
+            List.of(
+                new KeyValueTimestamp<>("A", "A->a!|A->a!", 5L),
+                new KeyValueTimestamp<>("A", "A->a!|A->a!", 5L)
+            ),
+            output()
         );
     }
 

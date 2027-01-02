@@ -26,10 +26,15 @@ import org.apache.kafka.streams.processor.api.Record;
 import org.apache.kafka.streams.processor.internals.ForwardingDisabledProcessorContext;
 import org.apache.kafka.streams.processor.internals.InternalProcessorContext;
 import org.apache.kafka.streams.processor.internals.ProcessorRecordContext;
+import org.apache.kafka.streams.state.StoreBuilder;
 import org.apache.kafka.streams.state.ValueTimestampHeaders;
 import org.apache.kafka.streams.state.internals.KeyValueStoreWrapper;
 
+import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 import static org.apache.kafka.streams.processor.internals.RecordQueue.UNKNOWN;
 import static org.apache.kafka.streams.state.ValueTimestampHeaders.getValueOrNull;
@@ -40,14 +45,23 @@ class KTableTransformValues<K, V, VOut> implements KTableProcessorSupplier<K, V,
     private final KTableImpl<K, ?, V> parent;
     private final ValueTransformerWithKeySupplier<? super K, ? super V, ? extends VOut> transformerSupplier;
     private final String queryableName;
+    private final List<String> stateStoreNames;
     private boolean sendOldValues = false;
 
     KTableTransformValues(final KTableImpl<K, ?, V> parent,
                           final ValueTransformerWithKeySupplier<? super K, ? super V, ? extends VOut> transformerSupplier,
                           final String queryableName) {
+        this(parent, transformerSupplier, queryableName, new String[0]);
+    }
+
+    KTableTransformValues(final KTableImpl<K, ?, V> parent,
+                          final ValueTransformerWithKeySupplier<? super K, ? super V, ? extends VOut> transformerSupplier,
+                          final String queryableName,
+                          final String... stateStoreNames) {
         this.parent = Objects.requireNonNull(parent, "parent");
         this.transformerSupplier = Objects.requireNonNull(transformerSupplier, "transformerSupplier");
         this.queryableName = queryableName;
+        this.stateStoreNames = List.of(Objects.requireNonNull(stateStoreNames, "stateStoreNames"));
     }
 
     @Override
@@ -72,7 +86,19 @@ class KTableTransformValues<K, V, VOut> implements KTableProcessorSupplier<K, V,
 
             @Override
             public String[] storeNames() {
-                return parentValueGetterSupplier.storeNames();
+                final String[] parentStoreNames = parentValueGetterSupplier.storeNames();
+                final Set<StoreBuilder<?>> connectedStores = transformerSupplier.stores();
+                if (stateStoreNames.isEmpty() && (connectedStores == null || connectedStores.isEmpty())) {
+                    return parentStoreNames;
+                }
+                final Set<String> allStoreNames = new LinkedHashSet<>(Arrays.asList(parentStoreNames));
+                allStoreNames.addAll(stateStoreNames);
+                if (connectedStores != null) {
+                    for (final StoreBuilder<?> store : connectedStores) {
+                        allStoreNames.add(store.name());
+                    }
+                }
+                return allStoreNames.toArray(new String[0]);
             }
         };
     }

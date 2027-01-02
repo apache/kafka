@@ -461,19 +461,31 @@ public class KTableImpl<K, S, V> extends AbstractStream<K, V> implements KTable<
             storeBuilder = null;
         }
 
+        final Set<StoreBuilder<?>> connectedStores = transformerSupplier.stores();
+        final Set<StoreBuilder<?>> stores;
+        if (storeBuilder != null && connectedStores != null && !connectedStores.isEmpty()) {
+            stores = new HashSet<>(storeBuilder);
+            stores.addAll(connectedStores);
+        } else if (storeBuilder != null) {
+            stores = storeBuilder;
+        } else {
+            stores = connectedStores;
+        }
+
         final String name = namedInternal.orElseGenerateWithPrefix(builder, TRANSFORMVALUES_NAME);
 
         final KTableProcessorSupplier<K, V, K, VR> processorSupplier = new KTableTransformValues<>(
             this,
             transformerSupplier,
-            queryableStoreName);
+            queryableStoreName,
+            stateStoreNames);
 
         final ProcessorParameters<K, VR, ?, ?> processorParameters =
             unsafeCastProcessorParametersToCompletelyDifferentType(
                 new ProcessorParameters<>(
                     new StoreDelegatingProcessorSupplier<>(
                         processorSupplier,
-                        storeBuilder),
+                        stores),
                     name
                 ));
 

@@ -16,7 +16,11 @@
  */
 package org.apache.kafka.streams.kstream.internals;
 
+import org.apache.kafka.common.serialization.IntegerDeserializer;
+import org.apache.kafka.common.serialization.IntegerSerializer;
 import org.apache.kafka.common.serialization.Serdes;
+import org.apache.kafka.common.serialization.StringDeserializer;
+import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.streams.KeyValueTimestamp;
@@ -30,10 +34,14 @@ import org.apache.kafka.streams.TopologyWrapper;
 import org.apache.kafka.streams.kstream.Consumed;
 import org.apache.kafka.streams.kstream.KTable;
 import org.apache.kafka.streams.kstream.Materialized;
+import org.apache.kafka.streams.kstream.ValueTransformerWithKey;
+import org.apache.kafka.streams.processor.ProcessorContext;
 import org.apache.kafka.streams.processor.api.MockProcessorContext;
 import org.apache.kafka.streams.processor.api.Processor;
 import org.apache.kafka.streams.processor.api.Record;
 import org.apache.kafka.streams.state.KeyValueStore;
+import org.apache.kafka.streams.state.StoreBuilder;
+import org.apache.kafka.streams.state.Stores;
 import org.apache.kafka.streams.test.TestRecord;
 import org.apache.kafka.test.MockApiProcessor;
 import org.apache.kafka.test.MockApiProcessorSupplier;
@@ -46,6 +54,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.Set;
 
@@ -63,6 +72,65 @@ public class KTableKTableInnerJoinTest {
     private final Materialized<Integer, String, KeyValueStore<Bytes, byte[]>> materialized =
         Materialized.with(Serdes.Integer(), Serdes.String());
     private Properties props = StreamsTestUtils.getStreamsConfig(Serdes.Integer(), Serdes.String());
+
+    @SuppressWarnings("deprecation") // Old PAPI. Needs to be migrated.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void shouldJoinAfterUnmaterializedTransformValuesWithExtraStore(final boolean withHeaders) {
+        setDslStoreFormat(withHeaders);
+        final StreamsBuilder builder = new StreamsBuilder();
+        final StoreBuilder<KeyValueStore<Integer, String>> transformerStore = Stores.keyValueStoreBuilder(
+            Stores.inMemoryKeyValueStore("transformer-store"),
+            Serdes.Integer(),
+            Serdes.String()
+        );
+        builder.addStateStore(transformerStore);
+
+        final KTable<Integer, String> transformed = builder
+            .table(topic1, consumed, materialized)
+            .transformValues(
+                () -> new ValueTransformerWithKey<>() {
+                    private KeyValueStore<Integer, String> store;
+
+                    @Override
+                    public void init(final ProcessorContext context) {
+                        store = context.getStateStore(transformerStore.name());
+                    }
+
+                    @Override
+                    public String transform(final Integer readOnlyKey, final String value) {
+                        if (value != null && store.get(readOnlyKey) == null) {
+                            store.put(readOnlyKey, value.toUpperCase(Locale.ROOT));
+                        }
+                        final String stored = store.get(readOnlyKey);
+                        return stored == null ? value : value + ":" + stored;
+                    }
+
+                    @Override
+                    public void close() {}
+                },
+                Materialized.with(Serdes.Integer(), Serdes.String()),
+                transformerStore.name()
+            );
+
+        transformed
+            .join(transformed, MockValueJoiner.TOSTRING_JOINER)
+            .toStream()
+            .to(output);
+
+        try (final TopologyTestDriver driver = new TopologyTestDriver(builder.build(), props)) {
+            final TestInputTopic<Integer, String> inputTopic =
+                driver.createInputTopic(topic1, new IntegerSerializer(), new StringSerializer());
+            final TestOutputTopic<Integer, String> outputTopic =
+                driver.createOutputTopic(output, new IntegerDeserializer(), new StringDeserializer());
+
+            inputTopic.pipeInput(1, "a", 10L);
+            // Self-join emits once from joinThis and once from joinOther
+            assertOutputKeyValueTimestamp(outputTopic, 1, "a:A+a:A", 10L);
+            assertOutputKeyValueTimestamp(outputTopic, 1, "a:A+a:A", 10L);
+            assertTrue(outputTopic.isEmpty());
+        }
+    }
 
 
     @ParameterizedTest

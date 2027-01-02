@@ -42,6 +42,10 @@ import org.apache.kafka.streams.kstream.Joined;
 import org.apache.kafka.streams.kstream.KStream;
 import org.apache.kafka.streams.kstream.KTable;
 import org.apache.kafka.streams.kstream.Materialized;
+import org.apache.kafka.streams.kstream.ValueTransformerWithKey;
+import org.apache.kafka.streams.processor.ProcessorContext;
+import org.apache.kafka.streams.state.KeyValueStore;
+import org.apache.kafka.streams.state.StoreBuilder;
 import org.apache.kafka.streams.state.Stores;
 import org.apache.kafka.streams.test.TestRecord;
 import org.apache.kafka.test.MockApiProcessor;
@@ -57,6 +61,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.Random;
 import java.util.Set;
@@ -673,5 +678,57 @@ public class KStreamKTableJoinTest {
                     + "    Processor: KTABLE-SOURCE-0000000006 (stores: [topic3-STATE-STORE-0000000004])\n"
                     + "      --> none\n"
                     + "      <-- KSTREAM-SOURCE-0000000005\n\n";
+
+    @SuppressWarnings("deprecation") // Old PAPI. Needs to be migrated.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void shouldJoinStreamWithUnmaterializedTransformValuesWithExtraStore(final boolean withHeaders) {
+        final StreamsBuilder streamsBuilder = new StreamsBuilder();
+        final StoreBuilder<KeyValueStore<Integer, String>> extraStore = Stores.keyValueStoreBuilder(
+            Stores.inMemoryKeyValueStore("extra-store"),
+            Serdes.Integer(),
+            Serdes.String()
+        );
+        streamsBuilder.addStateStore(extraStore);
+
+        final Consumed<Integer, String> consumed = Consumed.with(Serdes.Integer(), Serdes.String());
+        final KStream<Integer, String> stream = streamsBuilder.stream(streamTopic, consumed);
+        final KTable<Integer, String> table = streamsBuilder
+            .table(tableTopic, consumed)
+            .transformValues(
+                () -> new ValueTransformerWithKey<>() {
+                    @Override
+                    public void init(final ProcessorContext context) {
+                        context.getStateStore(extraStore.name());
+                    }
+
+                    @Override
+                    public String transform(final Integer readOnlyKey, final String value) {
+                        return value == null ? null : value.toUpperCase(Locale.ROOT);
+                    }
+
+                    @Override
+                    public void close() {}
+                },
+                extraStore.name()
+            );
+
+        final MockApiProcessorSupplier<Integer, String, Void, Void> mockSupplier = new MockApiProcessorSupplier<>();
+        stream.join(table, MockValueJoiner.TOSTRING_JOINER).process(mockSupplier);
+
+        final Properties props = StreamsTestUtils.getStreamsConfig(Serdes.Integer(), Serdes.String());
+        StreamsTestUtils.maybeSetDslStoreFormatHeaders(props, withHeaders);
+        try (final TopologyTestDriver testDriver = new TopologyTestDriverBuilder(streamsBuilder.build()).withConfig(props).build()) {
+            final TestInputTopic<Integer, String> tblInput =
+                testDriver.createInputTopic(tableTopic, new IntegerSerializer(), new StringSerializer(), Instant.ofEpochMilli(0L), Duration.ZERO);
+            final TestInputTopic<Integer, String> strInput =
+                testDriver.createInputTopic(streamTopic, new IntegerSerializer(), new StringSerializer(), Instant.ofEpochMilli(0L), Duration.ZERO);
+
+            tblInput.pipeInput(1, "val", 1L);
+            strInput.pipeInput(1, "msg", 2L);
+
+            mockSupplier.theCapturedProcessor().checkAndClearProcessResult(new KeyValueTimestamp<>(1, "msg+VAL", 2L));
+        }
+    }
 
 }
