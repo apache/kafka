@@ -2501,8 +2501,9 @@ public class ReplicationControlManager {
             setReplicas(Replicas.toList(partition.replicas)));
     }
 
-    private int getTopicMinIsr(String topicName) {
-        return Integer.parseInt(configurationControl.getTopicConfig(topicName, MIN_IN_SYNC_REPLICAS_CONFIG).value());
+    // Visible to test.
+    int getTopicMinIsr(String topicName) {
+        return Integer.parseInt(configurationControl.getTopicConfig(topicName, MIN_IN_SYNC_REPLICAS_CONFIG).value().trim());
     }
 
     /**
