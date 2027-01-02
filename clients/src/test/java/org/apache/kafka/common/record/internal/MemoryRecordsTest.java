@@ -21,6 +21,7 @@ import org.apache.kafka.common.errors.CorruptRecordException;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.message.LeaderChangeMessage;
 import org.apache.kafka.common.message.LeaderChangeMessage.Voter;
+import org.apache.kafka.common.message.MirrorPidResetRecord;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.MemoryRecords.RecordFilter;
 import org.apache.kafka.common.record.internal.MemoryRecords.RecordFilter.BatchRetention;
@@ -564,6 +565,49 @@ public class MemoryRecordsTest {
         record = recordIterator.next();
         assertEquals(15L, record.timestamp());
         recordIterator.close();
+    }
+
+    @Test
+    public void testBuildMirrorPidResetRecord() {
+        final int leaderEpoch = 20;
+        long initialOffset = 983L;
+
+        ByteBuffer buffer = ByteBuffer.allocate(256);
+        MemoryRecords records = MemoryRecords.withMirrorPidResetRecord(
+            initialOffset,
+            System.currentTimeMillis(),
+            leaderEpoch,
+            buffer,
+            new MirrorPidResetRecord().setVersion(ControlRecordUtils.MIRROR_PID_RESET_CURRENT_VERSION)
+        );
+
+        List<MutableRecordBatch> batches = TestUtils.toList(records.batches());
+        assertEquals(1, batches.size());
+
+        RecordBatch batch = batches.get(0);
+        assertTrue(batch.isControlBatch());
+        assertFalse(batch.hasProducerId());
+        assertFalse(batch.isTransactional());
+        assertEquals(initialOffset, batch.baseOffset());
+        assertEquals(leaderEpoch, batch.partitionLeaderEpoch());
+        assertTrue(batch.isValid());
+
+        List<Record> createdRecords = TestUtils.records(batch);
+        assertEquals(1, createdRecords.size());
+
+        Record record = createdRecords.get(0);
+        record.ensureValid();
+        assertEquals(ControlRecordType.MIRROR_PID_RESET, ControlRecordType.parse(record.key()));
+
+        MirrorPidResetRecord deserializedRecord = ControlRecordUtils.deserializeMirrorPidResetRecord(record);
+        assertEquals(ControlRecordUtils.MIRROR_PID_RESET_CURRENT_VERSION, deserializedRecord.version());
+
+        assertTrue(ControlRecordUtils.isMirrorPidResetBatch(batch));
+        MemoryRecords endTxnMarker = MemoryRecords.withEndTransactionMarker(23423L, (short) 5,
+            new EndTransactionMarker(ControlRecordType.ABORT, 0));
+        assertFalse(ControlRecordUtils.isMirrorPidResetBatch(endTxnMarker.batches().iterator().next()));
+        MemoryRecords data = MemoryRecords.withRecords(Compression.NONE, new SimpleRecord("a".getBytes()));
+        assertFalse(ControlRecordUtils.isMirrorPidResetBatch(data.batches().iterator().next()));
     }
 
     @Test

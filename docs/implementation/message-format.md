@@ -126,9 +126,23 @@ COMMIT
 Marks a transaction as committed.
 </td>
 </tr>
+<tr>
+<td>
+
+7
+</td>
+<td>
+
+MIRROR_PID_RESET
+</td>
+<td>
+
+Expires all the producer ids of the partition.
+</td>
+</tr>
 </table>
 
-Types 0 and 1 are used as end-of-transaction markers for the transactional messaging protocol. Types 2 through 6 are used internally by the KRaft consensus protocol. The schema of the value in the control record is dependent on the type. The value is opaque to clients.
+Types 0 and 1 are used as end-of-transaction markers for the transactional messaging protocol. Types 2 through 6 are used internally by the KRaft consensus protocol. Type 7 marks the point where a partition stops mirroring another cluster: the producer state before the record does not apply to the producers after it. The schema of the value in the control record is dependent on the type. The value is opaque to clients.
 
 ## Record
 

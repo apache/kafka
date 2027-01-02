@@ -48,6 +48,12 @@ public class ControlRecordTypeTest {
     }
 
     @Test
+    public void testMirrorPidResetTypeId() {
+        assertEquals((short) 7, ControlRecordType.MIRROR_PID_RESET.type());
+        assertEquals(ControlRecordType.MIRROR_PID_RESET, ControlRecordType.fromTypeId((short) 7));
+    }
+
+    @Test
     public void testParseUnknownVersion() {
         ByteBuffer buffer = ByteBuffer.allocate(32);
         buffer.putShort((short) 5);

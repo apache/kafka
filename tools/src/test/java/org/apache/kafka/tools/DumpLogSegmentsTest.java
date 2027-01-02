@@ -29,6 +29,7 @@ import org.apache.kafka.common.internals.Topic;
 import org.apache.kafka.common.message.AbortedTxn;
 import org.apache.kafka.common.message.KRaftVersionRecord;
 import org.apache.kafka.common.message.LeaderChangeMessage;
+import org.apache.kafka.common.message.MirrorPidResetRecord;
 import org.apache.kafka.common.message.SnapshotFooterRecord;
 import org.apache.kafka.common.message.SnapshotHeaderRecord;
 import org.apache.kafka.common.message.VotersRecord;
@@ -701,6 +702,10 @@ public class DumpLogSegmentsTest {
         log.appendAsLeader(MemoryRecords.withVotersRecord(0L, 0L, 0, ByteBuffer.allocate(4),
             new VotersRecord()
         ), 0, AppendOrigin.COORDINATOR);
+
+        log.appendAsLeader(MemoryRecords.withMirrorPidResetRecord(0L, 0L, 0, ByteBuffer.allocate(4),
+            new MirrorPidResetRecord()
+        ), 0, AppendOrigin.COORDINATOR);
         log.flush(false);
 
         String output = runDumpLogSegments(new String[] {"--cluster-metadata-decoder", "--files", logFilePath});
@@ -710,6 +715,7 @@ public class DumpLogSegmentsTest {
         assertTrue(output.contains("SnapshotFooter"), output);
         assertTrue(output.contains("KRaftVersion"), output);
         assertTrue(output.contains("KRaftVoters"), output);
+        assertTrue(output.contains("MirrorPidReset {\"version\":0}"), output);
     }
 
     @Test

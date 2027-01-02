@@ -27,6 +27,8 @@ import org.apache.kafka.common.message.KRaftVersionRecord;
 import org.apache.kafka.common.message.KRaftVersionRecordJsonConverter;
 import org.apache.kafka.common.message.LeaderChangeMessage;
 import org.apache.kafka.common.message.LeaderChangeMessageJsonConverter;
+import org.apache.kafka.common.message.MirrorPidResetRecord;
+import org.apache.kafka.common.message.MirrorPidResetRecordJsonConverter;
 import org.apache.kafka.common.message.SnapshotFooterRecord;
 import org.apache.kafka.common.message.SnapshotFooterRecordJsonConverter;
 import org.apache.kafka.common.message.SnapshotHeaderRecord;
@@ -499,6 +501,11 @@ public class DumpLogSegments {
                 VotersRecord voters = ControlRecordUtils.deserializeVotersRecord(record);
                 System.out.print(" KRaftVoters " +
                     VotersRecordJsonConverter.write(voters, voters.version()));
+                break;
+            case MIRROR_PID_RESET:
+                MirrorPidResetRecord mirrorPidReset = ControlRecordUtils.deserializeMirrorPidResetRecord(record);
+                System.out.print(" MirrorPidReset " +
+                    MirrorPidResetRecordJsonConverter.write(mirrorPidReset, mirrorPidReset.version()));
                 break;
             default:
                 System.out.print(" controlType: " + controlType + "(" + controlTypeId + ")");

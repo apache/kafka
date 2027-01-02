@@ -24,12 +24,14 @@ import org.apache.kafka.common.internals.Topic;
 import org.apache.kafka.common.record.internal.ControlRecordType;
 import org.apache.kafka.common.record.internal.EndTransactionMarker;
 import org.apache.kafka.common.record.internal.RecordBatch;
+import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.BufferSupplier;
 import org.apache.kafka.common.utils.internals.CloseableIterator;
 import org.apache.kafka.server.util.MockTime;
 import org.apache.kafka.test.TestUtils;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -1433,6 +1435,20 @@ public class ProducerStateManagerTest {
         File file = new File(logDir, "testReadWriteSnapshot");
         ProducerStateManager.writeSnapshot(file, expectedEntryMap, true);
         assertEntries(expectedEntryMap, ProducerStateManager.readSnapshot(file));
+    }
+
+    @Test
+    public void testResetProducersLogsErrorIfTransactionIsOngoing() {
+        appendEntry(stateManager, producerId, epoch, 0, 0L, time.milliseconds(), AppendOrigin.REPLICATION, true);
+
+        // The reset is still applied, as failing would prevent the log from being loaded
+        try (LogCaptureAppender appender = LogCaptureAppender.createAndRegister(ProducerStateManager.class)) {
+            appender.setClassLogger(ProducerStateManager.class, Level.ERROR);
+            stateManager.resetProducers();
+            assertEquals(1, appender.getMessages().size());
+        }
+        assertEquals(Map.of(), stateManager.activeProducers());
+        assertEquals(OptionalLong.of(0L), stateManager.firstUndecidedOffset());
     }
 
     private void appendEntry(ProducerStateManager stateManager,
