@@ -25,10 +25,9 @@ import org.apache.kafka.connect.source.SourceTask;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.BufferedReader;
+import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -49,8 +48,8 @@ public class FileStreamSourceTask extends SourceTask {
 
     private String filename;
     private InputStream stream;
-    private BufferedReader reader = null;
-    private char[] buffer;
+    private InputStream reader = null;
+    private byte[] buffer;
     private int offset = 0;
     private String topic;
     private int batchSize;
@@ -63,7 +62,7 @@ public class FileStreamSourceTask extends SourceTask {
 
     /* visible for testing */
     FileStreamSourceTask(int initialBufferSize) {
-        buffer = new char[initialBufferSize];
+        buffer = new byte[initialBufferSize];
     }
 
     @Override
@@ -79,7 +78,7 @@ public class FileStreamSourceTask extends SourceTask {
             stream = System.in;
             // Tracking offset for stdin doesn't make sense
             streamOffset = null;
-            reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8));
+            reader = new BufferedInputStream(stream);
         }
         topic = config.getString(FileStreamSourceConnector.TOPIC_CONFIG);
         batchSize = config.getInt(FileStreamSourceConnector.TASK_BATCH_SIZE_CONFIG);
@@ -113,7 +112,7 @@ public class FileStreamSourceTask extends SourceTask {
                 } else {
                     streamOffset = 0L;
                 }
-                reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8));
+                reader = new BufferedInputStream(stream);
                 log.debug("Opened {} for reading", logFilename());
             } catch (NoSuchFileException e) {
                 log.warn("Couldn't find file {} for FileStreamSourceTask, sleeping to wait for it to be created", logFilename());
@@ -131,7 +130,7 @@ public class FileStreamSourceTask extends SourceTask {
         // Instead we have to manage splitting lines ourselves, using simple backoff when no new data
         // is available.
         try {
-            final BufferedReader readerCopy;
+            final InputStream readerCopy;
             synchronized (this) {
                 readerCopy = reader;
             }
@@ -141,7 +140,7 @@ public class FileStreamSourceTask extends SourceTask {
             ArrayList<SourceRecord> records = null;
 
             int nread = 0;
-            while (readerCopy.ready()) {
+            while (readerCopy.available() > 0) {
                 nread = readerCopy.read(buffer, offset, buffer.length - offset);
                 log.trace("Read {} bytes from {}", nread, logFilename());
 
@@ -166,7 +165,7 @@ public class FileStreamSourceTask extends SourceTask {
                     } while (line != null);
 
                     if (!foundOneLine && offset == buffer.length) {
-                        char[] newbuf = new char[buffer.length * 2];
+                        byte[] newbuf = new byte[buffer.length * 2];
                         System.arraycopy(buffer, 0, newbuf, 0, buffer.length);
                         log.info("Increased buffer from {} to {}", buffer.length, newbuf.length);
                         buffer = newbuf;
@@ -206,7 +205,7 @@ public class FileStreamSourceTask extends SourceTask {
         }
 
         if (until != -1) {
-            String result = new String(buffer, 0, until);
+            String result = new String(buffer, 0, until, StandardCharsets.UTF_8);
             System.arraycopy(buffer, newStart, buffer, 0, buffer.length - newStart);
             offset = offset - newStart;
             if (streamOffset != null)
