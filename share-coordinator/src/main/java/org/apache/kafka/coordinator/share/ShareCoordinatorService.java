@@ -295,7 +295,8 @@ public class ShareCoordinatorService implements ShareCoordinator {
             TopicConfig.COMPRESSION_TYPE_CONFIG, BrokerCompressionType.PRODUCER.name,
             TopicConfig.SEGMENT_BYTES_CONFIG, String.valueOf(config.shareCoordinatorStateTopicSegmentBytes()),
             TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, String.valueOf(config.shareCoordinatorStateTopicMinIsr()),
-            TopicConfig.RETENTION_MS_CONFIG, "-1"
+            TopicConfig.RETENTION_MS_CONFIG, "-1",
+            TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG, "false"
         );
     }
 

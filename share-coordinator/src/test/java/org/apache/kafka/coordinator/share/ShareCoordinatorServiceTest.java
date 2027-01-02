@@ -50,6 +50,7 @@ import org.apache.kafka.image.MetadataDelta;
 import org.apache.kafka.image.MetadataImage;
 import org.apache.kafka.image.MetadataProvenance;
 import org.apache.kafka.server.common.ShareVersion;
+import org.apache.kafka.server.record.BrokerCompressionType;
 import org.apache.kafka.server.share.SharePartitionKey;
 import org.apache.kafka.server.util.MockTime;
 import org.apache.kafka.server.util.timer.MockTimer;
@@ -2175,14 +2176,17 @@ class ShareCoordinatorServiceTest {
             writer
         ));
 
-        Set<String> propNames = Set.of(
-            TopicConfig.CLEANUP_POLICY_CONFIG,
-            TopicConfig.COMPRESSION_TYPE_CONFIG,
-            TopicConfig.SEGMENT_BYTES_CONFIG,
-            TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG,
-            TopicConfig.RETENTION_MS_CONFIG
+        assertEquals(
+            Map.of(
+                TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_DELETE,
+                TopicConfig.COMPRESSION_TYPE_CONFIG, BrokerCompressionType.PRODUCER.name,
+                TopicConfig.SEGMENT_BYTES_CONFIG, "1000",
+                TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, "1",
+                TopicConfig.RETENTION_MS_CONFIG, "-1",
+                TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG, "false"
+            ),
+            service.shareGroupStateTopicConfigs()
         );
-        assertEquals(propNames, service.shareGroupStateTopicConfigs().keySet());
 
         service.shutdown();
     }

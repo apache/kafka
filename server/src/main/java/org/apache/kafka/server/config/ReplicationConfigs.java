@@ -127,7 +127,10 @@ public class ReplicationConfigs {
     public static final String UNCLEAN_LEADER_ELECTION_ENABLE_DOC = "Indicates whether to enable replicas not in the ISR set to be elected as leader as a last resort, even though doing so may result in data loss" +
             "<p>Note: In KRaft mode, when enabling this config dynamically, it needs to wait for the unclean leader election " +
             "thread to trigger election periodically (default is 5 minutes). Please run <code>kafka-leader-election.sh</code> with <code>unclean</code> option " +
-            "to trigger the unclean leader election immediately if needed.</p>";
+            "to trigger the unclean leader election immediately if needed.</p>" +
+            "<p>Note: This config does not apply to internal topics, such as <code>__consumer_offsets</code>, <code>__share_group_state</code> " +
+            "and <code>__transaction_state</code>. An unclean leader election only happens automatically for them when <code>unclean.leader.election.enable</code> " +
+            "is set to true on the topic itself.</p>";
 
     public static final String INTER_BROKER_SECURITY_PROTOCOL_CONFIG = "security.inter.broker.protocol";
     public static final String INTER_BROKER_SECURITY_PROTOCOL_DEFAULT = SecurityProtocol.PLAINTEXT.toString();

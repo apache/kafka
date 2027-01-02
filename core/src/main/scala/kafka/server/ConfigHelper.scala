@@ -20,7 +20,7 @@ package kafka.server
 import java.util.{Collections, Properties}
 import kafka.utils.Logging
 import org.apache.kafka.common.acl.AclOperation.DESCRIBE_CONFIGS
-import org.apache.kafka.common.config.{ConfigDef, ConfigResource}
+import org.apache.kafka.common.config.{ConfigDef, ConfigResource, TopicConfig}
 import org.apache.kafka.common.errors.{ApiException, InvalidRequestException}
 import org.apache.kafka.common.internals.Topic
 import org.apache.kafka.common.message.DescribeConfigsRequestData.DescribeConfigsResource
@@ -90,9 +90,16 @@ class ConfigHelper(metadataCache: MetadataCache, config: KafkaConfig, configRepo
             Topic.validate(topic)
             if (metadataCache.contains(topic)) {
               val topicProps = configRepository.topicConfig(topic)
-              val logConfig = LogConfig.fromProps(config.extractLogConfigMap, topicProps)
+              // Only the topic config of unclean.leader.election.enable applies to internal topics, because an unclean
+              // leader election makes their coordinators lose state.
+              val serverLogConfigs = if (Topic.isInternal(topic)) {
+                val configs = new java.util.HashMap[String, AnyRef](config.extractLogConfigMap)
+                configs.remove(TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG)
+                configs
+              } else config.extractLogConfigMap
+              val logConfig = LogConfig.fromProps(serverLogConfigs, topicProps)
               // Internal configs are reported only when set on the topic itself, consistent with the CreateTopics response.
-              createResponseConfig(resource, logConfig, logConfig.overriddenConfigs, createTopicConfigEntry(logConfig, topicProps, includeSynonyms, includeDocumentation)(_, _))
+              createResponseConfig(resource, logConfig, logConfig.overriddenConfigs, createTopicConfigEntry(topic, logConfig, topicProps, includeSynonyms, includeDocumentation)(_, _))
             } else {
               new DescribeConfigsResponseData.DescribeConfigsResult().setErrorCode(Errors.UNKNOWN_TOPIC_OR_PARTITION.code)
                 .setConfigs(Collections.emptyList[DescribeConfigsResponseData.DescribeConfigsResourceResult])
@@ -216,7 +223,7 @@ class ConfigHelper(metadataCache: MetadataCache, config: KafkaConfig, configRepo
       .setDocumentation(configDocumentation).setConfigType(dataType.id)
   }
 
-  def createTopicConfigEntry(logConfig: LogConfig, topicProps: Properties, includeSynonyms: Boolean, includeDocumentation: Boolean)
+  def createTopicConfigEntry(topic: String, logConfig: LogConfig, topicProps: Properties, includeSynonyms: Boolean, includeDocumentation: Boolean)
                             (name: String, value: Any): DescribeConfigsResponseData.DescribeConfigsResourceResult = {
     val configEntryType = LogConfig.configType(name).toScala
     val isSensitive = KafkaConfig.maybeSensitive(configEntryType)
@@ -230,6 +237,8 @@ class ConfigHelper(metadataCache: MetadataCache, config: KafkaConfig, configRepo
       val list = Option(ServerTopicConfigSynonyms.TOPIC_CONFIG_SYNONYMS.get(name))
         .map(s => configSynonyms(s, brokerSynonyms(s), isSensitive))
         .getOrElse(List.empty)
+        .filter(s => s.source == ConfigSource.DEFAULT_CONFIG.id ||
+          !(Topic.isInternal(topic) && name == TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG))
       if (!topicProps.containsKey(name))
         list
       else

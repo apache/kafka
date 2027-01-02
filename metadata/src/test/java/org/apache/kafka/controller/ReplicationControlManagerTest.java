@@ -30,6 +30,7 @@ import org.apache.kafka.common.errors.InvalidTopicException;
 import org.apache.kafka.common.errors.PolicyViolationException;
 import org.apache.kafka.common.errors.StaleBrokerEpochException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.internals.Topic;
 import org.apache.kafka.common.message.AlterPartitionReassignmentsRequestData;
 import org.apache.kafka.common.message.AlterPartitionReassignmentsRequestData.ReassignablePartition;
 import org.apache.kafka.common.message.AlterPartitionReassignmentsRequestData.ReassignableTopic;
@@ -52,6 +53,7 @@ import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableReplicaA
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopic;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopicCollection;
 import org.apache.kafka.common.message.CreateTopicsResponseData;
+import org.apache.kafka.common.message.CreateTopicsResponseData.CreatableTopicConfigs;
 import org.apache.kafka.common.message.CreateTopicsResponseData.CreatableTopicResult;
 import org.apache.kafka.common.message.ElectLeadersRequestData;
 import org.apache.kafka.common.message.ElectLeadersRequestData.TopicPartitions;
@@ -75,6 +77,7 @@ import org.apache.kafka.common.protocol.ApiMessage;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AlterPartitionRequest;
 import org.apache.kafka.common.requests.ApiError;
+import org.apache.kafka.common.requests.DescribeConfigsResponse;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Utils;
@@ -2828,6 +2831,48 @@ public class ReplicationControlManagerTest {
             assertArrayEquals(new int[] {2}, ctx.replicationControl.getPartition(fooId, 2).isr);
             assertEquals(2, ctx.replicationControl.getPartition(fooId, 2).leader);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        Topic.GROUP_METADATA_TOPIC_NAME,
+        Topic.TRANSACTION_STATE_TOPIC_NAME,
+        Topic.SHARE_GROUP_STATE_TOPIC_NAME
+    })
+    public void testInternalTopicOnlyAllowsUncleanLeaderElectionSetOnTheTopic(String topic) {
+        ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder()
+            .setStaticConfig(TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG, "true")
+            .build();
+        ReplicationControlManager replication = ctx.replicationControl;
+        ctx.registerBrokers(0, 1, 2);
+        ctx.unfenceBrokers(0, 1, 2);
+        CreatableTopicResult created = ctx.createTestTopic(topic, new int[][]{new int[]{1, 2}});
+        // The CreateTopics response reports the default rather than the static config
+        CreatableTopicConfigs uncleanConfig = created.configs().stream()
+            .filter(config -> config.name().equals(TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG))
+            .findFirst().orElseThrow();
+        assertEquals("false", uncleanConfig.value());
+        assertEquals(DescribeConfigsResponse.ConfigSource.DEFAULT_CONFIG.id(), uncleanConfig.configSource());
+
+        Uuid topicId = created.topicId();
+        ctx.fenceBrokers(0, 1, 2);
+        assertArrayEquals(new int[] {2}, replication.getPartition(topicId, 0).isr);
+        assertEquals(-1, replication.getPartition(topicId, 0).leader);
+
+        // The out-of-sync replica comes back, but the static config does not apply to the internal topic
+        ctx.unfenceBrokers(1);
+        assertEquals(-1, replication.getPartition(topicId, 0).leader);
+        assertEquals(0, replication.maybeElectUncleanLeaders().records().size());
+
+        // Enabling it on the topic itself allows the unclean leader election
+        ctx.replay(ctx.configurationControl.incrementalAlterConfigs(
+            Map.of(new ConfigResource(ConfigResource.Type.TOPIC, topic),
+                Map.of(TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG,
+                    new AbstractMap.SimpleImmutableEntry<>(AlterConfigOp.OpType.SET, "true"))),
+            true, false).records());
+        ctx.replay(replication.maybeElectUncleanLeaders().records());
+        assertArrayEquals(new int[] {1}, replication.getPartition(topicId, 0).isr);
+        assertEquals(1, replication.getPartition(topicId, 0).leader);
     }
 
     private void assertElectLeadersResponse(

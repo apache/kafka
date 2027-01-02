@@ -842,7 +842,7 @@ public class ReplicationControlManager {
             setErrorMessage(null);
         if (authorizedToReturnConfigs) {
             Map<String, ConfigEntry> effectiveConfig = configurationControl.
-                computeEffectiveTopicConfigs(creationConfigs);
+                computeEffectiveTopicConfigs(topic.name(), creationConfigs);
             List<String> configNames = new ArrayList<>(effectiveConfig.keySet());
             configNames.sort(String::compareTo);
             for (String configName : configNames) {
