@@ -953,6 +953,12 @@ public class GroupCoordinatorConfigTest {
         GroupCoordinatorConfig whitespaceTagsConfig = createConfig(configs);
         assertEquals(List.of("zone", "cluster"), whitespaceTagsConfig.streamsGroupRackAwareAssignmentTags());
 
+        // can parse a value that is already a list
+        configs.clear();
+        configs.put(GroupCoordinatorConfig.STREAMS_GROUP_RACK_AWARE_ASSIGNMENT_TAGS_CONFIG, List.of("zone", "cluster"));
+        GroupCoordinatorConfig listTagsConfig = createConfig(configs);
+        assertEquals(List.of("zone", "cluster"), listTagsConfig.streamsGroupRackAwareAssignmentTags());
+
         // rejects empty entries in the list
         configs.clear();
         configs.put(GroupCoordinatorConfig.STREAMS_GROUP_RACK_AWARE_ASSIGNMENT_TAGS_CONFIG, "zone, ");
@@ -968,6 +974,12 @@ public class GroupCoordinatorConfigTest {
         // duplicate tag keys are detected regardless of surrounding whitespace
         configs.clear();
         configs.put(GroupCoordinatorConfig.STREAMS_GROUP_RACK_AWARE_ASSIGNMENT_TAGS_CONFIG, " zone , zone ");
+        assertEquals("group.streams.rack.aware.assignment.tags must not contain duplicate tag keys.",
+            assertThrows(IllegalArgumentException.class, () -> createConfig(configs)).getMessage());
+
+        // duplicate tag keys are detected when the value is already a list
+        configs.clear();
+        configs.put(GroupCoordinatorConfig.STREAMS_GROUP_RACK_AWARE_ASSIGNMENT_TAGS_CONFIG, List.of("zone", "zone"));
         assertEquals("group.streams.rack.aware.assignment.tags must not contain duplicate tag keys.",
             assertThrows(IllegalArgumentException.class, () -> createConfig(configs)).getMessage());
     }
