@@ -124,7 +124,7 @@ Following from the example first shown in section [State Stores](../processor-ap
 
 Record caches are not supported for [versioned state stores](../processor-api#streams-developer-guide-state-store-versioned).
 
-To avoid reading stale data, you can `flush()` the store before creating the iterator. Note, that flushing too often can lead to performance degradation if RocksDB is used, so we advise to avoid flushing manually in general.
+While you iterate over a store with caching enabled, do not call `get()`, `put()` or `delete()` on the same store. These calls can evict entries from the cache, and the iterator can then return the old values of these entries. For example, to delete the entries that you have read, collect their keys, close the iterator, and then delete them. If you cannot avoid these calls, disable caching for the store. Calling `flush()` before you create the iterator does not help: since 4.3, it does nothing.
 
 # RocksDB
 
