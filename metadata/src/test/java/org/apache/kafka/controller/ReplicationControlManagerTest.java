@@ -66,6 +66,7 @@ import org.apache.kafka.common.message.ListPartitionReassignmentsResponseData.On
 import org.apache.kafka.common.metadata.BrokerRegistrationChangeRecord;
 import org.apache.kafka.common.metadata.ClearElrRecord;
 import org.apache.kafka.common.metadata.ConfigRecord;
+import org.apache.kafka.common.metadata.FeatureLevelRecord;
 import org.apache.kafka.common.metadata.PartitionChangeRecord;
 import org.apache.kafka.common.metadata.PartitionRecord;
 import org.apache.kafka.common.metadata.RegisterBrokerRecord;
@@ -91,6 +92,7 @@ import org.apache.kafka.metadata.Replicas;
 import org.apache.kafka.metadata.placement.UsableBroker;
 import org.apache.kafka.raft.KRaftConfigs;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
+import org.apache.kafka.server.common.EligibleLeaderReplicasVersion;
 import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.common.TopicIdPartition;
 import org.apache.kafka.server.policy.CreateTopicPolicy;
@@ -115,6 +117,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -930,6 +933,97 @@ public class ReplicationControlManagerTest {
         partition = replicationControl.getPartition(topicIdPartition.topicId(), topicIdPartition.partitionId());
         assertArrayEquals(new int[]{2}, partition.elr, partition.toString());
         assertArrayEquals(new int[]{0}, partition.lastKnownElr, partition.toString());
+    }
+
+    /**
+     * All brokers fail at the same time while ELR is disabled, and then ELR is enabled.
+     *
+     * @return The last leader of the partition.
+     */
+    private static int loseLeaderAndEnableElr(ReplicationControlTestContext ctx, TopicIdPartition topicIdPartition) {
+        ctx.time.sleep(TimeUnit.MINUTES.toMillis(1));
+        int lastLeader = NO_LEADER;
+        while (ctx.currentLeader(topicIdPartition).isPresent()) {
+            lastLeader = ctx.currentLeader(topicIdPartition).getAsInt();
+            ctx.replay(ctx.replicationControl.maybeFenceOneStaleBroker().records());
+        }
+        PartitionRegistration partition = ctx.replicationControl.getPartition(topicIdPartition.topicId(), topicIdPartition.partitionId());
+        assertArrayEquals(new int[]{lastLeader}, partition.isr, partition.toString());
+        assertArrayEquals(new int[]{}, partition.lastKnownElr, partition.toString());
+
+        ctx.featureControl.replay(new FeatureLevelRecord().
+            setName(EligibleLeaderReplicasVersion.FEATURE_NAME).
+            setFeatureLevel(EligibleLeaderReplicasVersion.ELRV_1.featureLevel()));
+        return lastLeader;
+    }
+
+    private static void assertOnlyLastKnownLeaderIsElected(
+        ReplicationControlTestContext ctx,
+        TopicIdPartition topicIdPartition,
+        int lastLeader
+    ) {
+        PartitionRegistration partition = ctx.replicationControl.getPartition(topicIdPartition.topicId(), topicIdPartition.partitionId());
+        assertArrayEquals(new int[]{}, partition.isr, partition.toString());
+        assertArrayEquals(new int[]{}, partition.elr, partition.toString());
+        assertArrayEquals(new int[]{lastLeader}, partition.lastKnownElr, partition.toString());
+
+        for (int brokerId : new int[] {0, 1, 2}) {
+            if (brokerId != lastLeader) ctx.unfenceBrokers(brokerId);
+        }
+        assertEquals(OptionalInt.empty(), ctx.currentLeader(topicIdPartition));
+
+        ctx.unfenceBrokers(lastLeader);
+        partition = ctx.replicationControl.getPartition(topicIdPartition.topicId(), topicIdPartition.partitionId());
+        assertEquals(lastLeader, partition.leader, partition.toString());
+        assertArrayEquals(new int[]{lastLeader}, partition.isr, partition.toString());
+        assertArrayEquals(new int[]{}, partition.lastKnownElr, partition.toString());
+        assertEquals(LeaderRecoveryState.RECOVERING, partition.leaderRecoveryState);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testEligibleLeaderReplicas_EnabledWhilePartitionHasNoLeader(boolean cleanShutdownFirst) {
+        ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder().build();
+        ctx.registerBrokers(0, 1, 2);
+        ctx.unfenceBrokers(0, 1, 2);
+        Uuid topicId = ctx.createTestTopic("foo", new int[][] {new int[] {0, 1, 2}}).topicId();
+        TopicIdPartition topicIdPartition = new TopicIdPartition(topicId, 0);
+        int lastLeader = loseLeaderAndEnableElr(ctx, topicIdPartition);
+
+        if (cleanShutdownFirst) {
+            // The last leader moves from the ISR to the ELR.
+            ctx.handleBrokersShutdown(true, lastLeader);
+            PartitionRegistration partition = ctx.replicationControl.getPartition(topicId, 0);
+            assertArrayEquals(new int[]{}, partition.isr, partition.toString());
+            assertArrayEquals(new int[]{lastLeader}, partition.elr, partition.toString());
+        }
+
+        ctx.handleBrokersShutdown(false, lastLeader);
+        assertOnlyLastKnownLeaderIsElected(ctx, topicIdPartition, lastLeader);
+    }
+
+    @Test
+    public void testEligibleLeaderReplicas_ReassignmentOfLeaderlessPartitionDoesNotStoreNoLeader() {
+        ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder().build();
+        ctx.registerBrokers(0, 1, 2);
+        ctx.unfenceBrokers(0, 1, 2);
+        Uuid topicId = ctx.createTestTopic("foo", new int[][] {new int[] {0, 1, 2}}).topicId();
+        TopicIdPartition topicIdPartition = new TopicIdPartition(topicId, 0);
+        int lastLeader = loseLeaderAndEnableElr(ctx, topicIdPartition);
+
+        // The reassignment completes at once and removes two replicas, which bumps the leader epoch.
+        ControllerResult<AlterPartitionReassignmentsResponseData> result = ctx.replicationControl.alterPartitionReassignments(
+            new AlterPartitionReassignmentsRequestData().setTopics(List.of(
+                new ReassignableTopic().setName("foo").setPartitions(List.of(
+                    new ReassignablePartition().setPartitionIndex(0).setReplicas(List.of(lastLeader)))))));
+        ctx.replay(result.records());
+        PartitionRegistration partition = ctx.replicationControl.getPartition(topicId, 0);
+        assertArrayEquals(new int[]{lastLeader}, partition.replicas, partition.toString());
+        assertEquals(NO_LEADER, partition.leader, partition.toString());
+        assertArrayEquals(new int[]{}, partition.lastKnownElr, partition.toString());
+
+        ctx.handleBrokersShutdown(false, lastLeader);
+        assertOnlyLastKnownLeaderIsElected(ctx, topicIdPartition, lastLeader);
     }
 
     @ParameterizedTest

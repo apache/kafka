@@ -1394,4 +1394,40 @@ public class PartitionChangeBuilderTest {
         // No change to the partition.
         assertEquals(Optional.empty(), builder.build());
     }
+
+    @ParameterizedTest
+    @EnumSource(value = Election.class)
+    public void testEligibleLeaderReplicas_LastIsrMemberOfLeaderlessPartitionBecomesLastKnownLeader(Election type) {
+        short version = 2;
+        // The partition lost its leader while ELR was disabled: the last leader is still in the ISR,
+        // and no last known leader is stored.
+        PartitionRegistration partition = new PartitionRegistration.Builder()
+            .setReplicas(new int[] {1, 2, 3})
+            .setDirectories(DirectoryId.unassignedArray(3))
+            .setIsr(new int[] {1})
+            .setElr(new int[] {})
+            .setLastKnownElr(new int[] {})
+            .setLeader(-1)
+            .setLeaderRecoveryState(LeaderRecoveryState.RECOVERED)
+            .setLeaderEpoch(100)
+            .setPartitionEpoch(200)
+            .build();
+        Uuid topicId = Uuid.fromString("FbrrdcfiR-KC2CPSTHaJrg");
+
+        PartitionChangeBuilder builder = new PartitionChangeBuilder(partition, topicId, 0, r -> false,
+                metadataVersionForPartitionChangeRecordVersion(version), 2, true)
+            .setElection(type)
+            .setUncleanShutdownReplicas(List.of(1))
+            .setDefaultDirProvider(DEFAULT_DIR_PROVIDER)
+            .setTargetIsr(List.of());
+
+        assertEquals(Optional.of(new ApiMessageAndVersion(
+            new PartitionChangeRecord()
+                .setTopicId(topicId)
+                .setPartitionId(0)
+                .setIsr(List.of())
+                .setLastKnownElr(List.of(1)),
+            version
+        )), builder.build());
+    }
 }
