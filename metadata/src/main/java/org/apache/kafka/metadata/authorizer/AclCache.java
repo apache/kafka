@@ -20,10 +20,13 @@ package org.apache.kafka.metadata.authorizer;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.acl.AclBinding;
 import org.apache.kafka.common.acl.AclBindingFilter;
+import org.apache.kafka.common.resource.PatternType;
+import org.apache.kafka.common.resource.ResourceType;
 import org.apache.kafka.server.immutable.ImmutableMap;
 import org.apache.kafka.server.immutable.ImmutableNavigableSet;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -40,17 +43,35 @@ public class AclCache {
      */
     private final ImmutableMap<Uuid, StandardAcl> aclsById;
 
+    /**
+     * Counts of literal wildcard ("*") ACLs indexed by {@link ResourceType#ordinal()}.
+     */
+    private final int[] wildcardAclCounts;
+
     AclCache() {
-        this(ImmutableNavigableSet.empty(), ImmutableMap.empty());
+        this(ImmutableNavigableSet.empty(), ImmutableMap.empty(), new int[ResourceType.values().length]);
     }
 
-    private AclCache(final ImmutableNavigableSet<StandardAcl> aclsByResource, final ImmutableMap<Uuid, StandardAcl> aclsById) {
+    private AclCache(
+        final ImmutableNavigableSet<StandardAcl> aclsByResource,
+        final ImmutableMap<Uuid, StandardAcl> aclsById,
+        final int[] wildcardAclCounts
+    ) {
         this.aclsByResource = aclsByResource;
         this.aclsById = aclsById;
+        this.wildcardAclCounts = wildcardAclCounts;
     }
 
     public ImmutableNavigableSet<StandardAcl> aclsByResource() {
         return aclsByResource;
+    }
+
+    boolean hasWildcardAcls(ResourceType resourceType) {
+        return wildcardAclCounts[resourceType.ordinal()] > 0;
+    }
+
+    private static boolean isWildcardAcl(StandardAcl acl) {
+        return acl.patternType() == PatternType.LITERAL && StandardAuthorizerData.WILDCARD.equals(acl.resourceName());
     }
 
     Iterable<AclBinding> acls(AclBindingFilter filter) {
@@ -86,7 +107,12 @@ public class AclCache {
         }
 
         ImmutableNavigableSet<StandardAcl> aclsByResource = this.aclsByResource.added(acl);
-        return new AclCache(aclsByResource, aclsById);
+        int[] nextWildcardCounts = this.wildcardAclCounts;
+        if (isWildcardAcl(acl)) {
+            nextWildcardCounts = Arrays.copyOf(this.wildcardAclCounts, this.wildcardAclCounts.length);
+            nextWildcardCounts[acl.resourceType().ordinal()]++;
+        }
+        return new AclCache(aclsByResource, aclsById, nextWildcardCounts);
     }
 
     AclCache removeAcl(Uuid id) {
@@ -102,6 +128,11 @@ public class AclCache {
         }
 
         ImmutableNavigableSet<StandardAcl> aclsByResource = this.aclsByResource.removed(acl);
-        return new AclCache(aclsByResource, aclsById);
+        int[] nextWildcardCounts = this.wildcardAclCounts;
+        if (isWildcardAcl(acl)) {
+            nextWildcardCounts = Arrays.copyOf(this.wildcardAclCounts, this.wildcardAclCounts.length);
+            nextWildcardCounts[acl.resourceType().ordinal()]--;
+        }
+        return new AclCache(aclsByResource, aclsById, nextWildcardCounts);
     }
 }

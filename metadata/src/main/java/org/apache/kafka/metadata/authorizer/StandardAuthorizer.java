@@ -35,7 +35,6 @@ import org.apache.kafka.server.authorizer.AuthorizationResult;
 import org.apache.kafka.server.authorizer.AuthorizerServerInfo;
 
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -139,12 +138,9 @@ public class StandardAuthorizer implements ClusterMetadataAuthorizer, Monitorabl
     public List<AuthorizationResult> authorize(
             AuthorizableRequestContext requestContext,
             List<Action> actions) {
-        List<AuthorizationResult> results = new ArrayList<>(actions.size());
-        StandardAuthorizerData curData = data;
-        for (Action action : actions) {
-            AuthorizationResult result = curData.authorize(requestContext, action);
-            results.add(result);
-            authorizerMetrics.recordAuthorizerMetrics(result);
+        List<AuthorizationResult> results = data.authorize(requestContext, actions);
+        for (int i = 0; i < results.size(); i++) {
+            authorizerMetrics.recordAuthorizerMetrics(results.get(i));
         }
         return results;
     }

@@ -89,6 +89,7 @@ public class AuthorizerBenchmark {
     private Metrics metrics;
     private StandardAuthorizer authorizer;
     private List<Action> actions = new ArrayList<>();
+    private List<Action> batchActions = new ArrayList<>();
     private RequestContext authorizeContext;
     private RequestContext authorizeByResourceTypeContext;
     private AclBindingFilter filter;
@@ -114,6 +115,12 @@ public class AuthorizerBenchmark {
         actions = List.of(new Action(AclOperation.WRITE,
             new ResourcePattern(ResourceType.TOPIC, resourceNamePrefix + 95, PatternType.LITERAL),
             1, true, true));
+        batchActions = new ArrayList<>(50);
+        for (int i = 0; i < 50; i++) {
+            batchActions.add(new Action(AclOperation.WRITE,
+                new ResourcePattern(ResourceType.TOPIC, resourceNamePrefix + (95 + i), PatternType.LITERAL),
+                1, true, true));
+        }
         authorizeContext = new RequestContext(new RequestHeader(ApiKeys.PRODUCE, Integer.valueOf(1).shortValue(),
             "someclient", 1), "1", InetAddress.getByName("127.0.0.1"), principal,
             ListenerName.normalised("listener"), SecurityProtocol.PLAINTEXT, ClientInformation.EMPTY, false);
@@ -216,6 +223,11 @@ public class AuthorizerBenchmark {
     @Benchmark
     public List<AuthorizationResult> testAuthorizer() {
         return authorizer.authorize(authorizeContext, actions);
+    }
+
+    @Benchmark
+    public List<AuthorizationResult> testAuthorizerBatch() {
+        return authorizer.authorize(authorizeContext, batchActions);
     }
 
     @Benchmark
