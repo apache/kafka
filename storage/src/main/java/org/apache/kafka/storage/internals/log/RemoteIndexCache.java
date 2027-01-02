@@ -40,10 +40,10 @@ import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Iterator;
@@ -171,7 +171,7 @@ public class RemoteIndexCache implements Closeable {
     private Cache<Uuid, Entry> initEmptyCache(long maxSize, long ttlMs, boolean recordStats, Ticker ticker) {
         Caffeine<Uuid, Entry> builder = Caffeine.newBuilder()
                 .maximumWeight(maxSize)
-                .weigher((Uuid key, Entry entry) -> (int) entry.entrySizeBytes);
+                .weigher((Uuid key, Entry entry) -> (int) Math.min(entry.entrySizeBytes(), Integer.MAX_VALUE));
 
         if (recordStats) {
             builder.recordStats();
@@ -375,12 +375,30 @@ public class RemoteIndexCache implements Closeable {
         if (index == null) {
             File tmpIndexFile = new File(indexFile.getParentFile(), indexFile.getName() + RemoteIndexCache.TMP_FILE_SUFFIX);
             try (InputStream inputStream = fetchRemoteIndex.apply(remoteLogSegmentMetadata)) {
-                Files.copy(inputStream, tmpIndexFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                copyIndexFile(inputStream, tmpIndexFile.toPath(), indexFile.getName(), Integer.MAX_VALUE);
+            } catch (IOException | RuntimeException e) {
+                Files.deleteIfExists(tmpIndexFile.toPath());
+                throw e;
             }
             Utils.atomicMoveWithFallback(tmpIndexFile.toPath(), indexFile.toPath(), false);
             index = readIndex.apply(indexFile);
         }
         return index;
+    }
+
+    // Visible for testing
+    static void copyIndexFile(InputStream inputStream, Path target, String indexFileName, long maxBytes) throws IOException {
+        try (OutputStream outputStream = Files.newOutputStream(target)) {
+            byte[] buffer = new byte[16 * 1024];
+            long copied = 0;
+            int read;
+            while ((read = inputStream.read(buffer)) != -1) {
+                copied += read;
+                if (copied > maxBytes)
+                    throw new IOException("Remote index file " + indexFileName + " is larger than " + maxBytes + " bytes");
+                outputStream.write(buffer, 0, read);
+            }
+        }
     }
 
     public Entry getIndexEntry(RemoteLogSegmentMetadata metadata) {
