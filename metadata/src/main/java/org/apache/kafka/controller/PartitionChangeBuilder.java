@@ -323,6 +323,12 @@ public class PartitionChangeBuilder {
                     topicId, partitionId, Arrays.toString(partition.lastKnownElr));
             return false;
         }
+        if (!isRemainingReplica(partition.lastKnownElr[0])) {
+            log.trace("Try to elect last known leader for {}-{} but last known leader is not in both the current and the target replicas. " +
+                    "last known leader={}, current replicas={}, target replicas={}",
+                    topicId, partitionId, partition.lastKnownElr[0], Arrays.toString(partition.replicas), targetReplicas);
+            return false;
+        }
         if (!isAcceptableLeader.test(partition.lastKnownElr[0])) {
             log.trace("Try to elect last known leader for {}-{} but last known leader is not alive. last known leader={}",
                     topicId, partitionId, partition.lastKnownElr[0]);
@@ -335,6 +341,17 @@ public class PartitionChangeBuilder {
         // The valid new leader should be in either ISR or in ELR when ISR is empty.
         return (targetIsr.contains(replica) || (targetIsr.isEmpty() && targetElr.contains(replica))) &&
             isAcceptableLeader.test(replica);
+    }
+
+    /**
+     * Returns true if the replica is in both the current and the target replicas. Only such a replica can be in the
+     * ELR or the last known ELR, or be the last known leader.
+     *
+     * A replica that is removed from the partition deletes its log. Checking the current replicas also covers a
+     * removed replica that an older version left in these fields, if this change adds it back with an empty log.
+     */
+    private boolean isRemainingReplica(int replica) {
+        return Replicas.contains(partition.replicas, replica) && targetReplicas.contains(replica);
     }
 
     private void tryElection(PartitionChangeRecord record) {
@@ -526,11 +543,17 @@ public class PartitionChangeBuilder {
 
     private void maybeUpdateLastKnownLeader(PartitionChangeRecord record) {
         if (!useLastKnownLeaderInBalancedRecovery || !eligibleLeaderReplicasEnabled) return;
-        if (record.leader() == NO_LEADER && partition.lastKnownElr.length == 0) {
-            // Only update the last known leader when the first time the partition becomes leaderless.
+        if (record.leader() == NO_LEADER && partition.lastKnownElr.length == 0 &&
+                isRemainingReplica(partition.leader)) {
+            // Only update the last known leader when the first time the partition becomes leaderless. A leader that
+            // is removed from the partition is not stored, because it deletes its log.
             record.setLastKnownElr(List.of(partition.leader));
         } else if (record.leader() >= 0 && partition.lastKnownElr.length > 0) {
             // Clear the LastKnownElr field if the partition will have or continues to have a valid leader.
+            record.setLastKnownElr(List.of());
+        } else if (partition.lastKnownElr.length == 1 && !isRemainingReplica(partition.lastKnownElr[0])) {
+            // Clear the last known leader if it is not a replica or this change removes it. Otherwise, it could be
+            // elected with an empty log after it is added back.
             record.setLastKnownElr(List.of());
         }
     }
@@ -583,11 +606,13 @@ public class PartitionChangeBuilder {
         // 1. Include the current ISR
         // 2. Exclude the duplicate replicas between elr and target ISR.
         // 3. Exclude unclean shutdown replicas.
-        // To do that, we first union the current ISR and current elr, then filter out the target ISR and unclean shutdown
-        // Replicas.
+        // 4. Exclude the replicas that are not in both the current and the target replicas.
+        // To do that, we first union the current ISR and current elr, then filter out the target ISR, unclean shutdown
+        // Replicas and the replicas that are not in both the current and the target replicas.
         Set<Integer> candidateSet = new HashSet<>(targetElr);
         Arrays.stream(partition.isr).forEach(candidateSet::add);
         targetElr = candidateSet.stream()
+            .filter(this::isRemainingReplica)
             .filter(replica -> !targetIsrSet.contains(replica))
             .filter(replica -> uncleanShutdownReplicas == null || !uncleanShutdownReplicas.contains(replica))
             .collect(Collectors.toList());
@@ -596,6 +621,7 @@ public class PartitionChangeBuilder {
         // In order to reduce the metadata usage, the last known ELR excludes the members in ELR and current ISR.
         candidateSet.addAll(targetLastKnownElr);
         targetLastKnownElr = candidateSet.stream()
+            .filter(this::isRemainingReplica)
             .filter(replica -> !targetIsrSet.contains(replica))
             .filter(replica -> !targetElr.contains(replica))
             .collect(Collectors.toList());

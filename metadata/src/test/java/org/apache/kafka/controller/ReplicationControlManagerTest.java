@@ -933,6 +933,74 @@ public class ReplicationControlManagerTest {
     }
 
     @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    public void testEligibleLeaderReplicas_RemovedLeaderIsNotLastKnownLeader(int minIsr) {
+        ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder()
+            .setIsElrEnabled(true)
+            .build();
+        ReplicationControlManager replicationControl = ctx.replicationControl;
+        ctx.registerBrokers(0, 1, 2, 3, 4, 5);
+        ctx.unfenceBrokers(0, 1, 2, 3, 4, 5);
+        CreatableTopicResult createTopicResult = ctx.createTestTopic("foo",
+                new int[][] {new int[] {0, 1, 2}});
+
+        TopicIdPartition topicIdPartition = new TopicIdPartition(createTopicResult.topicId(), 0);
+        assertEquals(OptionalInt.of(0), ctx.currentLeader(topicIdPartition));
+        ctx.alterTopicConfig("foo", TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, String.valueOf(minIsr));
+        ctx.alterTopicConfig("foo", TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG, "true");
+
+        // Reassign the partition to {3, 4, 5}. Replica 3 joins the ISR.
+        AlterPartitionReassignmentsResponseData expectedResponse = new AlterPartitionReassignmentsResponseData().
+            setErrorMessage(null).setResponses(List.of(
+                new ReassignableTopicResponse().setName("foo").setPartitions(List.of(
+                    new ReassignablePartitionResponse().setPartitionIndex(0).
+                        setErrorMessage(null)))));
+        ControllerResult<AlterPartitionReassignmentsResponseData> alterResult =
+            replicationControl.alterPartitionReassignments(
+                new AlterPartitionReassignmentsRequestData().setTopics(List.of(
+                    new ReassignableTopic().setName("foo").setPartitions(List.of(
+                        new ReassignablePartition().setPartitionIndex(0).
+                            setReplicas(List.of(3, 4, 5)))))));
+        assertEquals(expectedResponse, alterResult.response());
+        ctx.replay(alterResult.records());
+        ctx.alterPartition(topicIdPartition, 0, isrWithDefaultEpoch(0, 1, 2, 3), LeaderRecoveryState.RECOVERED);
+
+        // The original replicas go offline, and replica 0 is the last one to leave the ISR. Replica 3 becomes the
+        // leader.
+        ctx.fenceBrokers(Set.of(1));
+        ctx.fenceBrokers(Set.of(1, 2));
+        ctx.fenceBrokers(Set.of(0, 1, 2));
+        PartitionRegistration partition = replicationControl.getPartition(topicIdPartition.topicId(), topicIdPartition.partitionId());
+        assertArrayEquals(new int[]{3}, partition.isr, partition.toString());
+        assertArrayEquals(minIsr == 2 ? new int[]{0} : new int[]{}, partition.elr, partition.toString());
+        assertEquals(3, partition.leader, partition.toString());
+
+        // Cancel the reassignment. Replica 3 is removed, so it should not be stored as the last known leader.
+        ControllerResult<AlterPartitionReassignmentsResponseData> cancelResult =
+            replicationControl.alterPartitionReassignments(
+                new AlterPartitionReassignmentsRequestData().setTopics(List.of(
+                    new ReassignableTopic().setName("foo").setPartitions(List.of(
+                        new ReassignablePartition().setPartitionIndex(0).
+                            setReplicas(null))))));
+        assertEquals(expectedResponse, cancelResult.response());
+        ctx.replay(cancelResult.records());
+        partition = replicationControl.getPartition(topicIdPartition.topicId(), topicIdPartition.partitionId());
+        assertArrayEquals(new int[]{0, 1, 2}, partition.replicas, partition.toString());
+        assertArrayEquals(new int[]{0}, partition.isr, partition.toString());
+        assertArrayEquals(new int[]{}, partition.elr, partition.toString());
+        assertArrayEquals(new int[]{}, partition.lastKnownElr, partition.toString());
+        assertEquals(NO_LEADER, partition.leader, partition.toString());
+
+        // An unclean shutdown of the last ISR member should not elect the removed replica.
+        ctx.handleBrokersShutdown(false, 0);
+        partition = replicationControl.getPartition(topicIdPartition.topicId(), topicIdPartition.partitionId());
+        assertArrayEquals(new int[]{}, partition.isr, partition.toString());
+        assertArrayEquals(new int[]{}, partition.elr, partition.toString());
+        assertArrayEquals(new int[]{}, partition.lastKnownElr, partition.toString());
+        assertEquals(NO_LEADER, partition.leader, partition.toString());
+    }
+
+    @ParameterizedTest
     @ApiKeyVersionsSource(apiKey = ApiKeys.ALTER_PARTITION)
     public void testAlterPartitionHandleUnknownTopicIdOrName(short version) {
         ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder().build();
