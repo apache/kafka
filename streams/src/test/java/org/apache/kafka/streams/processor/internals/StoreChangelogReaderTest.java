@@ -40,6 +40,7 @@ import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.StreamsConfig;
+import org.apache.kafka.streams.errors.ProcessorStateException;
 import org.apache.kafka.streams.errors.StreamsException;
 import org.apache.kafka.streams.errors.TaskCorruptedException;
 import org.apache.kafka.streams.processor.StandbyUpdateListener.SuspendReason;
@@ -104,6 +105,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -1851,6 +1853,69 @@ public class StoreChangelogReaderTest {
             () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds())
         );
         assertEquals(kaboom, thrown.getCause());
+    }
+
+    @Test
+    public void shouldAttachTaskIdWhenStoreRestoreFails() {
+        setupActiveStateManager();
+        setupStoreMetadata();
+        setupStore();
+        final TaskId taskId = new TaskId(0, 3);
+
+        when(storeMetadata.offset()).thenReturn(5L);
+        when(activeStateManager.taskId()).thenReturn(taskId);
+        doThrow(new ProcessorStateException("Exception caught while trying to restore state", kaboom))
+            .when(activeStateManager).restore(any(), any(), any());
+
+        adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
+
+        final StoreChangelogReader changelogReader =
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
+
+        changelogReader.register(tp, activeStateManager);
+        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
+
+        consumer.addRecord(new ConsumerRecord<>(topicName, 0, 6L, "key".getBytes(), "value".getBytes()));
+
+        final StreamsException thrown = assertThrows(
+            StreamsException.class,
+            () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds())
+        );
+        assertEquals(Optional.of(taskId), thrown.taskId());
+    }
+
+    @Test
+    public void shouldAttachTaskIdWhenRestoreListenerFailsOnBatchRestored() {
+        setupActiveStateManager();
+        setupStoreMetadata();
+        setupStore();
+        final TaskId taskId = new TaskId(0, 3);
+
+        when(storeMetadata.offset()).thenReturn(5L);
+        when(activeStateManager.taskId()).thenReturn(taskId);
+
+        adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
+
+        final MockStateRestoreListener batchFailingListener = new MockStateRestoreListener() {
+            @Override
+            public void onBatchRestored(final TopicPartition tp, final String store, final long bedOffset, final long numRestored) {
+                throw kaboom;
+            }
+        };
+        final StoreChangelogReader changelogReader =
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), batchFailingListener, standbyListener);
+
+        changelogReader.register(tp, activeStateManager);
+        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
+
+        consumer.addRecord(new ConsumerRecord<>(topicName, 0, 6L, "key".getBytes(), "value".getBytes()));
+
+        final StreamsException thrown = assertThrows(
+            StreamsException.class,
+            () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds())
+        );
+        assertEquals(kaboom, thrown.getCause());
+        assertEquals(Optional.of(taskId), thrown.taskId());
     }
 
     @Test
