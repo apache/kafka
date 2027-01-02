@@ -128,6 +128,23 @@ public class ProducerBatchTest {
     }
 
     @Test
+    public void testBatchCompletesWhenCallbackThrowsError() throws Exception {
+        ProducerBatch batch = new ProducerBatch(new TopicPartition("topic", 1), memoryRecordsBuilder, now);
+        FutureRecordMetadata firstFuture = batch.tryAppend(now, null, new byte[10], Record.EMPTY_HEADERS, (metadata, exception) -> {
+            throw new NoClassDefFoundError("thrown by the user callback");
+        }, now);
+        MockCallback secondCallback = new MockCallback();
+        FutureRecordMetadata secondFuture = batch.tryAppend(now, null, new byte[10], Record.EMPTY_HEADERS, secondCallback, now);
+
+        assertTrue(batch.complete(500L, 10L));
+
+        assertEquals(1, secondCallback.invocations);
+        assertTrue(firstFuture.isDone());
+        assertEquals(500L, firstFuture.get().offset());
+        assertEquals(501L, secondFuture.get().offset());
+    }
+
+    @Test
     public void testSplitPreservesHeaders() {
         for (CompressionType compressionType : CompressionType.values()) {
             MemoryRecordsBuilder builder = MemoryRecords.builder(

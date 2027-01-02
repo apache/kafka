@@ -337,8 +337,9 @@ public class ProducerBatch {
                         thunk.callback.onCompletion(null, exception);
                     }
                 }
-            } catch (Exception e) {
-                log.error("Error executing user-provided callback on message for topic-partition '{}'", topicPartition, e);
+            } catch (Throwable t) {
+                // An error thrown by one callback must not keep the batch from being completed or stop the sender thread
+                log.error("Error executing user-provided callback on message for topic-partition '{}'", topicPartition, t);
             }
         }
 
