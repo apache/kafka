@@ -336,6 +336,12 @@ public class StreamsGroup implements Group {
     private int endpointInformationEpoch = 0;
 
     /**
+     * The time at which the group became empty, or -1 if it is not empty or the time is unknown,
+     * for example when the group became empty before this was recorded.
+     */
+    private final TimelineLong emptyStateTimestamp;
+
+    /**
      * Cache for endpoint-to-partitions mappings, keyed by member ID.
      * Entries are explicitly invalidated when a member's tasks change, the member is removed,
      * or the topology changes.
@@ -366,6 +372,8 @@ public class StreamsGroup implements Group {
         this.storedDescriptionTopologyEpoch.set(STORED_TOPOLOGY_EPOCH_NONE);
         this.failedDescriptionTopologyEpoch = new TimelineInteger(snapshotRegistry);
         this.failedDescriptionTopologyEpoch.set(-1);
+        this.emptyStateTimestamp = new TimelineLong(snapshotRegistry);
+        this.emptyStateTimestamp.set(-1L);
         this.metadataHash = new TimelineLong(snapshotRegistry);
         this.targetAssignmentMetadata = new TimelineObject<>(snapshotRegistry, TargetAssignmentMetadata.INITIAL);
         this.targetAssignment = new TimelineHashMap<>(snapshotRegistry, 0);
@@ -1368,7 +1376,30 @@ public class StreamsGroup implements Group {
      */
     @Override
     public Optional<OffsetExpirationCondition> offsetExpirationCondition() {
-        return Optional.of(new OffsetExpirationConditionImpl(offsetAndMetadata -> offsetAndMetadata.commitTimestampMs));
+        // As for classic groups, the retention of an empty group starts when it became empty.
+        // Offsets committed after that, for example by an admin client, keep their commit time.
+        long emptyTimestampMs = isEmpty() ? emptyStateTimestamp.get() : -1L;
+        return Optional.of(new OffsetExpirationConditionImpl(
+            offsetAndMetadata -> Math.max(offsetAndMetadata.commitTimestampMs, emptyTimestampMs))
+        );
+    }
+
+    /**
+     * Gets the time at which the group became empty.
+     *
+     * @return The time at which the group became empty, or -1 if it is not empty or the time is unknown.
+     */
+    public long emptyStateTimestamp() {
+        return emptyStateTimestamp.get();
+    }
+
+    /**
+     * Sets the time at which the group became empty.
+     *
+     * @param timestampMs The time at which the group became empty, or -1 if it is not empty.
+     */
+    public void setEmptyStateTimestamp(long timestampMs) {
+        emptyStateTimestamp.set(timestampMs);
     }
 
     @Override

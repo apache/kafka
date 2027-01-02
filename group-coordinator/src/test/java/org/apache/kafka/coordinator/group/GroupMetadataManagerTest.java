@@ -210,6 +210,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -5781,6 +5783,130 @@ public class GroupMetadataManagerTest {
 
         // Verify image.
         assertEquals(new KRaftCoordinatorMetadataImage(image), context.groupMetadataManager.image());
+    }
+
+    @Test
+    public void testCleanupExpiredOffsetsOfStreamsGroupAfterItBecomesEmpty() {
+        String groupId = "streams-group-id";
+        String memberId = Uuid.randomUuid().toString();
+        String processId = Uuid.randomUuid().toString();
+        Uuid fooTopicId = Uuid.randomUuid();
+        GroupMetadataManagerTestContext groupContext = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withMetadataImage(new KRaftCoordinatorMetadataImage(new MetadataImageBuilder()
+                .addTopic(fooTopicId, "foo", 1)
+                .addRacks()
+                .build()))
+            .build();
+        OffsetMetadataManager offsetMetadataManager = new OffsetMetadataManager.Builder()
+            .withTime(groupContext.time)
+            .withLogContext(new LogContext())
+            .withSnapshotRegistry(groupContext.snapshotRegistry)
+            .withGroupMetadataManager(groupContext.groupMetadataManager)
+            .withGroupCoordinatorConfig(GroupCoordinatorConfigTest.createGroupCoordinatorConfig(4096, 60000L, 1))
+            .withGroupCoordinatorMetricsShard(groupContext.metrics)
+            .build();
+
+        // An offset committed longer ago than the one minute retention.
+        CoordinatorRecord commit = GroupCoordinatorRecordHelpers.newOffsetCommitRecord(groupId, "foo", 0,
+            new OffsetAndMetadata(100L, OptionalInt.of(0), "", groupContext.time.milliseconds(), OptionalLong.empty(), Uuid.ZERO_UUID));
+        offsetMetadataManager.replay(groupContext.lastWrittenOffset, RecordBatch.NO_PRODUCER_ID,
+            (OffsetCommitKey) commit.key(), (OffsetCommitValue) commit.value().message());
+        groupContext.sleep(120_000);
+
+        // A member joins and leaves, so the group becomes empty now.
+        groupContext.streamsGroupHeartbeat(
+            new StreamsGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId)
+                .setMemberEpoch(0)
+                .setProcessId(processId)
+                .setRebalanceTimeoutMs(90000)
+                .setTopology(new Topology()
+                    .setEpoch(1)
+                    .setSubtopologies(List.of(
+                        new Subtopology()
+                            .setSubtopologyId("subtopology-0")
+                            .setSourceTopics(List.of("foo"))))));
+        groupContext.streamsGroupHeartbeat(
+            new StreamsGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId)
+                .setMemberEpoch(LEAVE_GROUP_MEMBER_EPOCH));
+        assertEquals(StreamsGroup.StreamsGroupState.EMPTY, groupContext.streamsGroupState(groupId));
+
+        // The retention starts when the group became empty, so the offset is kept.
+        List<CoordinatorRecord> records = new ArrayList<>();
+        assertFalse(offsetMetadataManager.cleanupExpiredOffsets(groupId, records));
+        assertEquals(List.of(), records);
+
+        // A member joins and leaves again later, so the retention starts again from the second time.
+        groupContext.sleep(30_000);
+        groupContext.streamsGroupHeartbeat(
+            new StreamsGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId)
+                .setMemberEpoch(0)
+                .setProcessId(processId)
+                .setRebalanceTimeoutMs(90000)
+                .setTopology(new Topology()
+                    .setEpoch(1)
+                    .setSubtopologies(List.of(
+                        new Subtopology()
+                            .setSubtopologyId("subtopology-0")
+                            .setSourceTopics(List.of("foo"))))));
+        groupContext.streamsGroupHeartbeat(
+            new StreamsGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId)
+                .setMemberEpoch(LEAVE_GROUP_MEMBER_EPOCH));
+        assertEquals(StreamsGroup.StreamsGroupState.EMPTY, groupContext.streamsGroupState(groupId));
+        groupContext.sleep(40_000);
+        assertFalse(offsetMetadataManager.cleanupExpiredOffsets(groupId, records));
+        assertEquals(List.of(), records);
+
+        // The offset expires once the retention has passed since the group became empty.
+        groupContext.sleep(20_000);
+        assertTrue(offsetMetadataManager.cleanupExpiredOffsets(groupId, records));
+        assertEquals(List.of(GroupCoordinatorRecordHelpers.newOffsetCommitTombstoneRecord(groupId, "foo", 0)), records);
+    }
+
+    @Test
+    public void testReplayStreamsGroupMetadataRestoresEmptyStateTimestamp() {
+        String groupId = "streams-group-id";
+        long emptyTimestampMs = 123456L;
+        GroupMetadataManagerTestContext groupContext = new GroupMetadataManagerTestContext.Builder().build();
+        GroupCoordinatorRecordSerde serde = new GroupCoordinatorRecordSerde();
+        CoordinatorRecord record = StreamsCoordinatorRecordHelpers.newStreamsGroupMetadataRecord(
+            groupId, 2, 0L, 1, AssignmentConfigsImpl.DEFAULT, 1, -1, emptyTimestampMs
+        );
+        byte[] keyBytes = serde.serializeKey(record);
+        byte[] valueBytes = serde.serializeValue(record);
+        CoordinatorRecord deserialized = serde.deserialize(ByteBuffer.wrap(keyBytes), ByteBuffer.wrap(valueBytes));
+        groupContext.replay(deserialized);
+
+        StreamsGroup group = groupContext.groupMetadataManager.streamsGroup(groupId);
+        assertEquals(emptyTimestampMs, group.emptyStateTimestamp());
+        OffsetAndMetadata oldOffset = new OffsetAndMetadata(100L, OptionalInt.of(0), "", 1000L, OptionalLong.empty(), Uuid.ZERO_UUID);
+        OffsetExpirationConditionImpl condition = (OffsetExpirationConditionImpl) group.offsetExpirationCondition().get();
+        assertEquals(emptyTimestampMs, condition.baseTimestamp().apply(oldOffset));
+
+        // Topology-description metadata updates while the group is empty preserve emptyStateTimestamp.
+        CoordinatorResult<Boolean, CoordinatorRecord> markResult =
+            groupContext.groupMetadataManager.markStoredDescriptionTopologyEpochUncertain(groupId, false);
+        assertTrue(markResult.response());
+        markResult.records().forEach(groupContext::replay);
+        assertEquals(emptyTimestampMs, group.emptyStateTimestamp());
+
+        CoordinatorResult<Void, CoordinatorRecord> finalizeResult =
+            groupContext.groupMetadataManager.finalizeStoredDescriptionTopologyEpochAfterDelete(groupId);
+        finalizeResult.records().forEach(groupContext::replay);
+        assertEquals(emptyTimestampMs, group.emptyStateTimestamp());
+
+        CoordinatorResult<Void, CoordinatorRecord> setStoredResult =
+            groupContext.groupMetadataManager.setStoredDescriptionTopologyEpoch(groupId, 2);
+        setStoredResult.records().forEach(groupContext::replay);
+        assertEquals(emptyTimestampMs, group.emptyStateTimestamp());
     }
 
     @Test
@@ -27916,7 +28042,8 @@ public class GroupMetadataManagerTest {
                             0,
                             AssignmentConfigsImpl.DEFAULT,
                             -1,
-                            -1
+                            -1,
+                            context.time.milliseconds()
                         ),
                         StreamsCoordinatorRecordHelpers.newStreamsGroupTargetAssignmentMetadataRecord(
                             groupId, 3, 0L)
@@ -42422,7 +42549,7 @@ public class GroupMetadataManagerTest {
                 StreamsCoordinatorRecordHelpers.newStreamsGroupMemberTombstoneRecord(groupId, memberId),
                 StreamsCoordinatorRecordHelpers.newStreamsGroupMetadataRecord(groupId, 3, computeGroupHash(Map.of(
                     fooTopicName, computeTopicHash(fooTopicName, metadataImage)
-                )), 0, AssignmentConfigsImpl.DEFAULT, -1, -1),
+                )), 0, AssignmentConfigsImpl.DEFAULT, -1, -1, context.time.milliseconds()),
                 StreamsCoordinatorRecordHelpers.newStreamsGroupTargetAssignmentMetadataRecord(groupId, 3, 0L)
             ),
             result.records()
