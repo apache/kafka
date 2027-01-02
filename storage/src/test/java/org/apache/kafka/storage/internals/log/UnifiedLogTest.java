@@ -3589,6 +3589,165 @@ public class UnifiedLogTest {
     }
 
     @Test
+    public void testFetchOffsetByTimestampRespectsFetchableBound() throws IOException {
+        // Large index interval so the fetchable max in the active segment is not in the time index yet.
+        LogConfig logConfig = new LogTestUtils.LogConfigBuilder()
+                .segmentBytes(1024 * 1024)
+                .indexIntervalBytes(4096)
+                .build();
+        log = createLog(logDir, logConfig);
+
+        int leaderEpoch = 0;
+        long baseTimestamp = mockTime.milliseconds();
+        log.appendAsLeader(singletonRecords(TestUtils.randomBytes(10), baseTimestamp + 100), leaderEpoch);
+        log.appendAsLeader(singletonRecords(TestUtils.randomBytes(10), baseTimestamp + 500), leaderEpoch);
+        log.roll();
+        log.appendAsLeader(singletonRecords(TestUtils.randomBytes(10), baseTimestamp + 700), leaderEpoch);
+        log.updateHighWatermark(3L);
+        log.appendAsLeader(singletonRecords(TestUtils.randomBytes(10), baseTimestamp + 800), leaderEpoch);
+
+        assertEquals(3L, log.highWatermark());
+        assertEquals(4L, log.logEndOffset());
+
+        // No bound: the max includes the batch past the high watermark.
+        assertEquals(new OffsetResultHolder(new FileRecords.TimestampAndOffset(baseTimestamp + 800, 3L, Optional.of(leaderEpoch))),
+                log.fetchOffsetByTimestamp(ListOffsetsRequest.MAX_TIMESTAMP, Optional.empty()));
+
+        // Bound at the high watermark: the fetchable max is in the active segment, below the uncommitted batch,
+        // and it is higher than the previous segment's max.
+        assertEquals(new OffsetResultHolder(new FileRecords.TimestampAndOffset(baseTimestamp + 700, 2L, Optional.of(leaderEpoch))),
+                log.fetchOffsetByTimestamp(ListOffsetsRequest.MAX_TIMESTAMP, Optional.empty(), log.highWatermark()));
+
+        // A timestamp that exists only past the high watermark is not visible inside the bound.
+        assertEquals(new OffsetResultHolder(Optional.empty()),
+                log.fetchOffsetByTimestamp(baseTimestamp + 800, Optional.empty(), log.highWatermark()));
+
+        // A timestamp below the high watermark is still found.
+        assertEquals(new OffsetResultHolder(new FileRecords.TimestampAndOffset(baseTimestamp + 500, 1L, Optional.of(leaderEpoch))),
+                log.fetchOffsetByTimestamp(baseTimestamp + 500, Optional.empty(), log.highWatermark()));
+    }
+
+    @Test
+    public void testMaxTimestampBelowBoundCanComeFromEarlierSegment() throws IOException {
+        LogConfig logConfig = new LogTestUtils.LogConfigBuilder()
+                .segmentBytes(1024 * 1024)
+                .indexIntervalBytes(1)
+                .build();
+        log = createLog(logDir, logConfig);
+
+        int leaderEpoch = 0;
+        long baseTimestamp = mockTime.milliseconds();
+        log.appendAsLeader(singletonRecords(TestUtils.randomBytes(10), baseTimestamp + 100), leaderEpoch);
+        log.appendAsLeader(singletonRecords(TestUtils.randomBytes(10), baseTimestamp + 500), leaderEpoch);
+        log.roll();
+        log.appendAsLeader(singletonRecords(TestUtils.randomBytes(10), baseTimestamp + 200), leaderEpoch);
+        log.updateHighWatermark(3L);
+        log.appendAsLeader(singletonRecords(TestUtils.randomBytes(10), baseTimestamp + 900), leaderEpoch);
+
+        // The global max is past the high watermark. The fetchable max is in the previous segment.
+        assertEquals(new OffsetResultHolder(new FileRecords.TimestampAndOffset(baseTimestamp + 500, 1L, Optional.of(leaderEpoch))),
+                log.fetchOffsetByTimestamp(ListOffsetsRequest.MAX_TIMESTAMP, Optional.empty(), log.highWatermark()));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ControlRecordType.class, names = {"COMMIT", "ABORT"})
+    public void testMaxTimestampSkipsTransactionMarker(ControlRecordType markerType) throws IOException {
+        log = createLog(logDir, new LogTestUtils.LogConfigBuilder().indexIntervalBytes(1).build());
+
+        long pid = 1L;
+        short epoch = 0;
+        long baseTimestamp = mockTime.milliseconds();
+        log.appendAsLeader(MemoryRecords.withTransactionalRecords(Compression.NONE, pid, epoch, 0,
+                new SimpleRecord(baseTimestamp + 100, null, "a".getBytes()),
+                new SimpleRecord(baseTimestamp + 200, null, "b".getBytes())), 0);
+        // The marker has the largest timestamp in the log, but consumers never return it.
+        LogTestUtils.appendEndTxnMarkerAsLeader(log, pid, epoch, markerType, baseTimestamp + 500,
+                0, 0, TransactionVersion.TV_0.featureLevel());
+        log.updateHighWatermark(log.logEndOffset());
+
+        FileRecords.TimestampAndOffset expected = new FileRecords.TimestampAndOffset(baseTimestamp + 200, 1L, Optional.of(0));
+        assertEquals(new OffsetResultHolder(expected),
+                log.fetchOffsetByTimestamp(ListOffsetsRequest.MAX_TIMESTAMP, Optional.empty()));
+        assertEquals(new OffsetResultHolder(expected),
+                log.fetchOffsetByTimestamp(ListOffsetsRequest.MAX_TIMESTAMP, Optional.empty(), log.highWatermark()));
+    }
+
+    @Test
+    public void testMaxTimestampWhenIndexedMarkerHidesEarlierData() throws IOException {
+        log = createLog(logDir, new LogTestUtils.LogConfigBuilder().indexIntervalBytes(1).build());
+
+        long pid = 1L;
+        short epoch = 0;
+        long baseTimestamp = mockTime.milliseconds();
+        log.appendAsLeader(MemoryRecords.withTransactionalRecords(Compression.NONE, pid, epoch, 0,
+                new SimpleRecord(baseTimestamp + 300, null, "a".getBytes())), 0);
+        LogTestUtils.appendEndTxnMarkerAsLeader(log, pid, epoch, ControlRecordType.COMMIT, baseTimestamp + 400,
+                0, 0, TransactionVersion.TV_0.featureLevel());
+        log.appendAsLeader(singletonRecords(TestUtils.randomBytes(10), baseTimestamp + 100), 0);
+        log.updateHighWatermark(3L);
+        log.appendAsLeader(singletonRecords(TestUtils.randomBytes(10), baseTimestamp + 900), 0);
+
+        // The last time-index entry below the high watermark is the marker. The data before it holds the max.
+        assertEquals(new OffsetResultHolder(new FileRecords.TimestampAndOffset(baseTimestamp + 300, 0L, Optional.of(0))),
+                log.fetchOffsetByTimestamp(ListOffsetsRequest.MAX_TIMESTAMP, Optional.empty(), log.highWatermark()));
+    }
+
+    @Test
+    public void testMaxTimestampWhenMarkerMakesSegmentLookLargest() throws IOException {
+        log = createLog(logDir, new LogTestUtils.LogConfigBuilder().indexIntervalBytes(1).build());
+
+        long pid = 1L;
+        short epoch = 0;
+        long baseTimestamp = mockTime.milliseconds();
+        log.appendAsLeader(singletonRecords(TestUtils.randomBytes(10), baseTimestamp + 500), 0);
+        log.roll();
+        log.appendAsLeader(MemoryRecords.withTransactionalRecords(Compression.NONE, pid, epoch, 0,
+                new SimpleRecord(baseTimestamp + 200, null, "a".getBytes())), 0);
+        LogTestUtils.appendEndTxnMarkerAsLeader(log, pid, epoch, ControlRecordType.COMMIT, baseTimestamp + 900,
+                0, 0, TransactionVersion.TV_0.featureLevel());
+        log.updateHighWatermark(log.logEndOffset());
+
+        // The marker gives the second segment the larger cached max, but the first segment holds the largest data.
+        assertEquals(2, log.numberOfSegments());
+        assertEquals(new OffsetResultHolder(new FileRecords.TimestampAndOffset(baseTimestamp + 500, 0L, Optional.of(0))),
+                log.fetchOffsetByTimestamp(ListOffsetsRequest.MAX_TIMESTAMP, Optional.empty(), log.highWatermark()));
+    }
+
+    @Test
+    public void testMaxTimestampPrefersDataOverMarkerWithSameTimestamp() throws IOException {
+        log = createLog(logDir, new LogTestUtils.LogConfigBuilder().indexIntervalBytes(1).build());
+
+        long pid = 1L;
+        short epoch = 0;
+        long baseTimestamp = mockTime.milliseconds();
+        log.appendAsLeader(MemoryRecords.withTransactionalRecords(Compression.NONE, pid, epoch, 0,
+                new SimpleRecord(baseTimestamp + 100, null, "a".getBytes())), 0);
+        LogTestUtils.appendEndTxnMarkerAsLeader(log, pid, epoch, ControlRecordType.COMMIT, baseTimestamp + 500,
+                0, 0, TransactionVersion.TV_0.featureLevel());
+        log.appendAsLeader(singletonRecords(TestUtils.randomBytes(10), baseTimestamp + 500), 0);
+        log.updateHighWatermark(log.logEndOffset());
+
+        assertEquals(new OffsetResultHolder(new FileRecords.TimestampAndOffset(baseTimestamp + 500, 2L, Optional.of(0))),
+                log.fetchOffsetByTimestamp(ListOffsetsRequest.MAX_TIMESTAMP, Optional.empty(), log.highWatermark()));
+    }
+
+    @Test
+    public void testMaxTimestampWithOnlyMarkersReturnsEmpty() throws IOException {
+        log = createLog(logDir, new LogTestUtils.LogConfigBuilder().indexIntervalBytes(1).build());
+
+        short epoch = 0;
+        long baseTimestamp = mockTime.milliseconds();
+        LogTestUtils.appendEndTxnMarkerAsLeader(log, 1L, epoch, ControlRecordType.ABORT, baseTimestamp + 100,
+                0, 0, TransactionVersion.TV_0.featureLevel());
+        LogTestUtils.appendEndTxnMarkerAsLeader(log, 2L, epoch, ControlRecordType.COMMIT, baseTimestamp + 200,
+                0, 0, TransactionVersion.TV_0.featureLevel());
+        log.updateHighWatermark(log.logEndOffset());
+
+        assertEquals(new OffsetResultHolder(Optional.empty()),
+                log.fetchOffsetByTimestamp(ListOffsetsRequest.MAX_TIMESTAMP, Optional.empty(), log.highWatermark()));
+    }
+
+    @Test
     public void testFetchOffsetByTimestampFromRemoteStorage() throws Exception {
         DelayedOperationPurgatory<DelayedRemoteListOffsets> purgatory = new DelayedOperationPurgatory<DelayedRemoteListOffsets>("RemoteListOffsets", 0);
         RemoteLogManager remoteLogManager = spy(new RemoteLogManager(createRemoteLogManagerConfig(),

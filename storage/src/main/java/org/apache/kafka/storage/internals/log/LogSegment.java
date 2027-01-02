@@ -750,12 +750,120 @@ public class LogSegment implements Closeable {
      * @return the timestamp and offset of the first message that meets the requirements. Empty will be returned if there is no such message.
      */
     public Optional<FileRecords.TimestampAndOffset> findOffsetByTimestamp(long timestampMs, long startingOffset, int maxRecordBodySize) throws IOException {
+        return findOffsetByTimestamp(timestampMs, startingOffset, Long.MAX_VALUE, maxRecordBodySize);
+    }
+
+    /**
+     * Search for the first message whose timestamp is at least {@code timestampMs} and whose offset is at least
+     * {@code startingOffset} and strictly less than {@code exclusiveEndOffset}.
+     * {@code exclusiveEndOffset} is a batch boundary, such as the high watermark or last stable offset.
+     * Pass {@link Long#MAX_VALUE} to search the whole segment.
+     */
+    public Optional<FileRecords.TimestampAndOffset> findOffsetByTimestamp(long timestampMs, long startingOffset,
+                                                                          long exclusiveEndOffset, int maxRecordBodySize) throws IOException {
+        if (exclusiveEndOffset <= baseOffset)
+            return Optional.empty();
+
         // Get the index entry with a timestamp less than or equal to the target timestamp
         TimestampOffset timestampOffset = timeIndex().lookup(timestampMs);
         int position = offsetIndex().lookup(Math.max(timestampOffset.offset(), startingOffset)).position();
+        int endPosition = endPosition(exclusiveEndOffset);
+        if (position >= endPosition)
+            return Optional.empty();
 
-        // Search the timestamp
-        return Optional.ofNullable(log.searchForTimestamp(timestampMs, position, startingOffset, maxRecordBodySize));
+        return Optional.ofNullable(log.searchForTimestamp(timestampMs, position, endPosition, startingOffset, maxRecordBodySize));
+    }
+
+    /**
+     * Largest timestamp among data batches whose base offset is strictly less than {@code exclusiveEndOffset}.
+     * Control batches, such as transaction markers, are skipped because consumers never return them.
+     * The high watermark and last stable offset are batch boundaries, so a batch is either entirely included or not.
+     * On a tie, the earliest batch wins.
+     * <p>
+     * The segment max timestamp, or the last time-index entry below the bound, names the first batch that reached
+     * that timestamp, so every earlier batch has a smaller timestamp. If that batch holds data, only the batches from
+     * it up to the bound are read. If it is a control batch, the earlier batches are read too.
+     */
+    public Optional<FileRecords.TimestampAndOffset> maxTimestampBelow(long exclusiveEndOffset, int maxRecordBodySize) throws IOException {
+        if (exclusiveEndOffset <= baseOffset || size() == 0)
+            return Optional.empty();
+
+        TimestampOffset segmentMax = readMaxTimestampAndOffsetSoFar();
+        if (segmentMax.offset() < exclusiveEndOffset) {
+            Optional<RecordBatch> maxBatch = firstBatchWithTimestamp(segmentMax, log.sizeInBytes(), false);
+            if (maxBatch.isPresent() && !maxBatch.get().isControlBatch())
+                return toTimestampAndOffset(maxBatch.get(), maxRecordBodySize);
+            return largestDataTimestamp(0, endPosition(exclusiveEndOffset), maxRecordBodySize);
+        }
+
+        TimestampOffset indexed = timeIndex().lastEntryWithOffsetBelow(exclusiveEndOffset);
+        int scanStart = offsetIndex().lookup(indexed.offset()).position();
+        int scanEnd = endPosition(exclusiveEndOffset);
+        FileRecords.TimestampAndOffset tail = log.largestTimestampAfter(scanStart, scanEnd, true);
+        if (tail.offset >= 0 && tail.timestamp >= indexed.timestamp())
+            return batchWithMaxTimestamp(tail, scanEnd, maxRecordBodySize);
+
+        FileRecords.TimestampAndOffset head = log.largestTimestampAfter(0, scanStart, true);
+        if (head.offset >= 0 && (tail.offset < 0 || head.timestamp >= tail.timestamp))
+            return batchWithMaxTimestamp(head, scanStart, maxRecordBodySize);
+        if (tail.offset >= 0)
+            return batchWithMaxTimestamp(tail, scanEnd, maxRecordBodySize);
+        return Optional.empty();
+    }
+
+    private Optional<FileRecords.TimestampAndOffset> largestDataTimestamp(int startPosition, int endPosition,
+                                                                          int maxRecordBodySize) throws IOException {
+        FileRecords.TimestampAndOffset largest = log.largestTimestampAfter(startPosition, endPosition, true);
+        if (largest.offset < 0)
+            return Optional.empty();
+        return batchWithMaxTimestamp(largest, endPosition, maxRecordBodySize);
+    }
+
+    /**
+     * Find the data batch that holds {@code largest}, and return the timestamp and the offset of the record in it.
+     * {@code largest.offset} is the last offset of that batch, which lets us skip to it through the offset index.
+     */
+    private Optional<FileRecords.TimestampAndOffset> batchWithMaxTimestamp(FileRecords.TimestampAndOffset largest, int endPosition,
+                                                                           int maxRecordBodySize) throws IOException {
+        return firstBatchWithTimestamp(new TimestampOffset(largest.timestamp, largest.offset), endPosition, true)
+                .flatMap(batch -> toTimestampAndOffset(batch, maxRecordBodySize));
+    }
+
+    /**
+     * First batch at or after the offset-index position of {@code maxTimestamp.offset()} whose max timestamp equals
+     * {@code maxTimestamp.timestamp()}, optionally skipping control batches.
+     */
+    private Optional<RecordBatch> firstBatchWithTimestamp(TimestampOffset maxTimestamp, int endPosition,
+                                                          boolean skipControlBatches) throws IOException {
+        int position = offsetIndex().lookup(maxTimestamp.offset()).position();
+        for (RecordBatch batch : log.batchesFrom(position, endPosition)) {
+            if (skipControlBatches && batch.isControlBatch())
+                continue;
+            if (batch.maxTimestamp() == maxTimestamp.timestamp())
+                return Optional.of(batch);
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * File position of the first batch at or after {@code exclusiveEndOffset}, or the segment size when every
+     * batch starts below it. {@link Long#MAX_VALUE} means the whole segment. Callers must make sure that
+     * {@code exclusiveEndOffset} is greater than the base offset of this segment.
+     */
+    private int endPosition(long exclusiveEndOffset) throws IOException {
+        if (exclusiveEndOffset == Long.MAX_VALUE)
+            return log.sizeInBytes();
+        LogOffsetPosition mapping = translateOffset(exclusiveEndOffset);
+        if (mapping == null)
+            return log.sizeInBytes();
+        return mapping.position;
+    }
+
+    private static Optional<FileRecords.TimestampAndOffset> toTimestampAndOffset(RecordBatch batch, int maxRecordBodySize) {
+        return batch.offsetOfMaxTimestamp(maxRecordBodySize).map(offset -> new FileRecords.TimestampAndOffset(
+                batch.maxTimestamp(),
+                offset,
+                Optional.of(batch.partitionLeaderEpoch()).filter(epoch -> epoch >= 0)));
     }
 
     /**
