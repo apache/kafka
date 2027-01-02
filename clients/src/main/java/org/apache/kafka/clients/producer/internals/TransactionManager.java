@@ -312,6 +312,7 @@ public class TransactionManager {
      *         {@link #sendOffsetsToTransaction(Map, ConsumerGroupMetadata)}
      *     </li>
      *     <li>{@link Producer#send(ProducerRecord)} (and its variants) calls
+     *         {@link #failIfNotReadyForSend()},
      *         {@link #maybeAddPartition(TopicPartition)} and
      *         {@link #maybeTransitionToErrorState(RuntimeException)}
      *     </li>
@@ -493,6 +494,19 @@ public class TransactionManager {
 
         enqueueRequest(handler);
         return handler.result;
+    }
+
+    public synchronized void failIfNotReadyForSend() {
+        maybeFailWithError();
+        throwIfPendingState(TransactionOperation.SEND);
+
+        if (isTransactional()) {
+            if (!hasProducerId()) {
+                throw new IllegalStateException("Cannot call send before completing a call to initTransactions");
+            } else if (currentState != State.IN_TRANSACTION) {
+                throw new IllegalStateException("Cannot call send while in state " + currentState);
+            }
+        }
     }
 
     public synchronized void maybeAddPartition(TopicPartition topicPartition) {
