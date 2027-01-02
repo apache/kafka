@@ -18,6 +18,7 @@ package org.apache.kafka.storage.internals.log;
 
 import org.apache.kafka.common.DirectoryId;
 import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.config.TopicConfig;
@@ -41,6 +42,7 @@ import org.apache.kafka.server.util.MockTime;
 import org.apache.kafka.server.util.Scheduler;
 import org.apache.kafka.storage.internals.checkpoint.CleanShutdownFileHandler;
 import org.apache.kafka.storage.internals.checkpoint.OffsetCheckpointFile;
+import org.apache.kafka.storage.internals.checkpoint.PartitionMetadataFile;
 import org.apache.kafka.storage.log.metrics.BrokerTopicStats;
 import org.apache.kafka.test.TestUtils;
 
@@ -69,6 +71,7 @@ import java.util.OptionalLong;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -600,7 +603,7 @@ public class LogManagerTest {
         remoteIndexCache.mkdir();
         logManager.shutdown();
         logManager = createLogManager(List.of(logDir));
-        logManager.loadLogs(LOG_CONFIG, Map.of(), unifiedLog ->  false);
+        logManager.loadLogs(LOG_CONFIG, Map.of(), topicIdPartition -> false, unifiedLog ->  false);
     }
 
     @Test
@@ -624,6 +627,66 @@ public class LogManagerTest {
                 Arrays.stream(logDir.listFiles())
                         .anyMatch(f -> f.getName().startsWith(testTopic) && f.getName().endsWith(UnifiedLog.STRAY_DIR_SUFFIX))
         );
+    }
+
+    @Test
+    public void testLoadLogsRenamesStrayTopicIdPartitionWithoutLoadingIt() throws Exception {
+        var logDir = TestUtils.tempDirectory();
+        logManager.shutdown();
+        logManager = createLogManager(List.of(logDir));
+        var strayTopicIdPartition = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("stray", 0));
+        var hostedTopicIdPartition = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("hosted", 0));
+        logManager.getOrCreateLog(strayTopicIdPartition.topicPartition(), Optional.of(strayTopicIdPartition.topicId()));
+        logManager.getOrCreateLog(hostedTopicIdPartition.topicPartition(), Optional.of(hostedTopicIdPartition.topicId()));
+        logManager.shutdown();
+
+        logManager = createLogManager(List.of(logDir));
+        var checkedTopicIdPartitions = ConcurrentHashMap.<TopicIdPartition>newKeySet();
+        var loadedTopicPartitions = ConcurrentHashMap.<TopicPartition>newKeySet();
+        logManager.loadLogs(LOG_CONFIG, Map.of(), topicIdPartition -> {
+            checkedTopicIdPartitions.add(topicIdPartition);
+            return topicIdPartition.equals(strayTopicIdPartition);
+        }, log -> {
+            loadedTopicPartitions.add(log.topicPartition());
+            return false;
+        });
+
+        assertEquals(Set.of(strayTopicIdPartition, hostedTopicIdPartition), checkedTopicIdPartitions);
+        assertEquals(Set.of(hostedTopicIdPartition.topicPartition()), loadedTopicPartitions);
+        assertFalse(new File(logDir, "stray-0").exists());
+        assertTrue(Arrays.stream(logDir.listFiles())
+                .anyMatch(f -> f.getName().startsWith("stray-0.") && f.getName().endsWith(UnifiedLog.STRAY_DIR_SUFFIX)));
+        assertTrue(logManager.getLog(strayTopicIdPartition.topicPartition()).isEmpty());
+        assertTrue(logManager.getLog(hostedTopicIdPartition.topicPartition()).isPresent());
+    }
+
+    @Test
+    public void testLoadLogsChecksLogWithoutPartitionMetadataOnlyAfterLoading() throws Exception {
+        var logDir = TestUtils.tempDirectory();
+        logManager.shutdown();
+        logManager = createLogManager(List.of(logDir));
+        var topicPartition = new TopicPartition("no-topic-id", 0);
+        logManager.getOrCreateLog(topicPartition, Optional.empty());
+        logManager.shutdown();
+        assertFalse(PartitionMetadataFile.newFile(new File(logDir, "no-topic-id-0")).exists());
+
+        logManager = createLogManager(List.of(logDir));
+        var topicIdPartitionChecks = new AtomicInteger(0);
+        var loadedTopicPartitions = new ConcurrentLinkedQueue<TopicPartition>();
+        logManager.loadLogs(LOG_CONFIG, Map.of(), topicIdPartition -> {
+            topicIdPartitionChecks.incrementAndGet();
+            return true;
+        }, log -> {
+            loadedTopicPartitions.add(log.topicPartition());
+            return true;
+        });
+
+        assertEquals(0, topicIdPartitionChecks.get());
+        assertEquals(List.of(topicPartition), List.copyOf(loadedTopicPartitions));
+        assertFalse(new File(logDir, "no-topic-id-0").exists());
+        assertTrue(Arrays.stream(logDir.listFiles())
+                .anyMatch(f -> f.getName().startsWith("no-topic-id-0.") && f.getName().endsWith(UnifiedLog.STRAY_DIR_SUFFIX)));
+        assertTrue(logManager.getLog(topicPartition).isEmpty());
     }
 
     /**
@@ -1592,10 +1655,9 @@ public class LogManagerTest {
 
     @Test
     public void testIsStrayReplica() {
-        UnifiedLog log = mock(UnifiedLog.class);
-        when(log.topicId()).thenReturn(Optional.of(Uuid.ONE_UUID));
-        assertTrue(LogManager.isStrayReplica(List.of(), 0, log));
-        assertTrue(LogManager.isStrayReplica(List.of(1, 2, 3), 0, log));
-        assertFalse(LogManager.isStrayReplica(List.of(0, 1, 2), 0, log));
+        var topicIdPartition = new TopicIdPartition(Uuid.ONE_UUID, new TopicPartition("foo", 0));
+        assertTrue(LogManager.isStrayReplica(List.of(), 0, topicIdPartition));
+        assertTrue(LogManager.isStrayReplica(List.of(1, 2, 3), 0, topicIdPartition));
+        assertFalse(LogManager.isStrayReplica(List.of(0, 1, 2), 0, topicIdPartition));
     }
 }

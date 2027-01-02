@@ -22,7 +22,7 @@ import kafka.coordinator.transaction.TransactionCoordinator
 import kafka.server.share.SharePartitionManager
 import kafka.server.{KafkaConfig, ReplicaManager}
 import kafka.utils.Logging
-import org.apache.kafka.common.Uuid
+import org.apache.kafka.common.{TopicIdPartition, Uuid}
 import org.apache.kafka.common.errors.TimeoutException
 import org.apache.kafka.common.internals.Topic
 import org.apache.kafka.coordinator.group.GroupCoordinator
@@ -309,10 +309,16 @@ class BrokerMetadataPublisher(
 
   private def initializeManagers(newImage: MetadataImage): Unit = {
     try {
+      def isStrayTopicIdPartition(topicIdPartition: TopicIdPartition): Boolean = {
+        val replicas = newImage.topics.partitionReplicas(topicIdPartition.topicId, topicIdPartition.partition)
+        JLogManager.isStrayReplica(replicas, brokerId, topicIdPartition)
+      }
+
       // Start log manager, which will perform (potentially lengthy)
       // recovery-from-unclean-shutdown if required.
       logManager.startup(
         metadataCache.getAllTopics,
+        (topicIdPartition: TopicIdPartition) => isStrayTopicIdPartition(topicIdPartition),
         (log: UnifiedLog) => {
 
           if (log.topicId().isEmpty) {
@@ -323,8 +329,7 @@ class BrokerMetadataPublisher(
             info(s"The topicId does not exist in $log, treat it as a stray log.")
             true
           } else {
-            val replicas = newImage.topics.partitionReplicas(log.topicId.get, log.topicPartition.partition)
-            JLogManager.isStrayReplica(replicas, brokerId, log)
+            isStrayTopicIdPartition(new TopicIdPartition(log.topicId.get, log.topicPartition))
           }
         }
       )

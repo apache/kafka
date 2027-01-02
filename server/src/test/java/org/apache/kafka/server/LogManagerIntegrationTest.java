@@ -17,6 +17,7 @@
 package org.apache.kafka.server;
 
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.NewPartitionReassignment;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -26,6 +27,7 @@ import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
 import org.apache.kafka.common.serialization.StringDeserializer;
@@ -35,6 +37,7 @@ import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.storage.internals.checkpoint.CleanShutdownFileHandler;
 import org.apache.kafka.storage.internals.checkpoint.PartitionMetadataFile;
+import org.apache.kafka.storage.internals.log.LogFileUtils;
 import org.apache.kafka.test.TestUtils;
 
 import java.io.File;
@@ -182,5 +185,43 @@ public class LogManagerIntegrationTest {
             assertEquals(1, values.size());
             assertEquals("bar", values.get(0));
         }
+    }
+
+    @ClusterTest(types = {Type.KRAFT, Type.CO_KRAFT}, brokers = 3)
+    public void testRestartBrokerSkipsLoadingStrayLog() throws Exception {
+        cluster.createTopic("foo", 1, (short) 3);
+        var topicPartition = new TopicPartition("foo", 0);
+        var broker = cluster.brokers().get(0);
+        var partitionDir = broker.logManager().getLog(topicPartition, false).get().dir();
+
+        broker.shutdown();
+        try (Admin admin = cluster.admin()) {
+            TestUtils.waitForCondition(() -> {
+                List<TopicPartitionInfo> partitionInfos = admin.describeTopics(List.of("foo"))
+                        .topicNameValues().get("foo").get().partitions();
+                return partitionInfos.get(0).isr().size() == 2;
+            }, "ISR did not shrink to 2");
+
+            admin.alterPartitionReassignments(Map.of(topicPartition, Optional.of(new NewPartitionReassignment(List.of(1, 2)))))
+                    .all().get();
+            TestUtils.waitForCondition(() -> {
+                List<TopicPartitionInfo> partitionInfos = admin.describeTopics(List.of("foo"))
+                        .topicNameValues().get("foo").get().partitions();
+                return admin.listPartitionReassignments().reassignments().get().isEmpty() &&
+                        partitionInfos.get(0).replicas().stream().map(Node::id).toList().equals(List.of(1, 2));
+            }, "foo-0 is not reassigned to [1, 2]");
+        }
+
+        var deletedOnLoadMarker = new File(partitionDir, "marker" + LogFileUtils.DELETED_FILE_SUFFIX);
+        assertTrue(deletedOnLoadMarker.createNewFile());
+
+        broker.startup();
+        assertTrue(cluster.firstFatalException().isEmpty());
+        assertFalse(partitionDir.exists());
+        var strayDirs = partitionDir.getParentFile().listFiles(file ->
+                file.getName().startsWith("foo-0.") && file.getName().endsWith(LogFileUtils.STRAY_DIR_SUFFIX));
+        assertEquals(1, strayDirs.length);
+        assertTrue(new File(strayDirs[0], deletedOnLoadMarker.getName()).exists());
+        assertTrue(broker.logManager().getLog(topicPartition, false).isEmpty());
     }
 }
