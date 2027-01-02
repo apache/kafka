@@ -542,7 +542,6 @@ For a detailed description of spotbugs bug categories, see https://spotbugs.read
             <Class name="org.apache.kafka.coordinator.transaction.TransactionMetadata"/>
             <Class name="org.apache.kafka.tools.VerifiableShareConsumer"/>
             <Class name="org.apache.kafka.server.quota.ClientQuotaManager"/>
-            <Class name="kafka.log.LogManager"/>
             <Class name="kafka.server.KafkaApis"/>
             <Class name="kafka.server.metadata.KRaftMetadataCache"/>
             <Class name="org.apache.kafka.streams.processor.internals.InternalTopologyBuilder"/>
@@ -587,7 +586,6 @@ For a detailed description of spotbugs bug categories, see https://spotbugs.read
             <Class name="kafka.cluster.Partition"/>
             <Class name="kafka.coordinator.transaction.TransactionCoordinator"/>
             <Class name="kafka.coordinator.transaction.TransactionStateManager"/>
-            <Class name="kafka.log.LogManager"/>
             <Class name="kafka.server.ReplicaManager"/>
             <Class name="org.apache.kafka.streams.state.internals.AbstractDualSchemaRocksDBSegmentedBytesStore"/>
             <Class name="org.apache.kafka.streams.state.internals.AbstractRocksDBSegmentedBytesStore"/>
@@ -667,7 +665,6 @@ For a detailed description of spotbugs bug categories, see https://spotbugs.read
             <Class name="kafka.coordinator.transaction.TransactionCoordinator"/>
             <Class name="kafka.coordinator.transaction.TransactionMarkerRequestCompletionHandler"/>
             <Class name="kafka.coordinator.transaction.TransactionStateManager"/>
-            <Class name="kafka.log.LogManager"/>
             <Class name="kafka.server.KafkaApis"/>
             <Class name="kafka.server.ReplicaManager"/>
             <Class name="org.apache.kafka.trogdor.coordinator.NodeManager$NodeHeartbeat"/>
