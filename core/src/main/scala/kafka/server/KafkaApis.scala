@@ -2956,8 +2956,29 @@ class KafkaApis(val requestChannel: RequestChannel,
               }
             }
           }
+          filterUnauthorizedEndpointPartitions(request.context, responseData)
           requestHelper.sendMaybeThrottle(request, new StreamsGroupHeartbeatResponse(responseData))
         }
+      }
+    }
+  }
+
+  private def filterUnauthorizedEndpointPartitions(
+    requestContext: RequestContext,
+    responseData: StreamsGroupHeartbeatResponseData
+  ): Unit = {
+    val endpoints = responseData.partitionsByUserEndpoint
+    if (endpoints != null && !endpoints.isEmpty) {
+      val topics = endpoints.asScala.flatMap(endpoint =>
+        endpoint.activePartitions.asScala ++ endpoint.standbyPartitions.asScala).map(_.topic).toSet
+      val authorizedTopics = authHelper.filterByAuthorized(requestContext, DESCRIBE, TOPIC, topics.asJava, (t: String) => t)
+      if (authorizedTopics.size < topics.size) {
+        responseData.setPartitionsByUserEndpoint(endpoints.asScala.map(endpoint =>
+          new StreamsGroupHeartbeatResponseData.EndpointToPartitions()
+            .setUserEndpoint(endpoint.userEndpoint)
+            .setActivePartitions(endpoint.activePartitions.asScala.filter(tp => authorizedTopics.contains(tp.topic)).asJava)
+            .setStandbyPartitions(endpoint.standbyPartitions.asScala.filter(tp => authorizedTopics.contains(tp.topic)).asJava)
+        ).asJava)
       }
     }
   }
