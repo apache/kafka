@@ -4809,17 +4809,17 @@ Stateful
                 // Route logs based on severity
                 switch (severity) {
                     case "ERROR":
-                        context().forward(record.withKey(ERROR_LOGS_TOPIC));
+                        context().forward(record.withKey("ERROR"));
                         break;
                     case "WARN":
-                        context().forward(record.withKey(WARN_LOGS_TOPIC));
+                        context().forward(record.withKey("WARN"));
                         break;
                     case "INFO":
                         // INFO logs are ignored
                         break;
                     default:
                         // Forward to an "unknown" topic for logs with unrecognized severities
-                        context().forward(record.withKey(UNKNOWN_LOGS_TOPIC));
+                        context().forward(record.withKey("UNKNOWN"));
                 }
             }
         }
@@ -5205,17 +5205,17 @@ Below, methods `categorizeWithFlatTransform` and `categorizeWithProcess` show ho
                 // Route logs based on severity
                 switch (severity) {
                     case "ERROR":
-                        context().forward(record.withKey(ERROR_LOGS_TOPIC));
+                        context().forward(record.withKey("ERROR"));
                         break;
                     case "WARN":
-                        context().forward(record.withKey(WARN_LOGS_TOPIC));
+                        context().forward(record.withKey("WARN"));
                         break;
                     case "INFO":
                         // INFO logs are ignored
                         break;
                     default:
                         // Forward to an "unknown" topic for logs with unrecognized severities
-                        context().forward(record.withKey(UNKNOWN_LOGS_TOPIC));
+                        context().forward(record.withKey("UNKNOWN"));
                 }
             }
         }
