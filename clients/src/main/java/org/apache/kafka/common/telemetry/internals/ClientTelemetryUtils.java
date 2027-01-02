@@ -260,8 +260,4 @@ public class ClientTelemetryUtils {
             throw new KafkaException("Failed to decompress metrics data", e);
         }
     }
-
-    public static Uuid fetchClientInstanceId(ClientTelemetryReporter clientTelemetryReporter) {
-        return clientTelemetryReporter.clientInstanceId();
-    }
 }

@@ -115,6 +115,7 @@ import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.internal.stubbing.answers.CallsRealMethods;
@@ -2473,6 +2474,7 @@ public class KafkaProducerTest {
     }
 
     @Test
+    @SuppressWarnings("removal")
     public void testClientInstanceId() {
         Properties props = new Properties();
         props.setProperty(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9999");
@@ -2480,38 +2482,15 @@ public class KafkaProducerTest {
         ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
         clientTelemetryReporter.configure(any());
 
-        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
-            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
+        ArgumentCaptor<Uuid> telemetryClientInstanceId = ArgumentCaptor.forClass(Uuid.class);
+        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods());
+             KafkaProducer<String, String> producer = new KafkaProducer<>(props, new StringSerializer(), new StringSerializer())) {
+            mockedCommonClientConfigs.verify(() -> CommonClientConfigs.telemetryReporter(anyString(), telemetryClientInstanceId.capture(), any()));
 
-            Uuid expectedUuid = Uuid.randomUuid();
-            when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
-
-            try (KafkaProducer<String, String> producer = new KafkaProducer<>(props, new StringSerializer(), new StringSerializer())) {
-                Uuid uuid = producer.clientInstanceId();
-                assertEquals(expectedUuid, uuid);
-            }
-        }
-    }
-
-    @Test
-    @SuppressWarnings("removal")
-    public void testClientInstanceIdDeprecated() {
-        Properties props = new Properties();
-        props.setProperty(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9999");
-
-        ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
-        clientTelemetryReporter.configure(any());
-
-        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
-            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
-
-            Uuid expectedUuid = Uuid.randomUuid();
-            when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
-
-            try (KafkaProducer<String, String> producer = new KafkaProducer<>(props, new StringSerializer(), new StringSerializer())) {
-                Uuid uuid = producer.clientInstanceId(Duration.ofMillis(0));
-                assertEquals(expectedUuid, uuid);
-            }
+            // The ID returned to the application is the same one which is used for client telemetry and the network client
+            Uuid expectedUuid = producer.clientInstanceId();
+            assertEquals(expectedUuid, telemetryClientInstanceId.getValue());
+            assertEquals(expectedUuid, producer.clientInstanceId(Duration.ofMillis(1)));
         }
     }
 
@@ -2528,13 +2507,15 @@ public class KafkaProducerTest {
     }
 
     @Test
-    public void testClientInstanceIdNoTelemetryReporterRegistered() {
+    @SuppressWarnings("removal")
+    public void testClientInstanceIdTelemetryDisabled() {
         Properties props = new Properties();
         props.setProperty(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9999");
         props.setProperty(ProducerConfig.ENABLE_METRICS_PUSH_CONFIG, "false");
 
         try (KafkaProducer<String, String> producer = new KafkaProducer<>(props, new StringSerializer(), new StringSerializer())) {
-            Exception exception = assertThrows(IllegalStateException.class, () -> producer.clientInstanceId());
+            assertDoesNotThrow(() -> producer.clientInstanceId());
+            Exception exception = assertThrows(IllegalStateException.class, () -> producer.clientInstanceId(Duration.ofMillis(1)));
             assertEquals("Telemetry is not enabled. Set config `enable.metrics.push` to `true`.", exception.getMessage());
         }
     }
@@ -3215,8 +3196,7 @@ public class KafkaProducerTest {
                 interceptors,
                 partitioner,
                 time,
-                senderThread,
-                Optional.empty()
+                senderThread
             );
         }
     }

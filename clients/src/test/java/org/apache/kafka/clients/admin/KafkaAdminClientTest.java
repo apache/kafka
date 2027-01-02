@@ -101,6 +101,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.internal.stubbing.answers.CallsRealMethods;
 
@@ -152,7 +153,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
 
@@ -1231,36 +1231,31 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
 
     @Test
     public void testClientInstanceId() {
-        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
-            ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
-            clientTelemetryReporter.configure(any());
-            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
-            
-            try (AdminClientUnitTestEnv env = mockClientEnv(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, "true")) {
-                Uuid expectedUuid = Uuid.randomUuid();
-                when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
+        ArgumentCaptor<Uuid> telemetryClientInstanceId = ArgumentCaptor.forClass(Uuid.class);
+        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods());
+             AdminClientUnitTestEnv env = mockClientEnv()) {
+            mockedCommonClientConfigs.verify(() -> CommonClientConfigs.telemetryReporter(anyString(), telemetryClientInstanceId.capture(), any()));
 
-                Uuid result = env.adminClient().clientInstanceId();
-                assertEquals(expectedUuid, result);
-            }
+            // The ID returned to the application is the same one which is used for client telemetry and the network client
+            Uuid uuid = env.adminClient().clientInstanceId();
+            assertEquals(uuid, telemetryClientInstanceId.getValue());
+            assertEquals(uuid, env.kafkaClient().clientInstanceId());
         }
     }
 
     @Test
     @SuppressWarnings("removal")
     public void testClientInstanceIdDeprecated() {
-        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
-            ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
-            clientTelemetryReporter.configure(any());
-            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
+        ArgumentCaptor<Uuid> telemetryClientInstanceId = ArgumentCaptor.forClass(Uuid.class);
+        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods());
+             AdminClientUnitTestEnv env = mockClientEnv(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, "true")) {
+            mockedCommonClientConfigs.verify(() -> CommonClientConfigs.telemetryReporter(anyString(), telemetryClientInstanceId.capture(), any()));
 
-            try (AdminClientUnitTestEnv env = mockClientEnv(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, "true")) {
-                Uuid expectedUuid = Uuid.randomUuid();
-                when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
-
-                Uuid result = env.adminClient().clientInstanceId(Duration.ofSeconds(1));
-                assertEquals(expectedUuid, result);
-            }
+            // The ID returned to the application is the same one which is used for client telemetry and the network client
+            Uuid expectedUuid = env.adminClient().clientInstanceId();
+            assertEquals(expectedUuid, telemetryClientInstanceId.getValue());
+            assertEquals(expectedUuid, env.kafkaClient().clientInstanceId());
+            assertEquals(expectedUuid, env.adminClient().clientInstanceId(Duration.ofMillis(1)));
         }
     }
 
@@ -1277,13 +1272,14 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
     }
 
     @Test
-    public void testClientInstanceIdNoTelemetryReporterRegistered() {
+    public void testClientInstanceIdTelemetryDisabled() {
         Properties props = new Properties();
         props.setProperty(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9999");
         props.setProperty(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, "false");
 
         KafkaAdminClient admin = (KafkaAdminClient) AdminClient.create(props);
-        Exception exception = assertThrows(IllegalStateException.class, () -> admin.clientInstanceId());
+        assertDoesNotThrow(() -> admin.clientInstanceId());
+        Exception exception = assertThrows(IllegalStateException.class, () -> admin.clientInstanceId(Duration.ofMillis(1)));
         assertEquals("Telemetry is not enabled. Set config `enable.metrics.push` to `true`.", exception.getMessage());
 
         admin.close();

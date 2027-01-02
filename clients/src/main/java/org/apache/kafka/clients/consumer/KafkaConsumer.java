@@ -1490,16 +1490,13 @@ public class KafkaConsumer<K, V> implements Consumer<K, V> {
      * The ID is useful for correlating client operations with telemetry sent to the broker and
      * to its eventual monitoring destinations.
      * <p>
-     * If telemetry is enabled, this will first require a connection to the cluster to receive
-     * a telemetry subscription. This method waits up to {@code timeout} for the consumer
-     * client to complete the request.
-     * <p>
      * Client telemetry is controlled by the {@link ConsumerConfig#ENABLE_METRICS_PUSH_CONFIG}
      * configuration option.
      *
      * @param timeout The maximum time to wait for consumer client to determine its client instance ID.
      *                The value must be non-negative. Specifying a timeout of zero means do not
      *                wait for the initial request to complete if it hasn't already.
+     * @return The client's instance id.
      * @throws InterruptException If the thread is interrupted while blocked.
      * @throws KafkaException If an unexpected error occurs while trying to determine the client
      *                        instance ID, though this error does not necessarily imply the
@@ -1507,7 +1504,6 @@ public class KafkaConsumer<K, V> implements Consumer<K, V> {
      * @throws IllegalArgumentException If the {@code timeout} is negative.
      * @throws IllegalStateException If telemetry is not enabled ie, config `{@code enable.metrics.push}`
      *                               is set to `{@code false}`.
-     * @return The client's instance id used for metrics collection.
      * @deprecated Since 4.5, to be removed in Kafka 5.0. Use {@link #clientInstanceId()}.
      */
     @Deprecated(since = "4.5", forRemoval = true)
@@ -1523,10 +1519,10 @@ public class KafkaConsumer<K, V> implements Consumer<K, V> {
      * The ID is useful for correlating client operations with telemetry sent to the broker and
      * to its eventual monitoring destinations.
      *
+     * @return The client's instance id.
      * @throws KafkaException If an unexpected error occurs while trying to determine the client
      *                        instance ID, though this error does not necessarily imply the
      *                        consumer client is otherwise unusable.
-     * @return The client's instance id.
      */
     @Override
     public Uuid clientInstanceId() {
