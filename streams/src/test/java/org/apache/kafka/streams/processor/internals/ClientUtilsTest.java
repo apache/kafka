@@ -16,8 +16,10 @@
  */
 package org.apache.kafka.streams.processor.internals;
 
+import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClient;
+import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.ListOffsetsResult;
 import org.apache.kafka.clients.admin.ListOffsetsResult.ListOffsetsResultInfo;
 import org.apache.kafka.clients.consumer.Consumer;
@@ -26,11 +28,14 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.record.TimestampType;
+import org.apache.kafka.common.utils.internals.AppInfoParser;
+import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.errors.StreamsException;
 
 import org.junit.jupiter.api.Test;
@@ -39,9 +44,11 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 
 import static java.util.Arrays.asList;
@@ -51,6 +58,7 @@ import static org.apache.kafka.streams.processor.internals.ClientUtils.fetchComm
 import static org.apache.kafka.streams.processor.internals.ClientUtils.fetchEndOffsets;
 import static org.apache.kafka.streams.processor.internals.ClientUtils.producerRecordSizeInBytes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -273,5 +281,48 @@ public class ClientUtilsTest {
             HEADERS
         );
         assertEquals(TOMBSTONE_SIZE_IN_BYTES, producerRecordSizeInBytes(record));
+    }
+
+    @Test
+    public void shouldAddClientFrameworkConfigs() {
+        final UUID processId = UUID.randomUUID();
+        final Map<String, Object> configs = new HashMap<>();
+        configs.put("unaffected-key", "unaffected-value");
+
+        ClientUtils.addClientFrameworkConfigs(configs, processId);
+
+        final Map<String, Object> expected = new HashMap<>();
+        expected.put("unaffected-key", "unaffected-value");
+        expected.put(CommonClientConfigs.CLIENT_FRAMEWORK_NAME_CONFIG, "org.apache.kafka.streams");
+        expected.put(CommonClientConfigs.CLIENT_FRAMEWORK_VERSION_CONFIG, AppInfoParser.getVersion());
+        expected.put(CommonClientConfigs.CLIENT_FRAMEWORK_ID_CONFIG, processId.toString());
+        assertEquals(expected, configs);
+    }
+
+    @Test
+    public void shouldCreateValidClientConfigsWithClientFrameworkConfigs() {
+        final UUID processId = UUID.randomUUID();
+        final Map<String, Object> configs = new HashMap<>();
+        configs.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092");
+        ClientUtils.addClientFrameworkConfigs(configs, processId);
+
+        final AdminClientConfig adminConfig = new AdminClientConfig(configs);
+        assertEquals(ClientUtils.KAFKA_STREAMS_CLIENT_FRAMEWORK_NAME, adminConfig.getString(CommonClientConfigs.CLIENT_FRAMEWORK_NAME_CONFIG));
+        assertEquals(AppInfoParser.getVersion(), adminConfig.getString(CommonClientConfigs.CLIENT_FRAMEWORK_VERSION_CONFIG));
+        assertEquals(processId.toString(), adminConfig.getString(CommonClientConfigs.CLIENT_FRAMEWORK_ID_CONFIG));
+    }
+
+    @Test
+    public void shouldIgnoreClientFrameworkConfigsInQuietStreamsConfig() {
+        // The partition assignor creates a QuietStreamsConfig from the configs of the main consumer,
+        // which include the client framework information added by Kafka Streams
+        final Map<String, Object> configs = new HashMap<>();
+        configs.put(StreamsConfig.APPLICATION_ID_CONFIG, "app-id");
+        configs.put(StreamsConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092");
+        ClientUtils.addClientFrameworkConfigs(configs, UUID.randomUUID());
+
+        final StreamsConfig streamsConfig = new ClientUtils.QuietStreamsConfig(configs);
+        ClientUtils.CLIENT_FRAMEWORK_CONFIGS.forEach(config -> assertFalse(streamsConfig.originals().containsKey(config)));
+        assertThrows(ConfigException.class, () -> new StreamsConfig(configs));
     }
 }

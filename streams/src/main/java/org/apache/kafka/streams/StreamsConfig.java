@@ -55,6 +55,7 @@ import org.apache.kafka.streams.kstream.TimeWindowedSerializer;
 import org.apache.kafka.streams.processor.FailOnInvalidTimestamp;
 import org.apache.kafka.streams.processor.TimestampExtractor;
 import org.apache.kafka.streams.processor.assignment.TaskAssignor;
+import org.apache.kafka.streams.processor.internals.ClientUtils;
 import org.apache.kafka.streams.processor.internals.DefaultKafkaClientSupplier;
 import org.apache.kafka.streams.processor.internals.NoOpProcessorWrapper;
 import org.apache.kafka.streams.processor.internals.StreamsPartitionAssignor;
@@ -1670,6 +1671,7 @@ public class StreamsConfig extends AbstractConfig {
     protected StreamsConfig(final Map<?, ?> props,
                             final boolean doLog) {
         super(CONFIG, props, doLog);
+        verifyClientFrameworkConfigsNotSet();
         eosEnabled = StreamsConfigUtils.eosEnabled(this);
         eosControlledConfigReason = " Streams controls this config when '" + PROCESSING_GUARANTEE_CONFIG
             + "' is set to \"" + getString(PROCESSING_GUARANTEE_CONFIG) + "\".";
@@ -1684,6 +1686,23 @@ public class StreamsConfig extends AbstractConfig {
                 "It's recommended to set `" + StreamsConfig.PROCESSING_EXCEPTION_HANDLER_GLOBAL_ENABLED_CONFIG + "` to true to enable it. " +
                 "Enabling the processing exception handler for global state/KTable processing now, ensures future backward compatibility. " +
                 "The processing exception handler will get enabled by default with Apache Kafka 5.0 release.");
+        }
+    }
+
+    /**
+     * The client framework information configs are set by Kafka Streams for all the Kafka clients that it
+     * creates, so they cannot be set by the user, either directly or using one of the client prefixes.
+     */
+    private void verifyClientFrameworkConfigsNotSet() {
+        final Map<String, Object> originals = originals();
+        for (final String prefix : CLIENT_PREFIXES) {
+            for (final String clientFrameworkConfig : ClientUtils.CLIENT_FRAMEWORK_CONFIGS) {
+                final String name = prefix + clientFrameworkConfig;
+                if (originals.containsKey(name)) {
+                    throw new ConfigException(name, originals.get(name),
+                        "This config is set by Kafka Streams and cannot be set by the user");
+                }
+            }
         }
     }
 
@@ -1875,6 +1894,16 @@ public class StreamsConfig extends AbstractConfig {
     private static boolean isSameConfigValue(final Object userValue, final Object streamsDefault) {
         return String.valueOf(userValue).equals(String.valueOf(streamsDefault));
     }
+
+    private static final List<String> CLIENT_PREFIXES = List.of(
+        "",
+        CONSUMER_PREFIX,
+        MAIN_CONSUMER_PREFIX,
+        RESTORE_CONSUMER_PREFIX,
+        GLOBAL_CONSUMER_PREFIX,
+        PRODUCER_PREFIX,
+        ADMIN_CLIENT_PREFIX
+    );
 
     private static final String CONTROLLED_CONFIG_OVERRIDE_MESSAGE =
         "Unexpected user-specified {} config '{}' found. User setting ({}) will be ignored and the value set by Kafka Streams ({}) will be used.{}";

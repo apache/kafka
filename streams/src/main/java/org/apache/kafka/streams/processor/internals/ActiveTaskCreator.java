@@ -45,6 +45,7 @@ import java.util.UUID;
 
 import static org.apache.kafka.streams.internals.StreamsConfigUtils.eosEnabled;
 import static org.apache.kafka.streams.internals.StreamsConfigUtils.processingMode;
+import static org.apache.kafka.streams.processor.internals.ClientUtils.addClientFrameworkConfigs;
 import static org.apache.kafka.streams.processor.internals.ClientUtils.producerClientId;
 
 class ActiveTaskCreator {
@@ -101,6 +102,7 @@ class ActiveTaskCreator {
 
     private Producer<byte[], byte[]> producer() {
         final Map<String, Object> producerConfig = applicationConfig.getProducerConfigs(producerClientId(threadId));
+        addClientFrameworkConfigs(producerConfig, processId);
         if (eosEnabled(applicationConfig)) {
             producerConfig.put(
                 ProducerConfig.TRANSACTIONAL_ID_CONFIG,
