@@ -86,10 +86,18 @@ public abstract class TopicCommand {
         Exit.exit(mainNoExit(args));
     }
 
-    private static int mainNoExit(String... args) {
+    // Visible for testing
+    static int mainNoExit(String... args) {
         try {
-            execute(args);
+            return execute(args);
+        } catch (CommandLineUtils.HelpOrVersionException e) {
+            if (e.getMessage() != null) {
+                System.err.println(e.getMessage());
+            }
             return 0;
+        } catch (CommandLineUtils.UsageException e) {
+            System.err.println(e.getMessage());
+            return 1;
         } catch (Throwable e) {
             System.err.println(e.getMessage());
             System.err.println(Utils.stackTrace(e));
@@ -97,7 +105,7 @@ public abstract class TopicCommand {
         }
     }
 
-    static void execute(String... args) throws Exception {
+    static int execute(String... args) throws Exception {
         TopicCommandOptions opts = new TopicCommandOptions(args);
         TopicService topicService = new TopicService(opts.commandConfig(), opts.bootstrapServer());
         int exitCode = 0;
@@ -122,8 +130,8 @@ public abstract class TopicCommand {
             exitCode = 1;
         } finally {
             topicService.close();
-            Exit.exit(exitCode);
         }
+        return exitCode;
     }
 
     private static void printException(Throwable e) {
@@ -905,7 +913,7 @@ public abstract class TopicCommand {
 
         private void checkArgs() {
             if (args.length == 0)
-                CommandLineUtils.printUsageAndExit(parser, "Create, delete, describe, or change a topic.");
+                CommandLineUtils.printUsageAndThrow(parser, "Create, delete, describe, or change a topic.");
 
             CommandLineUtils.maybePrintHelpOrVersion(this, "This tool helps to create, delete, describe, or change a topic.");
 
@@ -913,7 +921,7 @@ public abstract class TopicCommand {
             long actions = Stream.of(createOpt, listOpt, alterOpt, describeOpt, deleteOpt).filter(options::has).count();
 
             if (actions != 1)
-                CommandLineUtils.printUsageAndExit(parser, "Command must include exactly one action: --list, --describe, --create, --alter or --delete");
+                CommandLineUtils.printUsageAndThrow(parser, "Command must include exactly one action: --list, --describe, --create, --alter or --delete");
 
             if (has(deleteConfigOpt)) {
                 System.err.println("delete-config option is no longer supported and deprecated since version 4.0. The config will be fully removed in future releases.");
@@ -926,10 +934,10 @@ public abstract class TopicCommand {
         private void checkRequiredArgs() {
             // check required args
             if (!has(bootstrapServerOpt))
-                throw new IllegalArgumentException("--bootstrap-server must be specified");
+                throw new CommandLineUtils.UsageException("--bootstrap-server must be specified");
             if (has(describeOpt) && has(ifExistsOpt)) {
                 if (!has(topicOpt) && !has(topicIdOpt))
-                    CommandLineUtils.printUsageAndExit(parser, "--topic or --topic-id is required to describe a topic");
+                    CommandLineUtils.printUsageAndThrow(parser, "--topic or --topic-id is required to describe a topic");
                 if (has(topicOpt) && has(topicIdOpt))
                     System.out.println("Only topic id will be used when both --topic and --topic-id are specified and topicId is not Uuid.ZERO_UUID");
             }

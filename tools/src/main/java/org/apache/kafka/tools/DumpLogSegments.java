@@ -48,6 +48,7 @@ import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.BufferSupplier;
+import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorRecord;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorRecordSerde;
 import org.apache.kafka.coordinator.common.runtime.Deserializer;
@@ -102,13 +103,39 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 
+import joptsimple.OptionException;
 import joptsimple.OptionSpec;
 
 public class DumpLogSegments {
     // Visible for testing
     static final String RECORD_INDENT = "|";
 
-    public static void main(String[] args) throws IOException {
+    public static void main(String[] args) {
+        Exit.exit(mainNoExit(args));
+    }
+
+    // Visible for testing
+    static int mainNoExit(String[] args) {
+        try {
+            execute(args);
+            return 0;
+        } catch (CommandLineUtils.HelpOrVersionException e) {
+            if (e.getMessage() != null) {
+                System.err.println(e.getMessage());
+            }
+            return 0;
+        } catch (CommandLineUtils.UsageException e) {
+            System.err.println(e.getMessage());
+            return 1;
+        } catch (Throwable e) {
+            System.err.println(e.getMessage());
+            System.err.println(Utils.stackTrace(e));
+            return 1;
+        }
+    }
+
+    // Visible for testing
+    static void execute(String[] args) throws IOException {
         DumpLogSegmentsOptions opts = new DumpLogSegmentsOptions(args);
         CommandLineUtils.maybePrintHelpOrVersion(
             opts,
@@ -894,7 +921,11 @@ public class DumpLogSegments {
             skipRecordMetadataOpt = parser.accepts("skip-record-metadata",
                 "Skip metadata when printing records. This flag also skips control records.");
 
-            this.options = parser.parse(args);
+            try {
+                this.options = parser.parse(args);
+            } catch (OptionException e) {
+                CommandLineUtils.printUsageAndThrow(parser, e.getMessage());
+            }
         }
 
         MessageParser<?, ?> messageParser() {

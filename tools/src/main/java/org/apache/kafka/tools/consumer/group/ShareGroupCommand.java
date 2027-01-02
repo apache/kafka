@@ -43,8 +43,10 @@ import org.apache.kafka.common.errors.GroupIdNotFoundException;
 import org.apache.kafka.common.errors.GroupNotEmptyException;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.server.util.CommandLineUtils;
 import org.apache.kafka.tools.GroupOffsetsResetter;
+import org.apache.kafka.tools.TerseException;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectWriter;
@@ -76,23 +78,44 @@ public class ShareGroupCommand {
     static final String MISSING_COLUMN_VALUE = "-";
 
     public static void main(String[] args) {
-        ShareGroupCommandOptions opts = new ShareGroupCommandOptions(args);
+        Exit.exit(mainNoExit(args));
+    }
+
+    static int mainNoExit(String[] args) {
+        ShareGroupCommandOptions opts = null;
         try {
+            opts = new ShareGroupCommandOptions(args);
             opts.checkArgs();
-            CommandLineUtils.maybePrintHelpOrVersion(opts, "This tool helps to list all share groups, describe a share group, delete share group info, or reset share group offsets.");
 
             // should have exactly one action
             long actions = Stream.of(opts.listOpt, opts.describeOpt, opts.deleteOpt, opts.resetOffsetsOpt, opts.deleteOffsetsOpt).filter(opts.options::has).count();
-            if (actions != 1)
-                CommandLineUtils.printUsageAndExit(opts.parser, "Command must include exactly one action: --list, --describe, --delete, --reset-offsets, --delete-offsets.");
+            if (actions != 1) {
+                CommandLineUtils.printUsageAndThrow(opts.parser,
+                    "Command must include exactly one action: --list, --describe, --delete, --reset-offsets, --delete-offsets.");
+            }
 
             run(opts);
-        } catch (OptionException e) {
-            CommandLineUtils.printUsageAndExit(opts.parser, e.getMessage());
+            return 0;
+        } catch (CommandLineUtils.HelpOrVersionException e) {
+            if (e.getMessage() != null) {
+                System.err.println(e.getMessage());
+            }
+            return 0;
+        } catch (CommandLineUtils.UsageException | TerseException e) {
+            // The usage has already been printed, or the arguments are not the problem.
+            System.err.println(e.getMessage());
+            return 1;
+        } catch (IllegalArgumentException | OptionException e) {
+            // Raised when the value of an option is read, for example if it is invalid or the option is repeated.
+            if (opts != null) {
+                CommandLineUtils.printUsage(opts.parser);
+            }
+            System.err.println(e.getMessage());
+            return 1;
         }
     }
 
-    public static void run(ShareGroupCommandOptions opts) {
+    public static void run(ShareGroupCommandOptions opts) throws TerseException {
         try (ShareGroupService shareGroupService = new ShareGroupService(opts, Map.of())) {
             if (opts.options.has(opts.listOpt)) {
                 shareGroupService.listGroups();
@@ -111,9 +134,10 @@ public class ShareGroupCommand {
             } else if (opts.options.has(opts.deleteOffsetsOpt)) {
                 shareGroupService.deleteOffsets();
             }
-        } catch (IllegalArgumentException e) {
-            CommandLineUtils.printUsageAndExit(opts.parser, e.getMessage());
+        } catch (IllegalArgumentException | OptionException | TerseException e) {
+            throw e;
         } catch (Throwable e) {
+            // A failed request is only reported. It does not change the exit code.
             printError("Executing share group command failed due to " + e.getMessage(), Optional.of(e));
         }
     }
@@ -427,14 +451,14 @@ public class ShareGroupCommand {
             return new SimpleImmutableEntry<>(topLevelException, topicLevelResult);
         }
 
-        Map<String, Map<TopicPartition, OffsetAndMetadata>> resetOffsets() {
+        Map<String, Map<TopicPartition, OffsetAndMetadata>> resetOffsets() throws TerseException {
             Map<String, Map<TopicPartition, OffsetAndMetadata>> result = new HashMap<>();
 
             String groupId = opts.options.valueOf(opts.groupOpt);
             try {
                 ShareGroupDescription shareGroupDescription = describeShareGroups(List.of(groupId)).get(groupId);
                 if (!(GroupState.EMPTY.equals(shareGroupDescription.groupState()) || GroupState.DEAD.equals(shareGroupDescription.groupState()))) {
-                    CommandLineUtils.printErrorAndExit(String.format("Share group '%s' is not empty.", groupId));
+                    throw new TerseException(String.format("Share group '%s' is not empty.", groupId));
                 }
                 Map<TopicPartition, OffsetAndMetadata> offsetsToReset = resetOffsetsForInactiveGroup(groupId);
                 if (!offsetsToReset.isEmpty()) {
@@ -450,7 +474,7 @@ public class ShareGroupCommand {
                         result.put(groupId, offsetsToReset);
                     }
                 } else if (cause instanceof KafkaException) {
-                    CommandLineUtils.printErrorAndExit(cause.getMessage());
+                    throw new TerseException(cause.getMessage());
                 } else {
                     throw new RuntimeException(cause);
                 }
@@ -538,7 +562,7 @@ public class ShareGroupCommand {
                 return groupOffsetsResetter.resetToCurrentForShareGroup(partitionsToReset, currentOffsets);
             }
             CommandLineUtils
-                .printUsageAndExit(opts.parser, String.format("Option '%s' requires one of the following scenarios: %s", opts.resetOffsetsOpt, opts.allResetOffsetsScenarioOpts));
+                .printUsageAndThrow(opts.parser, String.format("Option '%s' requires one of the following scenarios: %s", opts.resetOffsetsOpt, opts.allResetOffsetsScenarioOpts));
             return null;
         }
 

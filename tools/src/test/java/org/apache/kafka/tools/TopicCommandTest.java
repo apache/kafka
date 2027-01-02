@@ -55,7 +55,7 @@ import org.apache.kafka.common.test.api.ClusterConfig;
 import org.apache.kafka.common.test.api.ClusterTemplate;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.Type;
-import org.apache.kafka.common.utils.internals.Exit;
+import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.metadata.LeaderAndIsr;
 import org.apache.kafka.storage.internals.log.LogConfig;
 import org.apache.kafka.test.TestUtils;
@@ -358,6 +358,49 @@ public class TopicCommandTest {
     }
 
     @Test
+    public void testUsageErrorPrintsOnlyTheMessage() {
+        assertUsageError("--bootstrap-server must be specified", "--list");
+        assertUsageError("Command must include exactly one action",
+            "--bootstrap-server", bootstrapServer, "--list", "--create");
+    }
+
+    private void assertUsageError(String expectedMessage, String... args) {
+        Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(
+            () -> assertEquals(1, TopicCommand.mainNoExit(args)));
+        assertTrue(output.getValue().contains(expectedMessage), output.getValue());
+        assertFalse(output.getKey().contains("Error while executing topic command"), output.getKey());
+    }
+
+    @Test
+    public void testErrorBeforeExecutionIsPrintedToStandardError() {
+        assertErrorBeforeExecution("bogus is not a recognized option",
+            "--bootstrap-server", bootstrapServer, "--list", "--bogus");
+        assertErrorBeforeExecution("/no/such/file",
+            "--bootstrap-server", bootstrapServer, "--list", "--command-config", "/no/such/file");
+    }
+
+    private void assertErrorBeforeExecution(String expectedMessage, String... args) {
+        Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(
+            () -> assertEquals(1, TopicCommand.mainNoExit(args)));
+        assertTrue(output.getValue().startsWith(expectedMessage), output.getValue());
+        assertEquals("", output.getKey());
+    }
+
+    @Test
+    public void testIllegalArgumentDuringExecutionIsNotReportedAsUsageError() {
+        try (LogCaptureAppender appender = LogCaptureAppender.createAndRegister()) {
+            // The broker id is not a number, which is only found out after the arguments have been checked.
+            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(
+                () -> assertEquals(1, TopicCommand.mainNoExit("--bootstrap-server", bootstrapServer,
+                    "--create", "--topic", topicName, "--replica-assignment", "a:b")));
+
+            assertTrue(output.getKey().contains("Error while executing topic command : For input string: \"a\""), output.getKey());
+            assertTrue(appender.getEvents().stream().anyMatch(event ->
+                event.getLevel().equals("ERROR") && event.getMessage().contains(NumberFormatException.class.getName())));
+        }
+    }
+
+    @Test
     public void testCreateTopicDoesNotRetryThrottlingQuotaExceededException() {
         Admin adminClient = mock(Admin.class);
         TopicCommand.TopicService topicService = new TopicCommand.TopicService(adminClient);
@@ -434,15 +477,7 @@ public class TopicCommandTest {
     }
 
     public void assertInitializeInvalidOptionsExitCode(int expected, String[] options) {
-        Exit.setExitProcedure((exitCode, message) -> {
-            assertEquals(expected, exitCode);
-            throw new RuntimeException();
-        });
-        try {
-            assertThrows(RuntimeException.class, () -> new TopicCommand.TopicCommandOptions(options));
-        } finally {
-            Exit.resetExitProcedure();
-        }
+        assertThrows(IllegalArgumentException.class, () -> new TopicCommand.TopicCommandOptions(options));
     }
 
     private TopicCommand.TopicCommandOptions buildTopicCommandOptionsWithBootstrap(ClusterInstance clusterInstance, String... opts) {

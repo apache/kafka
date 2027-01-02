@@ -56,11 +56,15 @@ import static org.apache.kafka.server.util.CommandLineUtils.parseKeyValueArgs;
 
 public class ConsoleProducer {
     public static void main(String[] args) {
-        ConsoleProducer consoleProducer = new ConsoleProducer();
-        consoleProducer.start(args);
+        Exit.exit(mainNoExit(args));
     }
 
-    void start(String[] args) {
+    // Visible for testing
+    static int mainNoExit(String[] args) {
+        return new ConsoleProducer().start(args);
+    }
+
+    private int start(String[] args) {
         try {
             ConsoleProducerOptions opts = new ConsoleProducerOptions(args);
             RecordReader reader = messageReader(opts);
@@ -69,14 +73,19 @@ public class ConsoleProducer {
             Exit.addShutdownHook("producer-shutdown-hook", producer::close);
 
             loopReader(producer, reader, opts.sync());
-        } catch (OptionException e) {
+            return 0;
+        } catch (CommandLineUtils.HelpOrVersionException e) {
+            if (e.getMessage() != null) {
+                System.err.println(e.getMessage());
+            }
+            return 0;
+        } catch (CommandLineUtils.UsageException | OptionException e) {
             System.err.println(e.getMessage());
-            Exit.exit(1);
+            return 1;
         } catch (Exception e) {
             e.printStackTrace();
-            Exit.exit(1);
+            return 1;
         }
-        Exit.exit(0);
     }
 
     // Visible for testing
@@ -305,7 +314,7 @@ public class ConsoleProducer {
             try {
                 options = parser.parse(args);
             } catch (OptionException e) {
-                CommandLineUtils.printUsageAndExit(parser, e.getMessage());
+                CommandLineUtils.printUsageAndThrow(parser, e.getMessage());
             }
 
             checkArgs();
@@ -317,13 +326,13 @@ public class ConsoleProducer {
             CommandLineUtils.checkRequiredArgs(parser, options, topicOpt);
 
             if (options.has(commandConfigOpt) && options.has(producerConfigOpt)) {
-                CommandLineUtils.printUsageAndExit(parser, "Options --command-config and --producer.config cannot be specified together.");
+                CommandLineUtils.printUsageAndThrow(parser, "Options --command-config and --producer.config cannot be specified together.");
             }
             if (options.has(commandPropertyOpt) && options.has(producerPropertyOpt)) {
-                CommandLineUtils.printUsageAndExit(parser, "Options --command-property and --producer-property cannot be specified together.");
+                CommandLineUtils.printUsageAndThrow(parser, "Options --command-property and --producer-property cannot be specified together.");
             }
             if (options.has(readerPropertyOpt) && options.has(propertyOpt)) {
-                CommandLineUtils.printUsageAndExit(parser, "Options --reader-property and --property cannot be specified together.");
+                CommandLineUtils.printUsageAndThrow(parser, "Options --reader-property and --property cannot be specified together.");
             }
 
             if (options.has(producerPropertyOpt)) {
@@ -348,7 +357,7 @@ public class ConsoleProducer {
             try {
                 ToolsUtils.validateBootstrapServer(options.valueOf(bootstrapServerOpt));
             } catch (IllegalArgumentException e) {
-                CommandLineUtils.printUsageAndExit(parser, e.getMessage());
+                CommandLineUtils.printUsageAndThrow(parser, e.getMessage());
             }
         }
 

@@ -34,8 +34,11 @@ import org.apache.kafka.common.errors.TransactionalIdNotFoundException;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.Exit;
+import org.apache.kafka.server.util.CommandLineUtils.HelpOrVersionException;
+import org.apache.kafka.server.util.CommandLineUtils.UsageException;
 
 import net.sourceforge.argparse4j.ArgumentParsers;
+import net.sourceforge.argparse4j.helper.HelpScreenException;
 import net.sourceforge.argparse4j.inf.ArgumentGroup;
 import net.sourceforge.argparse4j.inf.ArgumentParser;
 import net.sourceforge.argparse4j.inf.ArgumentParserException;
@@ -161,9 +164,8 @@ public abstract class TransactionsCommand {
                     .partitionResult(topicPartition)
                     .get();
             } catch (ExecutionException e) {
-                printErrorAndExit("Failed to validate producer state for partition "
-                    + topicPartition, e.getCause());
-                return null;
+                throw new TerseException(logAndFormatError("Failed to validate producer state for partition "
+                    + topicPartition, e.getCause()));
             }
 
             Optional<ProducerState> foundProducerState = result.activeProducers().stream()
@@ -174,9 +176,8 @@ public abstract class TransactionsCommand {
                 .findFirst();
 
             if (foundProducerState.isEmpty()) {
-                printErrorAndExit("Could not find any open transactions starting at offset " +
+                throw new TerseException("Could not find any open transactions starting at offset " +
                     startOffset + " on partition " + topicPartition);
-                return null;
             }
 
             ProducerState producerState = foundProducerState.get();
@@ -195,7 +196,7 @@ public abstract class TransactionsCommand {
             try {
                 admin.abortTransaction(abortSpec).all().get();
             } catch (ExecutionException e) {
-                TransactionsCommand.printErrorAndExit("Failed to abort transaction " + abortSpec, e.getCause());
+                throw new TerseException(logAndFormatError("Failed to abort transaction " + abortSpec, e.getCause()));
             }
         }
 
@@ -209,24 +210,21 @@ public abstract class TransactionsCommand {
             Long producerId = ns.getLong("producer_id");
 
             if (startOffset == null && producerId == null) {
-                printErrorAndExit("The transaction to abort must be identified either with " +
+                throw new UsageException("The transaction to abort must be identified either with " +
                     "--start-offset (for brokers on 3.0 or above) or with " +
                     "--producer-id, --producer-epoch, and --coordinator-epoch (for older brokers)");
-                return;
             }
 
             final AbortTransactionSpec abortSpec;
             if (startOffset == null) {
                 Short producerEpoch = ns.getShort("producer_epoch");
                 if (producerEpoch == null) {
-                    printErrorAndExit("Missing required argument --producer-epoch");
-                    return;
+                    throw new UsageException("Missing required argument --producer-epoch");
                 }
 
                 Integer coordinatorEpoch = ns.getInt("coordinator_epoch");
                 if (coordinatorEpoch == null) {
-                    printErrorAndExit("Missing required argument --coordinator-epoch");
-                    return;
+                    throw new UsageException("Missing required argument --coordinator-epoch");
                 }
 
                 // If a transaction was started by a new producerId and became hanging
@@ -283,7 +281,7 @@ public abstract class TransactionsCommand {
             try {
                 admin.forceTerminateTransaction(transactionalId).result().get();
             } catch (ExecutionException e) {
-                printErrorAndExit("Failed to force terminate transactionalId `" + transactionalId + "`", e.getCause());
+                throw new TerseException(logAndFormatError("Failed to force terminate transactionalId `" + transactionalId + "`", e.getCause()));
             }
         }
     }
@@ -350,9 +348,8 @@ public abstract class TransactionsCommand {
                 String brokerClause = options.brokerId().isPresent() ?
                     "broker " + options.brokerId().getAsInt() :
                     "leader";
-                printErrorAndExit("Failed to describe producers for partition " +
-                        topicPartition + " on " + brokerClause, e.getCause());
-                return;
+                throw new TerseException(logAndFormatError("Failed to describe producers for partition " +
+                        topicPartition + " on " + brokerClause, e.getCause()));
             }
 
             List<List<String>> rows = result.activeProducers().stream().map(producerState -> {
@@ -420,9 +417,8 @@ public abstract class TransactionsCommand {
                     .description(transactionalId)
                     .get();
             } catch (ExecutionException e) {
-                printErrorAndExit("Failed to describe transaction state of " +
-                    "transactional-id `" + transactionalId + "`", e.getCause());
-                return;
+                throw new TerseException(logAndFormatError("Failed to describe transaction state of " +
+                    "transactional-id `" + transactionalId + "`", e.getCause()));
             }
 
             final String transactionDurationMsColumnValue;
@@ -501,8 +497,7 @@ public abstract class TransactionsCommand {
                     .allByBrokerId()
                     .get();
             } catch (ExecutionException e) {
-                printErrorAndExit("Failed to list transactions", e.getCause());
-                return;
+                throw new TerseException(logAndFormatError("Failed to list transactions", e.getCause()));
             }
 
             // One row per transactional id, showing the lowest broker id that listed it.
@@ -585,15 +580,13 @@ public abstract class TransactionsCommand {
             Optional<String> topic = Optional.ofNullable(ns.getString("topic"));
 
             if (topic.isEmpty() && brokerId.isEmpty()) {
-                printErrorAndExit("The `find-hanging` command requires either --topic " +
+                throw new UsageException("The `find-hanging` command requires either --topic " +
                     "or --broker-id to limit the scope of the search");
-                return;
             }
 
             Optional<Integer> partition = Optional.ofNullable(ns.getInt("partition"));
             if (partition.isPresent() && topic.isEmpty()) {
-                printErrorAndExit("The --partition argument requires --topic to be provided");
-                return;
+                throw new UsageException("The --partition argument requires --topic to be provided");
             }
 
             long maxTransactionTimeoutMs = TimeUnit.MINUTES.toMillis(
@@ -749,9 +742,8 @@ public abstract class TransactionsCommand {
 
                 return descriptions;
             } catch (ExecutionException e) {
-                printErrorAndExit("Failed to describe " + transactionalIds.size()
-                    + " transactions", e.getCause());
-                return Map.of();
+                throw new TerseException(logAndFormatError("Failed to describe " + transactionalIds.size()
+                    + " transactions", e.getCause()));
             }
         }
 
@@ -776,8 +768,7 @@ public abstract class TransactionsCommand {
                 ListTopicsOptions listOptions = new ListTopicsOptions().listInternal(true);
                 return new ArrayList<>(admin.listTopics(listOptions).names().get());
             } catch (ExecutionException e) {
-                printErrorAndExit("Failed to list topics", e.getCause());
-                return List.of();
+                throw new TerseException(logAndFormatError("Failed to list topics", e.getCause()));
             }
         }
 
@@ -814,7 +805,7 @@ public abstract class TransactionsCommand {
                     })
                 );
             } catch (ExecutionException e) {
-                printErrorAndExit("Failed to describe " + topics.size() + " topics", e.getCause());
+                throw new TerseException(logAndFormatError("Failed to describe " + topics.size() + " topics", e.getCause()));
             }
         }
 
@@ -883,8 +874,8 @@ public abstract class TransactionsCommand {
                     })
                 );
             } catch (ExecutionException e) {
-                printErrorAndExit("Failed to describe producers for " + topicPartitions.size() +
-                    " partitions on broker " + brokerId, e.getCause());
+                throw new TerseException(logAndFormatError("Failed to describe producers for " + topicPartitions.size() +
+                    " partitions on broker " + brokerId, e.getCause()));
             }
         }
 
@@ -915,9 +906,8 @@ public abstract class TransactionsCommand {
 
                 return transactionalIdMap;
             } catch (ExecutionException e) {
-                printErrorAndExit("Failed to list transactions for " + producerIds.size() +
-                    " producers", e.getCause());
-                return Map.of();
+                throw new TerseException(logAndFormatError("Failed to list transactions for " + producerIds.size() +
+                    " producers", e.getCause()));
             }
         }
 
@@ -946,21 +936,15 @@ public abstract class TransactionsCommand {
         }
     }
 
-    private static void printErrorAndExit(String message, Throwable t) {
+    private static String logAndFormatError(String message, Throwable t) {
         log.debug(message, t);
 
-        String exitMessage = message + ": " + t.getMessage() + "." +
+        return message + ": " + t.getMessage() + "." +
             " Enable debug logging for additional detail.";
-
-        printErrorAndExit(exitMessage);
     }
 
-    private static void printErrorAndExit(String message) {
-        System.err.println(message);
-        Exit.exit(1, message);
-    }
-
-    private static Admin buildAdminClient(Namespace ns) {
+    // Visible for testing
+    static Admin buildAdminClient(Namespace ns) {
         final Properties properties;
 
         String configFile = ns.getString("command_config");
@@ -970,8 +954,7 @@ public abstract class TransactionsCommand {
             try {
                 properties = Utils.loadProps(configFile);
             } catch (IOException e) {
-                printErrorAndExit("Failed to load admin client properties", e);
-                return null;
+                throw new UsageException(logAndFormatError("Failed to load admin client properties", e));
             }
         }
 
@@ -989,7 +972,7 @@ public abstract class TransactionsCommand {
             "It can be used to detect and recover from hanging transactions.");
 
         parser.addArgument("-v", "--version")
-            .action(new PrintVersionAndExitAction())
+            .action(new PrintVersionAndThrowAction())
             .help("show the version of this Kafka distribution and exit");
 
         parser.addArgument("--command-config")
@@ -1010,7 +993,7 @@ public abstract class TransactionsCommand {
         return parser;
     }
 
-    static void execute(
+    private static void execute(
         String[] args,
         Function<Namespace, Admin> adminSupplier,
         PrintStream out,
@@ -1032,16 +1015,7 @@ public abstract class TransactionsCommand {
             .metavar("COMMAND");
         commands.forEach(command -> command.addSubparser(subparsers));
 
-        final Namespace ns;
-
-        try {
-            ns = parser.parseArgs(args);
-        } catch (ArgumentParserException e) {
-            parser.handleError(e);
-            Exit.exit(1);
-            return;
-        }
-
+        Namespace ns = parser.parseArgs(args);
         Admin admin = adminSupplier.apply(ns);
         String commandName = ns.getString("command");
 
@@ -1050,16 +1024,37 @@ public abstract class TransactionsCommand {
             .findFirst();
 
         if (commandOpt.isEmpty()) {
-            printErrorAndExit("Unexpected command " + commandName);
+            throw new UsageException("Unexpected command " + commandName);
         }
 
         TransactionsCommand command = commandOpt.get();
         command.execute(admin, ns, out);
-        Exit.exit(0);
     }
 
     public static void main(String[] args) throws Exception {
-        execute(args, TransactionsCommand::buildAdminClient, System.out, Time.SYSTEM);
+        Exit.exit(mainNoExit(args, TransactionsCommand::buildAdminClient, System.out, Time.SYSTEM));
+    }
+
+    // Visible for testing
+    static int mainNoExit(
+        String[] args,
+        Function<Namespace, Admin> adminSupplier,
+        PrintStream out,
+        Time time
+    ) throws Exception {
+        try {
+            execute(args, adminSupplier, out, time);
+            return 0;
+        } catch (HelpScreenException | HelpOrVersionException e) {
+            // The help or the version has already been printed.
+            return 0;
+        } catch (ArgumentParserException e) {
+            e.getParser().handleError(e);
+            return 1;
+        } catch (UsageException | TerseException e) {
+            System.err.println(e.getMessage());
+            return 1;
+        }
     }
 
 }

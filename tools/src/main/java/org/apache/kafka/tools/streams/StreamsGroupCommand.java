@@ -109,18 +109,24 @@ public class StreamsGroupCommand {
                 opts.deleteOffsetsOpt
             ).filter(opts.options::has).count();
             if (numberOfActions != 1)
-                throw new IllegalArgumentException("Command must include exactly one action: --list, --describe, --delete, --reset-offsets, or --delete-offsets.");
+                CommandLineUtils.printUsageAndThrow(opts.parser,
+                    "Command must include exactly one action: --list, --describe, --delete, --reset-offsets, or --delete-offsets.");
 
             exitCode = run(opts);
-        } catch (IllegalArgumentException | OptionException e) {
-            System.err.println(e.getMessage());
-            if (opts != null) {
-                try {
-                    opts.parser.printHelpOn(System.err);
-                } catch (IOException ex) {
-                    printError(e.getMessage(), Optional.of(ex));
-                }
+        } catch (CommandLineUtils.HelpOrVersionException e) {
+            if (e.getMessage() != null) {
+                System.err.println(e.getMessage());
             }
+        } catch (CommandLineUtils.UsageException e) {
+            // The usage has already been printed.
+            System.err.println(e.getMessage());
+            exitCode = 1;
+        } catch (IllegalArgumentException | OptionException e) {
+            // Raised when the value of an option is read, for example if it is invalid or the option is repeated.
+            if (opts != null) {
+                CommandLineUtils.printUsage(opts.parser);
+            }
+            System.err.println(e.getMessage());
             exitCode = 1;
         } catch (Throwable e) {
             printError("Executing streams group command failed due to " + e.getMessage(), Optional.of(e));
@@ -743,7 +749,7 @@ public class StreamsGroupCommand {
                 List<String> topics = opts.options.valuesOf(opts.inputTopicOpt);
                 res = deleteOffsets(groupId, topics);
             } else {
-                CommandLineUtils.printUsageAndExit(opts.parser, "Option " + opts.deleteOffsetsOpt +
+                CommandLineUtils.printUsageAndThrow(opts.parser, "Option " + opts.deleteOffsetsOpt +
                     " requires either" + opts.allInputTopicsOpt + " or " + opts.inputTopicOpt + " to be specified.");
                 return null;
             }
@@ -1108,7 +1114,7 @@ public class StreamsGroupCommand {
                 return partitions;
             } else {
                 if (!opts.options.has(opts.resetFromFileOpt))
-                    CommandLineUtils.printUsageAndExit(opts.parser, "One of the reset scopes should be defined: --all-input-topics, --input-topic.");
+                    CommandLineUtils.printUsageAndThrow(opts.parser, "One of the reset scopes should be defined: --all-input-topics, --input-topic.");
 
                 return List.of();
             }
@@ -1151,7 +1157,7 @@ public class StreamsGroupCommand {
             }
 
             CommandLineUtils
-                .printUsageAndExit(opts.parser, String.format("Option '%s' requires one of the following scenarios: %s", opts.resetOffsetsOpt, opts.allResetOffsetScenarioOpts));
+                .printUsageAndThrow(opts.parser, String.format("Option '%s' requires one of the following scenarios: %s", opts.resetOffsetsOpt, opts.allResetOffsetScenarioOpts));
             return null;
         }
 

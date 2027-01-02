@@ -20,12 +20,11 @@ import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.MockConsumer;
 import org.apache.kafka.clients.consumer.internals.AutoOffsetResetStrategy;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.utils.Utils;
-import org.apache.kafka.common.utils.internals.Exit;
+import org.apache.kafka.common.utils.internals.AppInfoParser;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -41,24 +40,14 @@ import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ConsumerPerformanceTest {
-    private final ToolsTestUtils.MockExitProcedure exitProcedure = new ToolsTestUtils.MockExitProcedure();
     private final SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss:SSS");
 
     @TempDir
     static Path tempDir;
-
-    @BeforeEach
-    public void beforeEach() {
-        Exit.setExitProcedure(exitProcedure);
-    }
-
-    @AfterEach
-    public void afterEach() {
-        Exit.resetExitProcedure();
-    }
 
     @Test
     public void testDetailedHeaderMatchBody() {
@@ -94,9 +83,9 @@ public class ConsumerPerformanceTest {
             "--topic", "test"
         };
 
-        String err = ToolsTestUtils.captureStandardErr(() ->
-                new ConsumerPerformance.ConsumerPerfOptions(args));
-        assertTrue(err.contains("Missing required argument \"[bootstrap-server]\""));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new ConsumerPerformance.ConsumerPerfOptions(args));
+        assertTrue(e.getMessage().contains("Missing required argument \"[bootstrap-server]\""));
     }
 
     @Test
@@ -106,9 +95,9 @@ public class ConsumerPerformanceTest {
             "--topic", "test"
         };
 
-        String err = ToolsTestUtils.captureStandardErr(() ->
-                new ConsumerPerformance.ConsumerPerfOptions(args));
-        assertTrue(err.contains("Exactly one of the following arguments is required:"));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new ConsumerPerformance.ConsumerPerfOptions(args));
+        assertTrue(e.getMessage().contains("Exactly one of the following arguments is required:"));
     }
 
     @Test
@@ -132,9 +121,9 @@ public class ConsumerPerformanceTest {
             "--num-records", "20"
         };
 
-        String err = ToolsTestUtils.captureStandardErr(() ->
-                new ConsumerPerformance.ConsumerPerfOptions(args));
-        assertTrue(err.contains("Exactly one of the following arguments is required"));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new ConsumerPerformance.ConsumerPerfOptions(args));
+        assertTrue(e.getMessage().contains("Exactly one of the following arguments is required"));
     }
 
     @Test
@@ -146,9 +135,9 @@ public class ConsumerPerformanceTest {
             "--new-consumer"
         };
 
-        String err = ToolsTestUtils.captureStandardErr(() -> new ConsumerPerformance.ConsumerPerfOptions(args));
-
-        assertTrue(err.contains("new-consumer is not a recognized option"));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new ConsumerPerformance.ConsumerPerfOptions(args));
+        assertTrue(e.getMessage().contains("new-consumer is not a recognized option"));
     }
 
     @Test
@@ -175,9 +164,9 @@ public class ConsumerPerformanceTest {
             "--num-records", "10"
         };
 
-        String err = ToolsTestUtils.captureStandardErr(() -> new ConsumerPerformance.ConsumerPerfOptions(args));
-
-        assertTrue(err.contains("Exactly one of the following arguments is required: [topic], [include]"));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new ConsumerPerformance.ConsumerPerfOptions(args));
+        assertTrue(e.getMessage().contains("Exactly one of the following arguments is required: [topic], [include]"));
     }
 
     @Test
@@ -187,9 +176,9 @@ public class ConsumerPerformanceTest {
             "--num-records", "10"
         };
 
-        String err = ToolsTestUtils.captureStandardErr(() -> new ConsumerPerformance.ConsumerPerfOptions(args));
-
-        assertTrue(err.contains("Exactly one of the following arguments is required: [topic], [include]"));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new ConsumerPerformance.ConsumerPerfOptions(args));
+        assertTrue(e.getMessage().contains("Exactly one of the following arguments is required: [topic], [include]"));
     }
 
     @Test
@@ -271,9 +260,9 @@ public class ConsumerPerformanceTest {
             "--command-config", "some-path"
         };
 
-        String err = ToolsTestUtils.captureStandardErr(() ->
-                new ConsumerPerformance.ConsumerPerfOptions(args));
-        assertTrue(err.contains(String.format("Option \"%s\" can't be used with option \"%s\"",
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new ConsumerPerformance.ConsumerPerfOptions(args));
+        assertTrue(e.getMessage().contains(String.format("Option \"%s\" can't be used with option \"%s\"",
                 "[consumer.config]", "[command-config]")));
     }
 
@@ -301,8 +290,40 @@ public class ConsumerPerformanceTest {
 
         Function<Properties, Consumer<byte[], byte[]>> consumerCreator = properties -> new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name());
 
-        String err = ToolsTestUtils.captureStandardErr(() -> ConsumerPerformance.run(args, consumerCreator));
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(0, ConsumerPerformance.mainNoExit(args, consumerCreator)));
         assertTrue(Utils.isBlank(err), "Should be no stderr message, but was \"" + err + "\"");
+    }
+
+    @Test
+    public void testHelpReturnsZero() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(0, ConsumerPerformance.mainNoExit(new String[]{"--help"}, properties -> null)));
+        assertTrue(err.contains("This tool is used to verify the consumer performance."), err);
+    }
+
+    @Test
+    public void testVersionReturnsZero() {
+        String out = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, ConsumerPerformance.mainNoExit(new String[]{"--version"}, properties -> null)));
+        assertEquals(AppInfoParser.getVersion(), out);
+    }
+
+    @Test
+    public void testInvalidArgsReturnOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ConsumerPerformance.mainNoExit(new String[]{"--topic", "test"}, properties -> null)));
+        assertTrue(err.contains("Missing required argument"), err);
+    }
+
+    @Test
+    public void testConsumerFailureReturnsOne() {
+        String[] args = new String[]{
+            "--bootstrap-server", "localhost:9092",
+            "--topic", "test",
+            "--num-records", "1"
+        };
+
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ConsumerPerformance.mainNoExit(args, properties -> {
+            throw new KafkaException("consumer failed");
+        })));
+        assertTrue(err.contains("consumer failed"), err);
     }
 
     @Test

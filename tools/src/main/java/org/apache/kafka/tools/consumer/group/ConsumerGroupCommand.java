@@ -46,6 +46,7 @@ import org.apache.kafka.common.errors.GroupIdNotFoundException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.server.util.CommandLineUtils;
 import org.apache.kafka.tools.DescribedPartitions;
 import org.apache.kafka.tools.GroupOffsetsResetter;
@@ -86,8 +87,13 @@ public class ConsumerGroupCommand {
     static final String MISSING_COLUMN_VALUE = "-";
 
     public static void main(String[] args) {
-        ConsumerGroupCommandOptions opts = ConsumerGroupCommandOptions.fromArgs(args);
+        Exit.exit(mainNoExit(args));
+    }
+
+    static int mainNoExit(String[] args) {
+        ConsumerGroupCommandOptions opts = null;
         try {
+            opts = ConsumerGroupCommandOptions.fromArgs(args);
             List<OptionSpec<?>> actions = List.of(
                 opts.listOpt,
                 opts.describeOpt,
@@ -99,20 +105,32 @@ public class ConsumerGroupCommand {
 
             // Should have exactly one action.
             if (actions.stream().filter(opts.options::has).count() != 1) {
-                CommandLineUtils.printUsageAndExit(
-                    opts.parser,
-                    String.format(
-                        "Command must include exactly one action: %s",
-                        actions.stream().map(opt ->
-                            "--" + opt.options().get(0)
-                        ).collect(Collectors.joining(", "))
-                    )
-                );
+                CommandLineUtils.printUsageAndThrow(opts.parser, String.format(
+                    "Command must include exactly one action: %s",
+                    actions.stream().map(opt ->
+                        "--" + opt.options().get(0)
+                    ).collect(Collectors.joining(", "))
+                ));
             }
 
             run(opts);
-        } catch (OptionException e) {
-            CommandLineUtils.printUsageAndExit(opts.parser, e.getMessage());
+            return 0;
+        } catch (CommandLineUtils.HelpOrVersionException e) {
+            if (e.getMessage() != null) {
+                System.err.println(e.getMessage());
+            }
+            return 0;
+        } catch (CommandLineUtils.UsageException e) {
+            // The usage has already been printed.
+            System.err.println(e.getMessage());
+            return 1;
+        } catch (IllegalArgumentException | OptionException e) {
+            // Raised when the value of an option is read, for example if it is invalid or the option is repeated.
+            if (opts != null) {
+                CommandLineUtils.printUsage(opts.parser);
+            }
+            System.err.println(e.getMessage());
+            return 1;
         }
     }
 
@@ -139,9 +157,10 @@ public class ConsumerGroupCommand {
             } else if (opts.options.has(opts.deleteOffsetsOpt)) {
                 consumerGroupService.deleteOffsets();
             }
-        } catch (IllegalArgumentException e) {
-            CommandLineUtils.printUsageAndExit(opts.parser, e.getMessage());
+        } catch (IllegalArgumentException | OptionException e) {
+            throw e;
         } catch (Throwable e) {
+            // A failed request is only reported. It does not change the exit code.
             printError("Executing consumer group command failed due to " + e.getMessage(), Optional.of(e));
         }
     }
@@ -1009,7 +1028,7 @@ public class ConsumerGroupCommand {
                 return groupOffsetsResetter.parseTopicPartitionsToReset(topics);
             } else {
                 if (!opts.options.has(opts.resetFromFileOpt))
-                    CommandLineUtils.printUsageAndExit(opts.parser, "One of the reset scopes should be defined: --all-topics, --topic.");
+                    CommandLineUtils.printUsageAndThrow(opts.parser, "One of the reset scopes should be defined: --all-topics, --topic.");
 
                 return List.of();
             }
@@ -1050,7 +1069,7 @@ public class ConsumerGroupCommand {
                 return groupOffsetsResetter.resetToCurrent(partitionsToReset, currentCommittedOffsets);
             }
 
-            CommandLineUtils.printUsageAndExit(opts.parser, String.format("Option '%s' requires one of the following scenarios: %s", opts.resetOffsetsOpt, opts.allResetOffsetScenarioOpts));
+            CommandLineUtils.printUsageAndThrow(opts.parser, String.format("Option '%s' requires one of the following scenarios: %s", opts.resetOffsetsOpt, opts.allResetOffsetScenarioOpts));
             return null;
         }
 

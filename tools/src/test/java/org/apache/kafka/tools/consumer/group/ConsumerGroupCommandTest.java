@@ -30,10 +30,9 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
 
-import joptsimple.OptionException;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ConsumerGroupCommandTest {
     private static final String DUMMY_BOOTSTRAP_SERVERS = "localhost:9092";
@@ -41,7 +40,7 @@ public class ConsumerGroupCommandTest {
     @Test
     public void testValidateRegexCommandWithValidRegex() {
         String output = ToolsTestUtils.grabConsoleOutput(
-            () -> ConsumerGroupCommand.main(List.of(
+            () -> ConsumerGroupCommand.mainNoExit(List.of(
                 "--validate-regex",
                 "foo.*"
             ).toArray(new String[0]))
@@ -56,7 +55,7 @@ public class ConsumerGroupCommandTest {
     @Test
     public void testValidateRegexCommandWithInvalidRegex() {
         String output = ToolsTestUtils.grabConsoleOutput(
-            () -> ConsumerGroupCommand.main(List.of(
+            () -> ConsumerGroupCommand.mainNoExit(List.of(
                 "--validate-regex",
                 "[foo.*"
             ).toArray(new String[0]))
@@ -69,9 +68,55 @@ public class ConsumerGroupCommandTest {
     }
 
     @Test
+    public void testUsageErrorReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ConsumerGroupCommand.mainNoExit(
+            new String[]{"--bootstrap-server", DUMMY_BOOTSTRAP_SERVERS})));
+        assertTrue(err.contains("Command must include exactly one action"), err);
+    }
+
+    @Test
+    public void testInvalidStatePrintsUsageAndReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ConsumerGroupCommand.mainNoExit(
+            new String[]{"--bootstrap-server", DUMMY_BOOTSTRAP_SERVERS, "--list", "--state", "bad"})));
+        assertTrue(err.contains("Invalid state list 'bad'"), err);
+        assertTrue(err.contains("--version"), err);
+    }
+
+    @Test
+    public void testRepeatedOptionPrintsUsageAndReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ConsumerGroupCommand.mainNoExit(
+            new String[]{"--bootstrap-server", DUMMY_BOOTSTRAP_SERVERS, "--validate-regex", "a", "--validate-regex", "b"})));
+        assertTrue(err.contains("Found multiple arguments for option validate-regex"), err);
+        assertTrue(err.contains("--version"), err);
+    }
+
+    @Test
+    public void testRepeatedOptionInArgumentCheckPrintsUsageAndReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ConsumerGroupCommand.mainNoExit(
+            new String[]{"--bootstrap-server", DUMMY_BOOTSTRAP_SERVERS, "--describe", "--group", "g", "--state", "a", "--state", "b"})));
+        assertTrue(err.contains("Found multiple arguments for option state"), err);
+        assertTrue(err.contains("--version"), err);
+    }
+
+    @Test
+    public void testRepeatedOptionWhileRunningPrintsUsageAndReturnsOne() {
+        String err = ToolsTestUtils.captureStandardErr(() -> assertEquals(1, ConsumerGroupCommand.mainNoExit(
+            new String[]{"--bootstrap-server", "localhost:1", "--bootstrap-server", "localhost:2", "--list"})));
+        assertTrue(err.contains("Found multiple arguments for option bootstrap-server"), err);
+        assertTrue(err.contains("--version"), err);
+    }
+
+    @Test
+    public void testCommandFailureIsReportedAndReturnsZero() {
+        String out = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, ConsumerGroupCommand.mainNoExit(
+            new String[]{"--bootstrap-server", DUMMY_BOOTSTRAP_SERVERS, "--command-config", "/no/such/file", "--list"})));
+        assertTrue(out.contains("Error: Executing consumer group command failed due to"), out);
+    }
+
+    @Test
     public void testListWithUnrecognizedNewConsumerOption() {
         String[] cgcArgs = new String[]{"--new-consumer", "--bootstrap-server", DUMMY_BOOTSTRAP_SERVERS, "--list"};
-        assertThrows(OptionException.class, () -> ConsumerGroupCommandOptions.fromArgs(cgcArgs));
+        assertThrows(IllegalArgumentException.class, () -> ConsumerGroupCommandOptions.fromArgs(cgcArgs));
     }
 
     private static Stream<Arguments> validConsumerGroupStates() {

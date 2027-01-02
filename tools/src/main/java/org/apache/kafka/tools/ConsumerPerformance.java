@@ -56,10 +56,11 @@ public class ConsumerPerformance {
     private static final Random RND = new Random();
 
     public static void main(String[] args) {
-        run(args, KafkaConsumer::new);
+        Exit.exit(mainNoExit(args, KafkaConsumer::new));
     }
 
-    static void run(String[] args, Function<Properties, Consumer<byte[], byte[]>> consumerCreator) {
+    // Visible for testing
+    static int mainNoExit(String[] args, Function<Properties, Consumer<byte[], byte[]>> consumerCreator) {
         try {
             LOG.info("Starting consumer...");
             ConsumerPerfOptions options = new ConsumerPerfOptions(args);
@@ -95,10 +96,19 @@ public class ConsumerPerformance {
                     ToolsUtils.printMetrics(consumer.metrics());
                 }
             }
+            return 0;
+        } catch (CommandLineUtils.HelpOrVersionException e) {
+            if (e.getMessage() != null) {
+                System.err.println(e.getMessage());
+            }
+            return 0;
+        } catch (CommandLineUtils.UsageException e) {
+            System.err.println(e.getMessage());
+            return 1;
         } catch (Throwable e) {
             System.err.println(e.getMessage());
             System.err.println(Utils.stackTrace(e));
-            Exit.exit(1);
+            return 1;
         }
     }
 
@@ -356,24 +366,21 @@ public class ConsumerPerformance {
             try {
                 options = parser.parse(args);
             } catch (OptionException e) {
-                CommandLineUtils.printUsageAndExit(parser, e.getMessage());
-                return;
+                CommandLineUtils.printUsageAndThrow(parser, e.getMessage());
             }
-            if (options != null) {
-                CommandLineUtils.maybePrintHelpOrVersion(this, "This tool is used to verify the consumer performance.");
-                CommandLineUtils.checkRequiredArgs(parser, options, bootstrapServerOpt);
-                CommandLineUtils.checkOneOfArgs(parser, options, topicOpt, includeOpt);
+            CommandLineUtils.maybePrintHelpOrVersion(this, "This tool is used to verify the consumer performance.");
+            CommandLineUtils.checkRequiredArgs(parser, options, bootstrapServerOpt);
+            CommandLineUtils.checkOneOfArgs(parser, options, topicOpt, includeOpt);
 
-                CommandLineUtils.checkOneOfArgs(parser, options, numMessagesOpt, numRecordsOpt);
-                CommandLineUtils.checkInvalidArgs(parser, options, consumerConfigOpt, commandConfigOpt);
+            CommandLineUtils.checkOneOfArgs(parser, options, numMessagesOpt, numRecordsOpt);
+            CommandLineUtils.checkInvalidArgs(parser, options, consumerConfigOpt, commandConfigOpt);
 
-                if (options.has(numMessagesOpt)) {
-                    System.out.println("Warning: --messages is deprecated. Use --num-records instead.");
-                }
+            if (options.has(numMessagesOpt)) {
+                System.out.println("Warning: --messages is deprecated. Use --num-records instead.");
+            }
 
-                if (options.has(consumerConfigOpt)) {
-                    System.out.println("Warning: --consumer.config is deprecated. Use --command-config instead.");
-                }
+            if (options.has(consumerConfigOpt)) {
+                System.out.println("Warning: --consumer.config is deprecated. Use --command-config instead.");
             }
         }
 

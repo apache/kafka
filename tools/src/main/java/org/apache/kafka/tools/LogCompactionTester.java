@@ -31,6 +31,7 @@ import org.apache.kafka.common.config.TopicConfig;
 import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
+import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.server.util.CommandLineUtils;
 
@@ -60,6 +61,7 @@ import java.util.function.Supplier;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import joptsimple.OptionException;
 import joptsimple.OptionParser;
 import joptsimple.OptionSet;
 import joptsimple.OptionSpec;
@@ -239,14 +241,37 @@ public class LogCompactionTester {
     private static final Random RANDOM = new Random();
     private static final Duration POLL_TIMEOUT = Duration.ofSeconds(20);
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
+        Exit.exit(mainNoExit(args));
+    }
 
+    // Visible for testing
+    static int mainNoExit(String[] args) {
+        try {
+            execute(args);
+            return 0;
+        } catch (CommandLineUtils.UsageException | TerseException e) {
+            System.err.println(e.getMessage());
+            return 1;
+        } catch (Throwable e) {
+            System.err.println(e.getMessage());
+            System.err.println(Utils.stackTrace(e));
+            return 1;
+        }
+    }
+
+    private static void execute(String[] args) throws Exception {
         OptionParser parser = new OptionParser(false);
         Options options = new Options(parser);
 
-        OptionSet optionSet = parser.parse(args);
+        OptionSet optionSet = null;
+        try {
+            optionSet = parser.parse(args);
+        } catch (OptionException e) {
+            CommandLineUtils.printUsageAndThrow(parser, e.getMessage());
+        }
         if (args.length == 0) {
-            CommandLineUtils.printUsageAndExit(parser,
+            CommandLineUtils.printUsageAndThrow(parser,
                     "A tool to test log compaction. Valid options are: ");
         }
 
@@ -325,7 +350,8 @@ public class LogCompactionTester {
         }
     }
 
-    private static void validateOutput(File producedDataFile, File consumedDataFile) {
+    // Visible for testing
+    static void validateOutput(File producedDataFile, File consumedDataFile) throws TerseException {
         try (BufferedReader producedReader = externalSort(producedDataFile);
              BufferedReader consumedReader = externalSort(consumedDataFile)) {
             Iterator<TestRecord> produced = TestRecordUtils.valuesIterator(producedReader);
@@ -402,10 +428,9 @@ public class LogCompactionTester {
         }
     }
 
-    private static void require(boolean requirement, String message) {
+    private static void require(boolean requirement, String message) throws TerseException {
         if (!requirement) {
-            System.err.println("Data validation failed : " + message);
-            Exit.exit(1);
+            throw new TerseException("Data validation failed : " + message);
         }
     }
 

@@ -54,8 +54,15 @@ public class GroupsCommand {
 
     static int mainNoExit(String... args) {
         try {
-            execute(args);
+            return execute(args);
+        } catch (CommandLineUtils.HelpOrVersionException e) {
+            if (e.getMessage() != null) {
+                System.err.println(e.getMessage());
+            }
             return 0;
+        } catch (CommandLineUtils.UsageException e) {
+            System.err.println(e.getMessage());
+            return 1;
         } catch (Throwable e) {
             System.err.println(e.getMessage());
             System.err.println(Utils.stackTrace(e));
@@ -63,7 +70,7 @@ public class GroupsCommand {
         }
     }
 
-    static void execute(String... args) throws Exception {
+    static int execute(String... args) throws Exception {
         GroupsCommandOptions opts = new GroupsCommandOptions(args);
 
         Properties config = opts.commandConfig();
@@ -81,9 +88,8 @@ public class GroupsCommand {
         } catch (Throwable t) {
             printException(t);
             exitCode = 1;
-        } finally {
-            Exit.exit(exitCode);
         }
+        return exitCode;
     }
 
     public static class GroupsService implements AutoCloseable {
@@ -225,7 +231,7 @@ public class GroupsCommand {
             try {
                 options = parser.parse(args);
             } catch (OptionException oe) {
-                CommandLineUtils.printUsageAndExit(parser, oe.getMessage());
+                CommandLineUtils.printUsageAndThrow(parser, oe.getMessage());
             }
 
             checkArgs();
@@ -285,18 +291,18 @@ public class GroupsCommand {
 
         public void checkArgs() {
             if (args.length == 0)
-                CommandLineUtils.printUsageAndExit(parser, "This tool helps to list groups of all types.");
+                CommandLineUtils.printUsageAndThrow(parser, "This tool helps to list groups of all types.");
 
             CommandLineUtils.maybePrintHelpOrVersion(this, "This tool helps to list groups of all types.");
 
             // should have exactly one action
             long actions = Stream.of(listOpt).filter(options::has).count();
             if (actions != 1)
-                CommandLineUtils.printUsageAndExit(parser, "Command must include exactly one action: --list.");
+                CommandLineUtils.printUsageAndThrow(parser, "Command must include exactly one action: --list.");
 
             if (has(groupTypeOpt)) {
                 if (groupType().isEmpty()) {
-                    throw new IllegalArgumentException("--group-type must be a valid group type.");
+                    throw new CommandLineUtils.UsageException("--group-type must be a valid group type.");
                 }
             }
 

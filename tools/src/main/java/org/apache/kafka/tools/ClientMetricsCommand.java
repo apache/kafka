@@ -63,8 +63,15 @@ public class ClientMetricsCommand {
 
     static int mainNoExit(String... args) {
         try {
-            execute(args);
+            return execute(args);
+        } catch (CommandLineUtils.HelpOrVersionException e) {
+            if (e.getMessage() != null) {
+                System.err.println(e.getMessage());
+            }
             return 0;
+        } catch (CommandLineUtils.UsageException e) {
+            System.err.println(e.getMessage());
+            return 1;
         } catch (Throwable e) {
             System.err.println(e.getMessage());
             System.err.println(Utils.stackTrace(e));
@@ -72,7 +79,7 @@ public class ClientMetricsCommand {
         }
     }
 
-    static void execute(String... args) throws Exception {
+    static int execute(String... args) throws Exception {
         ClientMetricsCommandOptions opts = new ClientMetricsCommandOptions(args);
 
         Properties config = opts.commandConfig();
@@ -96,9 +103,8 @@ public class ClientMetricsCommand {
         } catch (Throwable t) {
             printException(t);
             exitCode = 1;
-        } finally {
-            Exit.exit(exitCode);
         }
+        return exitCode;
     }
 
     public static class ClientMetricsService implements AutoCloseable {
@@ -272,7 +278,7 @@ public class ClientMetricsCommand {
             try {
                 options = parser.parse(args);
             } catch (OptionException oe) {
-                CommandLineUtils.printUsageAndExit(parser, oe.getMessage());
+                CommandLineUtils.printUsageAndThrow(parser, oe.getMessage());
             }
 
             checkArgs();
@@ -352,18 +358,18 @@ public class ClientMetricsCommand {
 
         public void checkArgs() {
             if (args.length == 0)
-                CommandLineUtils.printUsageAndExit(parser, "This tool helps to manipulate and describe client metrics configurations.");
+                CommandLineUtils.printUsageAndThrow(parser, "This tool helps to manipulate and describe client metrics configurations.");
 
             CommandLineUtils.maybePrintHelpOrVersion(this, "This tool helps to manipulate and describe client metrics configurations.");
 
             // should have exactly one action
             long actions = Stream.of(alterOpt, deleteOpt, describeOpt, listOpt).filter(options::has).count();
             if (actions != 1)
-                CommandLineUtils.printUsageAndExit(parser, "Command must include exactly one action: --alter, --delete, --describe or --list.");
+                CommandLineUtils.printUsageAndThrow(parser, "Command must include exactly one action: --alter, --delete, --describe or --list.");
 
             // check required args
             if (!has(bootstrapServerOpt))
-                throw new IllegalArgumentException("--bootstrap-server must be specified.");
+                throw new CommandLineUtils.UsageException("--bootstrap-server must be specified.");
 
             // check invalid args
             CommandLineUtils.checkInvalidArgs(parser, options, deleteOpt, generateNameOpt, intervalOpt, matchOpt, metricsOpt);
@@ -374,14 +380,14 @@ public class ClientMetricsCommand {
 
             if (has(alterOpt)) {
                 if ((isNamePresent && has(generateNameOpt)) || (!isNamePresent && !has(generateNameOpt)))
-                    throw new IllegalArgumentException("One of --name or --generate-name must be specified with --alter.");
+                    throw new CommandLineUtils.UsageException("One of --name or --generate-name must be specified with --alter.");
 
                 interval().ifPresent(intervalStr -> {
                     if (!intervalStr.isEmpty()) {
                         try {
                             Integer.parseInt(intervalStr);
                         } catch (NumberFormatException e) {
-                            throw new IllegalArgumentException(
+                            throw new CommandLineUtils.UsageException(
                                     "Invalid interval value. Enter an integer, or leave empty to reset.");
                         }
                     }
@@ -390,7 +396,7 @@ public class ClientMetricsCommand {
             }
 
             if (has(deleteOpt) && !isNamePresent)
-                throw new IllegalArgumentException("A client metrics resource name must be specified with --delete.");
+                throw new CommandLineUtils.UsageException("A client metrics resource name must be specified with --delete.");
         }
     }
 }
