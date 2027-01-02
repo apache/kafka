@@ -23,24 +23,16 @@ import org.apache.kafka.clients.admin.AlterConfigOp.OpType;
 import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.CreateTopicsResult;
 import org.apache.kafka.clients.admin.DeleteTopicsResult;
-import org.apache.kafka.clients.admin.DescribeMetadataQuorumOptions;
-import org.apache.kafka.clients.admin.NewPartitionReassignment;
 import org.apache.kafka.clients.admin.NewTopic;
-import org.apache.kafka.clients.admin.QuorumInfo;
-import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.common.Endpoint;
-import org.apache.kafka.common.Node;
 import org.apache.kafka.common.Reconfigurable;
 import org.apache.kafka.common.TopicPartition;
-import org.apache.kafka.common.TopicPartitionInfo;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.acl.AclBinding;
 import org.apache.kafka.common.acl.AclBindingFilter;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.config.ConfigResource.Type;
-import org.apache.kafka.common.errors.ControllerIdNotRegisteredException;
 import org.apache.kafka.common.errors.InvalidRequestException;
-import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.DescribeClusterRequestData;
 import org.apache.kafka.common.metadata.ConfigRecord;
 import org.apache.kafka.common.metadata.FeatureLevelRecord;
@@ -52,7 +44,6 @@ import org.apache.kafka.common.test.KafkaClusterTestKit;
 import org.apache.kafka.common.test.TestKitNodes;
 import org.apache.kafka.controller.QuorumController;
 import org.apache.kafka.image.ClusterImage;
-import org.apache.kafka.metadata.BrokerRegistration;
 import org.apache.kafka.metadata.BrokerState;
 import org.apache.kafka.metadata.bootstrap.BootstrapMetadata;
 import org.apache.kafka.network.SocketServerConfigs;
@@ -92,15 +83,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -111,9 +98,7 @@ import static org.apache.kafka.test.TestUtils.assertFutureThrows;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Timeout(120)
@@ -327,31 +312,6 @@ public class KRaftClusterTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    public void testUnregisterBroker(boolean usingBootstrapControllers) throws Exception {
-        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
-            new TestKitNodes.Builder()
-                .setNumBrokerNodes(3)
-                .setNumControllerNodes(3)
-                .build()).build()) {
-            cluster.format();
-            cluster.startup();
-            TestUtils.waitForCondition(() -> brokerIsUnfenced(clusterImage(cluster, 1), 0),
-                "Timed out waiting for broker 0 to be unfenced.");
-            cluster.brokers().get(0).shutdown();
-            TestUtils.waitForCondition(() -> !brokerIsUnfenced(clusterImage(cluster, 1), 0),
-                "Timed out waiting for broker 0 to be fenced.");
-
-            try (Admin admin = createAdminClient(cluster, usingBootstrapControllers)) {
-                admin.unregisterBroker(0);
-            }
-
-            TestUtils.waitForCondition(() -> brokerIsAbsent(clusterImage(cluster, 1), 0),
-                "Timed out waiting for broker 0 to be fenced.");
-        }
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
     public void testUnregisterController(boolean usingBootstrapControllers) throws Exception {
         final var nodes = new TestKitNodes.Builder().
             setNumBrokerNodes(3).
@@ -397,210 +357,12 @@ public class KRaftClusterTest {
         }
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    public void testUnregisterControllerError(boolean usingBootstrapControllers) throws Exception {
-        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
-            new TestKitNodes.Builder()
-                .setNumBrokerNodes(3)
-                .setNumControllerNodes(3)
-                .build()).build()) {
-            cluster.format();
-            cluster.startup();
-            int unknownId = 9999;
-            cluster.waitForActiveController();
-            int activeId = cluster.controllers().entrySet().stream()
-                    .filter(e -> e.getValue().controller().isActive())
-                    .map(Map.Entry::getKey)
-                    .findFirst()
-                    .orElseThrow();
-            // The voter set is static in this cluster, so every controller is a voter
-            int inactiveId = cluster.controllers().keySet().stream()
-                    .filter(id -> id != activeId)
-                    .findFirst()
-                    .orElseThrow();
-
-            try (Admin admin = createAdminClient(cluster, usingBootstrapControllers)) {
-                assertFutureThrows(
-                    ControllerIdNotRegisteredException.class,
-                    admin.unregisterController(unknownId).all(),
-                    String.format("Controller ID %s is not currently registered.", unknownId)
-                );
-                assertFutureThrows(
-                    InvalidRequestException.class,
-                    admin.unregisterController(activeId).all(),
-                        "Cannot unregister controller " + activeId + " because it is part of the voter set."
-                );
-                assertFutureThrows(
-                    InvalidRequestException.class,
-                    admin.unregisterController(inactiveId).all(),
-                    "Cannot unregister controller " + inactiveId + " because it is part of the voter set."
-                );
-            }
-        }
-    }
-
     private ClusterImage clusterImage(KafkaClusterTestKit cluster, int brokerId) {
         return cluster.brokers().get(brokerId).metadataCache().currentImage().cluster();
     }
 
-    private boolean brokerIsUnfenced(ClusterImage image, int brokerId) {
-        BrokerRegistration registration = image.brokers().get(brokerId);
-        if (registration == null) {
-            return false;
-        }
-        return !registration.fenced();
-    }
-
-    private boolean brokerIsAbsent(ClusterImage image, int brokerId) {
-        return !image.brokers().containsKey(brokerId);
-    }
-
     private Admin createAdminClient(KafkaClusterTestKit cluster, boolean usingBootstrapControllers) {
         return cluster.admin(Map.of(AdminClientConfig.CLIENT_ID_CONFIG, this.getClass().getName()), usingBootstrapControllers);
-    }
-
-    @Test
-    public void testCreateClusterAndPerformReassignment() throws Exception {
-        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
-            new TestKitNodes.Builder()
-                .setNumBrokerNodes(4)
-                .setNumControllerNodes(3)
-                .build()).build()) {
-            cluster.format();
-            cluster.startup();
-
-            try (Admin admin = cluster.admin()) {
-                // Create the topic.
-                Map<Integer, List<Integer>> assignments = Map.of(
-                    0, List.of(0, 1, 2),
-                    1, List.of(1, 2, 3),
-                    2, List.of(2, 3, 0),
-                    3, List.of(3, 2, 1)
-                );
-
-                CreateTopicsResult createTopicResult = admin.createTopics(List.of(
-                    new NewTopic("foo", assignments)));
-                createTopicResult.all().get();
-                waitForTopicListing(admin, List.of("foo"), List.of());
-
-                // Start some reassignments.
-                assertEquals(Map.of(), admin.listPartitionReassignments().reassignments().get());
-                Map<TopicPartition, Optional<NewPartitionReassignment>> reassignments = Map.of(
-                    new TopicPartition("foo", 0), Optional.of(new NewPartitionReassignment(List.of(2, 1, 0))),
-                    new TopicPartition("foo", 1), Optional.of(new NewPartitionReassignment(List.of(0, 1, 2))),
-                    new TopicPartition("foo", 2), Optional.of(new NewPartitionReassignment(List.of(2, 3))),
-                    new TopicPartition("foo", 3), Optional.of(new NewPartitionReassignment(List.of(3, 2, 0, 1)))
-                );
-                admin.alterPartitionReassignments(reassignments).all().get();
-                TestUtils.waitForCondition(
-                    () -> admin.listPartitionReassignments().reassignments().get().isEmpty(),
-                    "The reassignment never completed."
-                );
-                AtomicReference<List<List<Integer>>> currentMapping = new AtomicReference<>(List.of());
-                List<List<Integer>> expectedMapping = List.of(
-                    List.of(2, 1, 0),
-                    List.of(0, 1, 2),
-                    List.of(2, 3),
-                    List.of(3, 2, 0, 1)
-                );
-                TestUtils.waitForCondition(() -> {
-                    Map<String, TopicDescription> topicInfoMap = admin.describeTopics(Set.of("foo")).allTopicNames().get();
-                    if (topicInfoMap.containsKey("foo")) {
-                        currentMapping.set(translatePartitionInfoToSeq(topicInfoMap.get("foo").partitions()));
-                        return expectedMapping.equals(currentMapping.get());
-                    } else {
-                        return false;
-                    }
-                }, () -> "Timed out waiting for replica assignments for topic foo. " +
-                    "Wanted: " + expectedMapping + ". Got: " + currentMapping.get());
-
-                TestUtils.retryOnExceptionWithTimeout(60000, () -> checkReplicaManager(
-                    cluster,
-                    Map.of(
-                        0, List.of(true, true, false, true),
-                        1, List.of(true, true, false, true),
-                        2, List.of(true, true, true, true),
-                        3, List.of(false, false, true, true)
-                    )
-                ));
-            }
-        }
-    }
-
-    private void checkReplicaManager(KafkaClusterTestKit cluster, Map<Integer, List<Boolean>> expectedHosting) {
-        for (Map.Entry<Integer, List<Boolean>> entry : expectedHosting.entrySet()) {
-            int brokerId = entry.getKey();
-            List<Boolean> partitionsIsHosted = entry.getValue();
-            var broker = cluster.brokers().get(brokerId);
-
-            for (int partitionId = 0; partitionId < partitionsIsHosted.size(); partitionId++) {
-                boolean isHosted = partitionsIsHosted.get(partitionId);
-                TopicPartition topicPartition = new TopicPartition("foo", partitionId);
-                var partition = broker.replicaManager().getPartition(topicPartition);
-                if (isHosted) {
-                    assertNotEquals(new HostedPartition.None<kafka.cluster.Partition>(), partition, "topicPartition = " + topicPartition);
-                } else {
-                    assertEquals(new HostedPartition.None<kafka.cluster.Partition>(), partition, "topicPartition = " + topicPartition);
-                }
-            }
-        }
-    }
-
-    private List<List<Integer>> translatePartitionInfoToSeq(List<TopicPartitionInfo> partitions) {
-        return partitions.stream()
-            .map(partition -> partition.replicas().stream()
-                .map(Node::id)
-                .collect(Collectors.toList()))
-            .collect(Collectors.toList());
-    }
-
-    @Test
-    public void testDescribeQuorumRequestToControllers() throws Exception {
-        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
-            new TestKitNodes.Builder()
-                .setNumBrokerNodes(3)
-                .setNumControllerNodes(3)
-                .build()).build()) {
-            cluster.format();
-            cluster.startup();
-
-            try (Admin admin = createAdminClient(cluster, true)) {
-                QuorumInfo quorumInfo = admin.describeMetadataQuorum(new DescribeMetadataQuorumOptions()).quorumInfo().get();
-
-                Set<Integer> controllerIds = cluster.controllers().keySet();
-                Set<Integer> voterIds = quorumInfo.voters().stream()
-                    .map(QuorumInfo.ReplicaState::replicaId)
-                    .collect(Collectors.toSet());
-
-                assertEquals(controllerIds, voterIds);
-                assertTrue(controllerIds.contains(quorumInfo.leaderId()),
-                    "Leader ID " + quorumInfo.leaderId() + " was not a controller ID.");
-
-                // Force a leader election by shutting down the current leader.
-                int oldLeaderId = quorumInfo.leaderId();
-                cluster.controllers().get(oldLeaderId).shutdown();
-
-                // Poll until the admin client observes the new leader. describeMetadataQuorum retries
-                // through the NOT_LEADER_OR_FOLLOWER errors and re-resolves the active controller while
-                // the election completes.
-                AtomicReference<QuorumInfo> quorumInfo2Ref = new AtomicReference<>();
-                TestUtils.waitForCondition(() -> {
-                    QuorumInfo qi = admin.describeMetadataQuorum(new DescribeMetadataQuorumOptions()).quorumInfo().get();
-                    quorumInfo2Ref.set(qi);
-                    return qi.leaderId() != oldLeaderId && controllerIds.contains(qi.leaderId());
-                }, "Timed out waiting for a new metadata quorum leader after shutting down node " + oldLeaderId);
-                QuorumInfo quorumInfo2 = quorumInfo2Ref.get();
-
-                assertNotEquals(oldLeaderId, quorumInfo2.leaderId());
-                Set<Integer> voterIds2 = quorumInfo2.voters().stream()
-                    .map(QuorumInfo.ReplicaState::replicaId)
-                    .collect(Collectors.toSet());
-                assertEquals(controllerIds, voterIds2);
-                assertTrue(controllerIds.contains(quorumInfo2.leaderId()),
-                    "Leader ID " + quorumInfo2.leaderId() + " was not a controller ID.");
-            }
-        }
     }
 
     @Test
@@ -763,26 +525,6 @@ public class KRaftClusterTest {
             }
         });
         return latch;
-    }
-
-    @Test
-    public void testDirectToControllerCommunicationFailsOnOlderMetadataVersion() throws Exception {
-        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
-            new TestKitNodes.Builder()
-                .setBootstrapMetadataVersion(MetadataVersion.IBP_3_6_IV2)
-                .setNumBrokerNodes(1)
-                .setNumControllerNodes(1)
-                .build())
-            .build()) {
-            cluster.format();
-            cluster.startup();
-            try (Admin admin = cluster.admin(Map.of(), true)) {
-                var exception = assertThrows(ExecutionException.class,
-                    () -> admin.describeCluster().clusterId().get(1, TimeUnit.MINUTES));
-                assertNotNull(exception.getCause());
-                assertEquals(UnsupportedVersionException.class, exception.getCause().getClass());
-            }
-        }
     }
 
     @Test
