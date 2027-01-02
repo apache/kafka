@@ -595,6 +595,16 @@ public class ValuesTest {
     }
 
     @Test
+    public void shouldKeepTemporalPrefixesWithTrailingCharactersAsStrings() {
+        for (String value : List.of("2024-02-2x", "12:34:56.78Zx", "12\\:34\\:56.78Zx", "2024-02-29T12:34:56.78Zx")) {
+            assertEquals(new SchemaAndValue(Schema.STRING_SCHEMA, value), Values.parseString(value));
+        }
+        SchemaAndValue array = Values.parseString("[\"2024-02-2x\",\"12:34:56.78Zx\",\"2024-02-29T12:34:56.78Zx\"]");
+        assertEquals(Schema.STRING_SCHEMA, array.schema().valueSchema());
+        assertEquals(List.of("2024-02-2x", "12:34:56.78Zx", "2024-02-29T12:34:56.78Zx"), array.value());
+    }
+
+    @Test
     public void shouldParseDateStringAsDate() throws Exception {
         String str = "2019-08-23";
         SchemaAndValue result = Values.parseString(str);
