@@ -436,6 +436,19 @@ public class ClusterControlManager {
             int prevNumRecords = records.size();
             boolean isCleanShutdown = cleanShutdownDetectionEnabled ?
                 storedBrokerEpoch == request.previousBrokerEpoch() : false;
+            if (isCleanShutdown && existing != null) {
+                // The broker only reads the clean shutdown files of the log directories it is configured
+                // with, so it cannot tell that a directory of its previous incarnation is missing. It
+                // creates the replicas that were in a missing directory again, empty, and may already have
+                // assigned them to another directory. Handle this as an unclean shutdown, which removes
+                // the broker from the ELR.
+                List<Uuid> missingDirs = existing.directoryDifference(request.logDirs());
+                if (!missingDirs.isEmpty()) {
+                    log.info("Broker {} registered without the directories {} of its previous incarnation. " +
+                            "Handling this as an unclean shutdown.", brokerId, missingDirs);
+                    isCleanShutdown = false;
+                }
+            }
             brokerShutdownHandler.addRecordsForShutdown(request.brokerId(), isCleanShutdown, records);
             int numRecordsAdded = records.size() - prevNumRecords;
             if (existing == null) {

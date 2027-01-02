@@ -66,6 +66,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -999,6 +1000,75 @@ public class ClusterControlManagerTest {
         } else {
             assertEquals(2, records.size());
         }
+    }
+
+    private static Stream<Arguments> logDirsOfReRegistration() {
+        Uuid dir1 = Uuid.fromString("yJGxmjfbQZSVFAlNM3uXZg");
+        Uuid dir2 = Uuid.fromString("Mj3CW3OSRi29cFeNJlXuAQ");
+        Uuid dir3 = Uuid.fromString("TyNK6XSSQJaJc2q9uflNHg");
+        return Stream.of(
+            // The broker comes back with the same directories.
+            Arguments.of(List.of(dir1, dir2), List.of(dir1, dir2), true),
+            // A directory was added.
+            Arguments.of(List.of(dir1, dir2), List.of(dir1, dir2, dir3), true),
+            // A directory was removed.
+            Arguments.of(List.of(dir1, dir2), List.of(dir1), false),
+            // A directory was replaced.
+            Arguments.of(List.of(dir1, dir2), List.of(dir1, dir3), false)
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("logDirsOfReRegistration")
+    public void testReRegistrationWithoutPreviousLogDirIsNotCleanShutdown(
+        List<Uuid> previousLogDirs,
+        List<Uuid> newLogDirs,
+        boolean expectedCleanShutdown
+    ) {
+        List<Boolean> cleanShutdowns = new ArrayList<>();
+        ClusterControlManager clusterControl = new ClusterControlManager.Builder().
+            setClusterId("pjvUwj3ZTEeSVQmUiH3IJw").
+            setFeatureControlManager(createFeatureControlManager()).
+            setBrokerShutdownHandler((brokerId, cleanShutdown, records) -> cleanShutdowns.add(cleanShutdown)).
+            build();
+        clusterControl.activate();
+        var finalizedFeatures = new FinalizedControllerFeatures(Map.of(MetadataVersion.FEATURE_NAME,
+            MetadataVersion.MINIMUM_VERSION.featureLevel()), 100L);
+        RecordTestUtils.replayAll(clusterControl, clusterControl.registerBroker(
+            new BrokerRegistrationRequestData().
+                setBrokerId(1).
+                setClusterId(clusterControl.clusterId()).
+                setIncarnationId(Uuid.fromString("mISEfEFwQIuaD1gKCc5tzQ")).
+                setFeatures(new BrokerRegistrationRequestData.FeatureCollection(
+                    Set.of(new BrokerRegistrationRequestData.Feature().
+                        setName(MetadataVersion.FEATURE_NAME).
+                        setMinSupportedVersion(MetadataVersion.MINIMUM_VERSION.featureLevel()).
+                        setMaxSupportedVersion(MetadataVersion.MINIMUM_VERSION.featureLevel())))).
+                setLogDirs(previousLogDirs),
+            100,
+            finalizedFeatures,
+            true).
+                records());
+
+        // The previous broker epoch matches in every case, so only the directories decide.
+        RecordTestUtils.replayAll(clusterControl, clusterControl.registerBroker(
+            new BrokerRegistrationRequestData().
+                setBrokerId(1).
+                setClusterId(clusterControl.clusterId()).
+                setIncarnationId(Uuid.fromString("07OOcU7MQFeSmGAFPP2Zww")).
+                setPreviousBrokerEpoch(100).
+                setFeatures(new BrokerRegistrationRequestData.FeatureCollection(
+                    Set.of(new BrokerRegistrationRequestData.Feature().
+                        setName(MetadataVersion.FEATURE_NAME).
+                        setMinSupportedVersion(MetadataVersion.MINIMUM_VERSION.featureLevel()).
+                        setMaxSupportedVersion(MetadataVersion.MINIMUM_VERSION.featureLevel())))).
+                setLogDirs(newLogDirs),
+            111,
+            finalizedFeatures,
+            true).
+                records());
+        // The first registration has no previous incarnation, which is never a clean shutdown.
+        assertEquals(List.of(false, expectedCleanShutdown), cleanShutdowns);
     }
 
     @Test
