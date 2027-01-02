@@ -5216,11 +5216,14 @@ org.apache.kafka.common.requests.ProduceRequestTest:
 - testBuilderOldestAndLatestAllowed
 - testMixedIdempotentData
 - testMixedTransactionalData
+- testNullRecordsAreSafeToDescribeAndToAnswer
 - testV3AndAboveCannotHaveNoRecordBatches
+- testV3AndAboveCannotHaveNullRecords
 - testV3AndAboveCannotUseMagicV0
 - testV3AndAboveCannotUseMagicV1
 - testV3AndAboveShouldContainOnlyOneRecordBatch
 - testV6AndBelowCannotUseZStdCompression
+- testValidateRecordsRejectsNullRecords
 org.apache.kafka.common.requests.ProduceResponseTest:
 - produceResponseRecordErrorsTest
 - produceResponseVersionTest
