@@ -352,10 +352,11 @@ subprojects {
     tasks.register('uploadArchives').configure { dependsOn(publish) }
   }
 
-  tasks.withType(AbstractArchiveTask).configureEach {
-    reproducibleFileOrder = false
-    preserveFileTimestamps = true
-    useFileSystemPermissions()
+  tasks.withType(Tar).configureEach {
+    // The source release has no .git folder, so its builds can pass the commit time in SOURCE_DATE_EPOCH.
+    reproducibleFileTimestamp = repo != null
+      ? repo.repository.parseCommit(repo.repository.resolve("HEAD")).commitTime * 1000L
+      : providers.environmentVariable("SOURCE_DATE_EPOCH").map { it.toLong() * 1000L }
   }
 
   tasks.withType(AbstractTestTask).configureEach {
@@ -1438,6 +1439,11 @@ project(':core') {
     from(project(':streams:examples').jar) { into("libs/") }
     from(project(':streams:examples').configurations.runtimeClasspath) { into("libs/") }
     duplicatesStrategy = 'exclude'
+    filesMatching('**/*.sh') {
+      permissions {
+        unix('rwxr-xr-x')
+      }
+    }
   }
 
   jar {
