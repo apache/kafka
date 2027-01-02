@@ -295,7 +295,7 @@ public class QuorumControllerMetrics implements AutoCloseable {
         if (lastTime == null) {
             return sessionTimeoutMs;
         }
-        return Math.min((int) (time.milliseconds() - lastTime), sessionTimeoutMs);
+        return (int) Math.min(time.milliseconds() - lastTime, sessionTimeoutMs);
     }
 
     @Override

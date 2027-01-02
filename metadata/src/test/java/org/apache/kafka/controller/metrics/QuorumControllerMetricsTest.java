@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -182,6 +183,9 @@ public class QuorumControllerMetricsTest {
             metrics.updateBrokerContactTime(brokerId);
             assertEquals(0, timeSinceLastHeartbeatReceivedMs.value());
             time.sleep(100000);
+            assertEquals(sessionTimeoutMs, timeSinceLastHeartbeatReceivedMs.value());
+            // The elapsed time does not fit in an int
+            time.sleep(TimeUnit.DAYS.toMillis(30));
             assertEquals(sessionTimeoutMs, timeSinceLastHeartbeatReceivedMs.value());
             metrics.removeTimeSinceLastHeartbeatMetrics();
             assertEquals(numMetrics - 1, registry.allMetrics().size());
