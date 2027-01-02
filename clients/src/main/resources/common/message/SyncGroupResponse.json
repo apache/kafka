@@ -28,7 +28,8 @@
   // Starting from version 5, the broker sends back the Protocol Type and the Protocol Name
   // to the client (KIP-559).
   //
-  // Version 6 is the same as version 5 (KIP-1313).
+  // Version 6 is the same as version 5 (KIP-1313). It can also return GROUP_STATE_TOO_LARGE
+  // (KIP-1403).
   "validVersions": "0-6",
   "flexibleVersions": "4+",
   "headerVersions": {

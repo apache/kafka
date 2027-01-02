@@ -36,6 +36,7 @@ import java.util.Objects;
  * - {@link Errors#COORDINATOR_NOT_AVAILABLE}
  * - {@link Errors#NOT_COORDINATOR}
  * - {@link Errors#GROUP_AUTHORIZATION_FAILED}
+ * - {@link Errors#GROUP_STATE_TOO_LARGE}
  *
  * Member level errors:
  * - {@link Errors#FENCED_INSTANCE_ID}

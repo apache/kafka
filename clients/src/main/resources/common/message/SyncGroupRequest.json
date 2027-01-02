@@ -28,7 +28,8 @@
   // to the broker (KIP-559). The broker will reject the request if they are inconsistent
   // with the Type and Name known by the broker.
   //
-  // Version 6 uses the v3 request header (KIP-1313).
+  // Version 6 uses the v3 request header (KIP-1313) and adds support for new error code
+  // GROUP_STATE_TOO_LARGE (KIP-1403).
   "latestVersionUnstable": true,
   "validVersions": "0-6",
   "flexibleVersions": "4+",

@@ -48,6 +48,22 @@ public class ConsumerGroupHeartbeatRequest extends AbstractRequest {
         "regular expressions resolution on ConsumerGroupHeartbeat API version 0. It must be upgraded to use " +
         "ConsumerGroupHeartbeat API version >= 1 to allow to subscribe to a SubscriptionPattern.";
 
+    /**
+     * @return true if the given version returns {@code GROUP_TYPE_INCOMPATIBLE}; false if the
+     *         legacy mapping to {@code GROUP_ID_NOT_FOUND} is used (KIP-1403).
+     */
+    public static boolean supportsGroupTypeIncompatibleError(int apiVersion) {
+        return apiVersion >= 2;
+    }
+
+    /**
+     * @return true if the given version returns {@code GROUP_STATE_TOO_LARGE}; false if the
+     *         legacy mapping to {@code UNKNOWN_SERVER_ERROR} is used (KIP-1403).
+     */
+    public static boolean supportsGroupStateTooLargeError(int apiVersion) {
+        return apiVersion >= 2;
+    }
+
     public static class Builder extends AbstractRequest.Builder<ConsumerGroupHeartbeatRequest> {
         private final ConsumerGroupHeartbeatRequestData data;
 

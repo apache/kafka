@@ -22,7 +22,8 @@
   //
   // Version 1 is the initial stable version (KIP-932).
   //
-  // Version 2 uses the v3 request header (KIP-1313).
+  // Version 2 uses the v3 request header (KIP-1313) and adds support for new error codes
+  // GROUP_TYPE_INCOMPATIBLE and GROUP_STATE_TOO_LARGE (KIP-1403).
   "latestVersionUnstable": true,
   "validVersions": "1-2",
   "flexibleVersions": "0+",

@@ -42,6 +42,8 @@ import java.util.stream.Collectors;
  * - {@link Errors#GROUP_MAX_SIZE_REACHED}
  * - {@link Errors#INVALID_REGULAR_EXPRESSION}
  * - {@link Errors#TOPIC_AUTHORIZATION_FAILED}
+ * - {@link Errors#GROUP_TYPE_INCOMPATIBLE}
+ * - {@link Errors#GROUP_STATE_TOO_LARGE}
  */
 public class ConsumerGroupHeartbeatResponse extends AbstractResponse {
     private final ConsumerGroupHeartbeatResponseData data;

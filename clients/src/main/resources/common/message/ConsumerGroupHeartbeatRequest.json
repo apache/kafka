@@ -19,7 +19,8 @@
   "listeners": ["broker"],
   "name": "ConsumerGroupHeartbeatRequest",
   // Version 1 adds SubscribedTopicRegex (KIP-848), and requires the consumer to generate their own Member ID (KIP-1082)
-  // Version 2 uses the v3 request header (KIP-1313).
+  // Version 2 uses the v3 request header (KIP-1313) and adds support for new error codes
+  // GROUP_TYPE_INCOMPATIBLE and GROUP_STATE_TOO_LARGE (KIP-1403).
   "latestVersionUnstable": true,
   "validVersions": "0-2",
   "flexibleVersions": "0+",

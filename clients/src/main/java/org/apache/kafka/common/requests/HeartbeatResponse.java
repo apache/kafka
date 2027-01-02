@@ -34,6 +34,7 @@ public class HeartbeatResponse extends AbstractResponse {
      * UNKNOWN_MEMBER_ID (25)
      * REBALANCE_IN_PROGRESS (27)
      * GROUP_AUTHORIZATION_FAILED (30)
+     * GROUP_STATE_TOO_LARGE (147)
      */
     private final HeartbeatResponseData data;
 

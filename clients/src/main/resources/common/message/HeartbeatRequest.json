@@ -24,7 +24,8 @@
   //
   // Version 4 is the first flexible version.
   //
-  // Version 5 uses the v3 request header (KIP-1313).
+  // Version 5 uses the v3 request header (KIP-1313) and adds support for new error code
+  // GROUP_STATE_TOO_LARGE (KIP-1403).
   "latestVersionUnstable": true,
   "validVersions": "0-5",
   "flexibleVersions": "4+",
