@@ -47,13 +47,13 @@ The following features are available in the current release:
 
 * **New Admin RPC**: The StreamsGroupDescribe RPC provides streams-specific metadata separate from consumer group information, with corresponding access via the [`Admin`](/{version}/javadoc/org/apache/kafka/clients/admin/Admin.html) interface.
 
-* **CLI Integration**: You can list, describe, and delete streams groups via the [bin/kafka-streams-groups.sh](/{version}/streams/developer-guide/kafka-streams-group-sh/) script.
+* **CLI Integration**: You can list, describe, and delete streams groups via the [bin/kafka-streams-groups.sh](kafka-streams-group-sh.md) script.
 
-* **Topology Description Plugin**: Brokers can record a human-readable description of each streams group's processing topology via a pluggable backend, configured with `group.streams.topology.description.plugin.class`. The recorded topology can be inspected via the [`Admin`](/{version}/javadoc/org/apache/kafka/clients/admin/Admin.html) interface or `kafka-streams-groups.sh --describe --topology`. See the [Topology Description Plugin](/{version}/streams/developer-guide/topology-description-plugin/) documentation for details.
+* **Topology Description Plugin**: Brokers can record a human-readable description of each streams group's processing topology via a pluggable backend, configured with `group.streams.topology.description.plugin.class`. The recorded topology can be inspected via the [`Admin`](/{version}/javadoc/org/apache/kafka/clients/admin/Admin.html) interface or `kafka-streams-groups.sh --describe --topology`. See the [Topology Description Plugin](topology-description-plugin.md) documentation for details.
 
 * **Offline Migration**: After shutting down all members and waiting for their `session.timeout.ms` to expire (or forcing an explicit group leave), a classic group can be converted to a streams group and a streams group can be converted to a classic group. The only broker-side group data that will be preserved are the committed offsets. Internal topics (changelog and repartition topics) will continue to exist as regular Kafka topics.
 
-* **Static Membership**: Streams applications can configure [`group.instance.id`](../config-streams#group-instance-id) when using `group.protocol=streams`. This requires clients and brokers running Kafka 4.4 or newer: brokers on older versions reject `group.instance.id` on the streams group heartbeat with `INVALID_REQUEST`, which is a fatal error that shuts down the Kafka Streams client. Before downgrading brokers below 4.4, or if brokers have already been downgraded, remove `group.instance.id` from all Streams applications using `group.protocol=streams` and restart them. Also note that for topologies without persistent state stores, Kafka Streams generates a new process ID on each restart, causing the broker to recompute the group assignment and effectively negating the benefits of static membership across restarts.
+* **Static Membership**: Streams applications can configure [`group.instance.id`](config-streams.md#groupinstanceid) when using `group.protocol=streams`. This requires clients and brokers running Kafka 4.4 or newer: brokers on older versions reject `group.instance.id` on the streams group heartbeat with `INVALID_REQUEST`, which is a fatal error that shuts down the Kafka Streams client. Before downgrading brokers below 4.4, or if brokers have already been downgraded, remove `group.instance.id` from all Streams applications using `group.protocol=streams` and restart them. Also note that for topologies without persistent state stores, Kafka Streams generates a new process ID on each restart, causing the broker to recompute the group assignment and effectively negating the benefits of static membership across restarts.
 
 # What's Not Supported in This Version
 
@@ -77,7 +77,7 @@ The Streams Rebalance Protocol offers several key advantages over the classic cl
 
 * **Faster, More Stable Rebalances**: Reduces rebalance duration and impact by removing the global synchronization point. This minimizes application downtime during membership changes or failures.
 
-* **Better Observability**: Provides dedicated metrics and admin interfaces that separate streams from consumer groups, leading to clearer troubleshooting with broker-side observability. See the [streams groups metrics](/{version}/operations/monitoring#group-coordinator-monitoring) documentation for details.
+* **Better Observability**: Provides dedicated metrics and admin interfaces that separate streams from consumer groups, leading to clearer troubleshooting with broker-side observability. See the [streams groups metrics](../../operations/monitoring.md#group-coordinator-monitoring) documentation for details.
 
 # Enabling the Protocol
 
@@ -108,37 +108,37 @@ group.protocol=streams
 
 ## Broker Configuration
 
-The following broker configurations control the behavior of streams groups. For complete details, see the [broker configuration](/{version}/configuration/broker-configs) documentation.
+The following broker configurations control the behavior of streams groups. For complete details, see the [broker configuration](../../configuration/broker-configs.md) documentation.
 
-* [`group.coordinator.rebalance.protocols`](/{version}/configuration/broker-configs#brokerconfigs_group.coordinator.rebalance.protocols): The list of enabled rebalance protocols. `"streams"` is included in the list of protocols to enable streams groups.
-* [`group.streams.session.timeout.ms`](/{version}/configuration/broker-configs#brokerconfigs_group.streams.session.timeout.ms): The default timeout for all streams group (if not specifically overwritten for a specific streams group) to detect client failures when using the streams group protocol.
-* [`group.streams.min.session.timeout.ms`](/{version}/configuration/broker-configs#brokerconfigs_group.streams.min.session.timeout.ms): The minimum session timeout.
-* [`group.streams.max.session.timeout.ms`](/{version}/configuration/broker-configs#brokerconfigs_group.streams.max.session.timeout.ms): The maximum session timeout.
-* [`group.streams.heartbeat.interval.ms`](/{version}/configuration/broker-configs#brokerconfigs_group.streams.heartbeat.interval.ms): The default heartbeat interval given to the members.
-* [`group.streams.min.heartbeat.interval.ms`](/{version}/configuration/broker-configs#brokerconfigs_group.streams.min.heartbeat.interval.ms): The minimum heartbeat interval.
-* [`group.streams.max.heartbeat.interval.ms`](/{version}/configuration/broker-configs#brokerconfigs_group.streams.max.heartbeat.interval.ms): The maximum heartbeat interval.
-* [`group.streams.max.size`](/{version}/configuration/broker-configs#brokerconfigs_group.streams.max.size): The maximum number of streams clients that a single streams group can accommodate.
-* [`group.streams.num.standby.replicas`](/{version}/configuration/broker-configs#brokerconfigs_group.streams.num.standby.replicas): The default number of standby replicas for each task.
-* [`group.streams.max.standby.replicas`](/{version}/configuration/broker-configs#brokerconfigs_group.streams.max.standby.replicas): Maximum for dynamic configurations of the standby replica configuration.
-* [`group.streams.initial.rebalance.delay.ms`](/{version}/configuration/broker-configs#brokerconfigs_group.streams.initial.rebalance.delay.ms): The first rebalance of a new (ie, previously empty) group is delayed by this amount to allow more members to join the group.
-* [`group.streams.topology.description.plugin.class`](/{version}/configuration/broker-configs#brokerconfigs_group.streams.topology.description.plugin.class): The fully qualified class name of a `StreamsGroupTopologyDescriptionPlugin` implementation. When not set, the [topology description feature](/{version}/streams/developer-guide/topology-description-plugin/) is disabled.
-* [`group.streams.assignors`](/{version}/configuration/broker-configs#brokerconfigs_group.streams.assignors): The task assignors available to streams groups, as a list of built-in assignor names and fully qualified class names of custom `TaskAssignor` implementations. The first entry is the default assignor for groups that do not select one with `streams.assignor.name`.
-* [`group.streams.rack.aware.assignment.tags`](/{version}/configuration/broker-configs#brokerconfigs_group.streams.rack.aware.assignment.tags): The default list of client tag keys used to distribute standby replicas across Kafka Streams instances, when the broker-side assignor supports it.
+* [`group.coordinator.rebalance.protocols`](../../configuration/broker-configs.md#brokerconfigs_group.coordinator.rebalance.protocols): The list of enabled rebalance protocols. `"streams"` is included in the list of protocols to enable streams groups.
+* [`group.streams.session.timeout.ms`](../../configuration/broker-configs.md#brokerconfigs_group.streams.session.timeout.ms): The default timeout for all streams group (if not specifically overwritten for a specific streams group) to detect client failures when using the streams group protocol.
+* [`group.streams.min.session.timeout.ms`](../../configuration/broker-configs.md#brokerconfigs_group.streams.min.session.timeout.ms): The minimum session timeout.
+* [`group.streams.max.session.timeout.ms`](../../configuration/broker-configs.md#brokerconfigs_group.streams.max.session.timeout.ms): The maximum session timeout.
+* [`group.streams.heartbeat.interval.ms`](../../configuration/broker-configs.md#brokerconfigs_group.streams.heartbeat.interval.ms): The default heartbeat interval given to the members.
+* [`group.streams.min.heartbeat.interval.ms`](../../configuration/broker-configs.md#brokerconfigs_group.streams.min.heartbeat.interval.ms): The minimum heartbeat interval.
+* [`group.streams.max.heartbeat.interval.ms`](../../configuration/broker-configs.md#brokerconfigs_group.streams.max.heartbeat.interval.ms): The maximum heartbeat interval.
+* [`group.streams.max.size`](../../configuration/broker-configs.md#brokerconfigs_group.streams.max.size): The maximum number of streams clients that a single streams group can accommodate.
+* [`group.streams.num.standby.replicas`](../../configuration/broker-configs.md#brokerconfigs_group.streams.num.standby.replicas): The default number of standby replicas for each task.
+* [`group.streams.max.standby.replicas`](../../configuration/broker-configs.md#brokerconfigs_group.streams.max.standby.replicas): Maximum for dynamic configurations of the standby replica configuration.
+* [`group.streams.initial.rebalance.delay.ms`](../../configuration/broker-configs.md#brokerconfigs_group.streams.initial.rebalance.delay.ms): The first rebalance of a new (ie, previously empty) group is delayed by this amount to allow more members to join the group.
+* [`group.streams.topology.description.plugin.class`](../../configuration/broker-configs.md#brokerconfigs_group.streams.topology.description.plugin.class): The fully qualified class name of a `StreamsGroupTopologyDescriptionPlugin` implementation. When not set, the [topology description feature](topology-description-plugin.md) is disabled.
+* [`group.streams.assignors`](../../configuration/broker-configs.md#brokerconfigs_group.streams.assignors): The task assignors available to streams groups, as a list of built-in assignor names and fully qualified class names of custom `TaskAssignor` implementations. The first entry is the default assignor for groups that do not select one with `streams.assignor.name`.
+* [`group.streams.rack.aware.assignment.tags`](../../configuration/broker-configs.md#brokerconfigs_group.streams.rack.aware.assignment.tags): The default list of client tag keys used to distribute standby replicas across Kafka Streams instances, when the broker-side assignor supports it.
 
 ## Group Configuration
 
 Configurations for the resource type `GROUP` are available in `DescribeConfigs` and `IncrementalAlterConfigs` to override the default broker configurations dynamically for specific groups. These can be set using the [`Admin`](/{version}/javadoc/org/apache/kafka/clients/admin/Admin.html) Java interface or the `bin/kafka-configs.sh` utility.
 
-For complete details, see the [group configuration](/{version}/configuration/group-configs) documentation.
+For complete details, see the [group configuration](../../configuration/group-configs.md) documentation.
 
 The following group-level configurations are available for streams groups:
 
-* [`streams.session.timeout.ms`](/{version}/configuration/group-configs#groupconfigs_streams.session.timeout.ms): The timeout to detect client failures when using the streams group protocol.
-* [`streams.heartbeat.interval.ms`](/{version}/configuration/group-configs#groupconfigs_streams.heartbeat.interval.ms): The heartbeat interval given to the members.
-* [`streams.num.standby.replicas`](/{version}/configuration/group-configs#groupconfigs_streams.num.standby.replicas): The number of standby replicas for each task.
-* [`streams.initial.rebalance.delay.ms`](/{version}/configuration/group-configs#groupconfigs_streams.initial.rebalance.delay.ms): The first rebalance of a group is delayed by this amount to allow more members to join the group.
-* [`streams.assignor.name`](/{version}/configuration/group-configs#groupconfigs_streams.assignor.name): The name of the task assignor to use for this group, which must be one of the assignors registered on the broker via `group.streams.assignors`. When unset, the group uses the first entry of `group.streams.assignors`.
-* [`streams.rack.aware.assignment.tags`](/{version}/configuration/group-configs#groupconfigs_streams.rack.aware.assignment.tags): The list of client tag keys used to distribute standby replicas across Kafka Streams instances, when the broker-side assignor supports it.
+* [`streams.session.timeout.ms`](../../configuration/group-configs.md#groupconfigs_streams.session.timeout.ms): The timeout to detect client failures when using the streams group protocol.
+* [`streams.heartbeat.interval.ms`](../../configuration/group-configs.md#groupconfigs_streams.heartbeat.interval.ms): The heartbeat interval given to the members.
+* [`streams.num.standby.replicas`](../../configuration/group-configs.md#groupconfigs_streams.num.standby.replicas): The number of standby replicas for each task.
+* [`streams.initial.rebalance.delay.ms`](../../configuration/group-configs.md#groupconfigs_streams.initial.rebalance.delay.ms): The first rebalance of a group is delayed by this amount to allow more members to join the group.
+* [`streams.assignor.name`](../../configuration/group-configs.md#groupconfigs_streams.assignor.name): The name of the task assignor to use for this group, which must be one of the assignors registered on the broker via `group.streams.assignors`. When unset, the group uses the first entry of `group.streams.assignors`.
+* [`streams.rack.aware.assignment.tags`](../../configuration/group-configs.md#groupconfigs_streams.rack.aware.assignment.tags): The list of client tag keys used to distribute standby replicas across Kafka Streams instances, when the broker-side assignor supports it.
 
 ### Example: Setting Group-Level Configuration
 ```
@@ -151,26 +151,26 @@ bin/kafka-configs.sh --bootstrap-server localhost:9092 \
 
 ## Streams Configuration
 
-For complete details on all Kafka Streams configurations, see the [streams configuration](/{version}/configuration/kafka-streams-configs) documentation.
+For complete details on all Kafka Streams configurations, see the [streams configuration](../../configuration/kafka-streams-configs.md) documentation.
 
 The following client configuration enables the streams rebalance protocol:
 
-* [`group.protocol`](/{version}/configuration/kafka-streams-configs#streamsconfigs_group.protocol): A flag which indicates if the streams rebalance protocol should be used. Set to `streams` to enable (default is `classic`).
+* [`group.protocol`](../../configuration/kafka-streams-configs.md#streamsconfigs_group.protocol): A flag which indicates if the streams rebalance protocol should be used. Set to `streams` to enable (default is `classic`).
 
 ### Ignored Configurations
 
 The following configurations are ignored when the streams rebalance protocol is enabled:
-* [`acceptable.recovery.lag`](/{version}/configuration/kafka-streams-configs#streamsconfigs_acceptable.recovery.lag)
-* [`max.warmup.replicas`](/{version}/configuration/kafka-streams-configs#streamsconfigs_max.warmup.replicas)
-* [`num.standby.replicas`](/{version}/configuration/kafka-streams-configs#streamsconfigs_num.standby.replicas) (use group-level configuration instead)
-* [`probing.rebalance.interval.ms`](/{version}/configuration/kafka-streams-configs#streamsconfigs_probing.rebalance.interval.ms)
-* [`rack.aware.assignment.tags`](/{version}/configuration/kafka-streams-configs#streamsconfigs_rack.aware.assignment.tags)
-* [`rack.aware.assignment.strategy`](/{version}/configuration/kafka-streams-configs#streamsconfigs_rack.aware.assignment.strategy)
-* [`rack.aware.assignment.traffic_cost`](/{version}/configuration/kafka-streams-configs#streamsconfigs_rack.aware.assignment.traffic_cost)
-* [`rack.aware.assignment.non_overlap_cost`](/{version}/configuration/kafka-streams-configs#streamsconfigs_rack.aware.assignment.non_overlap_cost)
-* [`task.assignor.class`](/{version}/configuration/kafka-streams-configs#streamsconfigs_task.assignor.class) (assignment happens on the broker; use `group.streams.assignors` and `streams.assignor.name` instead)
-* [`session.timeout.ms`](/{version}/configuration/kafka-streams-configs#streamsconfigs_session.timeout.ms) (use group-level configuration instead)
-* [`heartbeat.interval.ms`](/{version}/configuration/kafka-streams-configs#streamsconfigs_heartbeat.interval.ms) (use group-level configuration instead)
+* [`acceptable.recovery.lag`](../../configuration/kafka-streams-configs.md#streamsconfigs_acceptable.recovery.lag)
+* [`max.warmup.replicas`](../../configuration/kafka-streams-configs.md#streamsconfigs_max.warmup.replicas)
+* [`num.standby.replicas`](../../configuration/kafka-streams-configs.md#streamsconfigs_num.standby.replicas) (use group-level configuration instead)
+* [`probing.rebalance.interval.ms`](../../configuration/kafka-streams-configs.md#streamsconfigs_probing.rebalance.interval.ms)
+* [`rack.aware.assignment.tags`](../../configuration/kafka-streams-configs.md#streamsconfigs_rack.aware.assignment.tags)
+* [`rack.aware.assignment.strategy`](../../configuration/kafka-streams-configs.md#streamsconfigs_rack.aware.assignment.strategy)
+* [`rack.aware.assignment.traffic_cost`](../../configuration/kafka-streams-configs.md#streamsconfigs_rack.aware.assignment.traffic_cost)
+* [`rack.aware.assignment.non_overlap_cost`](../../configuration/kafka-streams-configs.md#streamsconfigs_rack.aware.assignment.non_overlap_cost)
+* [`task.assignor.class`](../../configuration/kafka-streams-configs.md#streamsconfigs_task.assignor.class) (assignment happens on the broker; use `group.streams.assignors` and `streams.assignor.name` instead)
+* [`session.timeout.ms`](../../configuration/consumer-configs.md#consumerconfigs_session.timeout.ms) (use group-level configuration instead)
+* [`heartbeat.interval.ms`](../../configuration/consumer-configs.md#consumerconfigs_heartbeat.interval.ms) (use group-level configuration instead)
 
 # Administration
 
@@ -186,11 +186,11 @@ The main differences from consumer group APIs are:
 
 ## kafka-streams-groups.sh
 
-A new tool called `bin/kafka-streams-groups.sh` is added for working with streams groups. It replaces `bin/kafka-streams-application-reset.sh` for streams groups and can be used to list, describe, and delete streams groups. See the [kafka-streams-groups.sh documentation](/{version}/streams/developer-guide/kafka-streams-group-sh/) for detailed usage information.
+A new tool called `bin/kafka-streams-groups.sh` is added for working with streams groups. It replaces `bin/kafka-streams-application-reset.sh` for streams groups and can be used to list, describe, and delete streams groups. See the [kafka-streams-groups.sh documentation](kafka-streams-group-sh.md) for detailed usage information.
 
 ## Topology Description
 
-When a topology description plugin is configured on the brokers via `group.streams.topology.description.plugin.class`, the group coordinator records a human-readable description of each streams group's processing topology, pushed automatically by the Kafka Streams clients. The description can be retrieved via `Admin#describeStreamsGroups` or `kafka-streams-groups.sh --describe --topology`. See the [Topology Description Plugin](/{version}/streams/developer-guide/topology-description-plugin/) documentation for the push/describe workflow, plugin implementation guidelines, and troubleshooting.
+When a topology description plugin is configured on the brokers via `group.streams.topology.description.plugin.class`, the group coordinator records a human-readable description of each streams group's processing topology, pushed automatically by the Kafka Streams clients. The description can be retrieved via `Admin#describeStreamsGroups` or `kafka-streams-groups.sh --describe --topology`. See the [Topology Description Plugin](topology-description-plugin.md) documentation for the push/describe workflow, plugin implementation guidelines, and troubleshooting.
 
 # Architecture and How It Works
 
@@ -227,7 +227,7 @@ The last used assignment configuration is stored in the group metadata on the br
 
 # Monitoring and Metrics
 
-The existing group metrics are extended to differentiate between streams groups and consumer groups and account for streams group states. For complete details, see the [streams groups metrics](/{version}/operations/monitoring#group-coordinator-monitoring) documentation.
+The existing group metrics are extended to differentiate between streams groups and consumer groups and account for streams group states. For complete details, see the [streams groups metrics](../../operations/monitoring.md#group-coordinator-monitoring) documentation.
 
 ## Group Count by Protocol
 

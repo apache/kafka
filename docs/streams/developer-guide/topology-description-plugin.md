@@ -29,7 +29,7 @@ Starting with Apache Kafka 4.4, brokers can record a human-readable description 
 
 # Overview
 
-The feature applies only to streams groups using the [Streams Rebalance Protocol](/{version}/streams/developer-guide/streams-rebalance-protocol/) (`group.protocol=streams`, KIP-1071). It is **disabled by default**: the broker only solicits, stores, and serves topology descriptions when the broker configuration `group.streams.topology.description.plugin.class` is set to a `StreamsGroupTopologyDescriptionPlugin` implementation.
+The feature applies only to streams groups using the [Streams Rebalance Protocol](streams-rebalance-protocol.md) (`group.protocol=streams`, KIP-1071). It is **disabled by default**: the broker only solicits, stores, and serves topology descriptions when the broker configuration `group.streams.topology.description.plugin.class` is set to a `StreamsGroupTopologyDescriptionPlugin` implementation.
 
 When the feature is enabled:
 
@@ -54,13 +54,13 @@ The feature adds one new RPC, `StreamsGroupTopologyDescriptionUpdate`, and exten
 
 # Broker configuration
 
-  * [`group.streams.topology.description.plugin.class`](/{version}/configuration/broker-configs#brokerconfigs_group.streams.topology.description.plugin.class): The fully qualified class name of a `StreamsGroupTopologyDescriptionPlugin` implementation. When not set (the default), the feature is disabled: the broker never solicits topology descriptions, and describe requests report status `NOT_STORED`.
+  * [`group.streams.topology.description.plugin.class`](../../configuration/broker-configs.md#brokerconfigs_group.streams.topology.description.plugin.class): The fully qualified class name of a `StreamsGroupTopologyDescriptionPlugin` implementation. When not set (the default), the feature is disabled: the broker never solicits topology descriptions, and describe requests report status `NOT_STORED`.
 
 Apache Kafka ships a reference implementation, `org.apache.kafka.server.streams.InMemoryTopologyDescriptionPlugin`, which stores one description per group in an in-memory map. It is intended for testing and as a starting point for real implementations. It is **not suitable for production** because its state is lost on broker restart and is not shared across brokers.
 
 # Client configuration
 
-  * [`topology.description.push.enabled`](/{version}/configuration/kafka-streams-configs#streamsconfigs_topology.description.push.enabled): Controls whether the Kafka Streams client sends topology descriptions to the broker when requested. When set to `false`, the client will not prepare or push topology descriptions. Enabled by default.
+  * [`topology.description.push.enabled`](../../configuration/kafka-streams-configs.md#streamsconfigs_topology.description.push.enabled): Controls whether the Kafka Streams client sends topology descriptions to the broker when requested. When set to `false`, the client will not prepare or push topology descriptions. Enabled by default.
 
 Note that this configuration only controls whether the client *responds* to broker solicitations. If the broker has no plugin configured, the client is never asked to push, regardless of this setting.
 
@@ -133,7 +133,7 @@ Topologies:
       <-- KSTREAM-AGGREGATE-0000000002
 ```
 
-If no description is available, the tool prints an explanatory message and exits with a non-zero exit code. See the [kafka-streams-groups.sh documentation](/{version}/streams/developer-guide/kafka-streams-group-sh/) for the full CLI reference.
+If no description is available, the tool prints an explanatory message and exits with a non-zero exit code. See the [kafka-streams-groups.sh documentation](kafka-streams-group-sh.md) for the full CLI reference.
 
 ## Interpreting the topology description status
 
@@ -158,7 +158,7 @@ This is expected, not a sign of corruption: the plugin's storage is external to 
 
 # Observability
 
-The broker exposes metrics for every plugin interaction under the MBean group `kafka.server:type=group-coordinator-metrics`; the full list is in the [group coordinator monitoring reference](/{version}/operations/monitoring#group-coordinator-monitoring). Each sensor is published as both a `-rate` (per-second) and a `-count` (cumulative) metric, so `streams-group-topology-description-set-success` becomes `streams-group-topology-description-set-success-rate` and `streams-group-topology-description-set-success-count`.
+The broker exposes metrics for every plugin interaction under the MBean group `kafka.server:type=group-coordinator-metrics`; the full list is in the [group coordinator monitoring reference](../../operations/monitoring.md#group-coordinator-monitoring). Each sensor is published as both a `-rate` (per-second) and a `-count` (cumulative) metric, so `streams-group-topology-description-set-success` becomes `streams-group-topology-description-set-success-rate` and `streams-group-topology-description-set-success-count`.
 
   * `streams-group-topology-description-set-success` / `streams-group-topology-description-set-error`: outcomes of `setTopology` calls, driven by client pushes.
   * `streams-group-topology-description-get-success` / `streams-group-topology-description-get-error`: outcomes of `getTopology` calls, driven by describe requests.
@@ -201,7 +201,7 @@ Before reading broker logs, check the `streams-group-topology-description-*-erro
 
   * See [Removing the plugin or downgrading the broker](#removing-the-plugin-or-downgrading-the-broker) — this is expected, and the storage needs to be cleaned up manually.
 
-  * [Documentation](/documentation)
-  * [Kafka Streams](/documentation/streams)
-  * [Developer Guide](/documentation/streams/developer-guide/)
+  * [Documentation](../../_index.md)
+  * [Kafka Streams](../_index.md)
+  * [Developer Guide](_index.md)
 

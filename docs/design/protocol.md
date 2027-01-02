@@ -28,7 +28,7 @@ type: docs
 
 # Kafka protocol guide
 
-This document covers the wire protocol implemented in Kafka. It is meant to give a readable guide to the protocol that covers the available requests, their binary format, and the proper way to make use of them to implement a client. This document assumes you understand the basic design and terminology described [here](https://kafka.apache.org/documentation.html#design)
+This document covers the wire protocol implemented in Kafka. It is meant to give a readable guide to the protocol that covers the available requests, their binary format, and the proper way to make use of them to implement a client. This document assumes you understand the basic design and terminology described [here](design.md)
 
 
 
@@ -180,7 +180,7 @@ Different request and response versions require different versions of the corres
 
 ### Record Batch
 
-A description of the record batch format can be found [here](/documentation/#recordbatch).
+A description of the record batch format can be found [here](../implementation/message-format.md#record-batch).
 
 ## Constants
 

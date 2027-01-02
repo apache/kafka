@@ -28,7 +28,7 @@ type: docs
 
 You can reset an application and force it to reprocess its data from scratch by using the application reset tool. This can be useful for development and testing, or when fixing bugs.
 
-The application reset tool handles the Kafka Streams [user topics](../manage-topics#streams-developer-guide-topics-user) (input, and output) and [internal topics](../manage-topics#streams-developer-guide-topics-internal) differently when resetting the application.
+The application reset tool handles the Kafka Streams [user topics](manage-topics.md#user-topics) (input, and output) and [internal topics](manage-topics.md#internal-topics) differently when resetting the application.
 
 Here's what the application reset tool does for each topic type:
 
@@ -56,7 +56,7 @@ Prerequisites
 
 # Step 1: Run the application reset tool
 
-If you are using **streams rebalance protocol** (available since AK 4.2), use the [Streams groups CLI](/{version}/streams/developer-guide/kafka-streams-group-sh#reset-offsets).
+If you are using **streams rebalance protocol** (available since AK 4.2), use the [Streams groups CLI](kafka-streams-group-sh.md#reset-input-topic-offsets-preview-then-apply).
 
 If you are using **classic rebalance protocol** , run the classic application reset tool as described below.
 
@@ -136,8 +136,8 @@ For a complete application reset, you must delete the application's local state 
 
 
 
-  * [Documentation](/documentation)
-  * [Kafka Streams](/documentation/streams)
-  * [Developer Guide](/documentation/streams/developer-guide/)
+  * [Documentation](../../_index.md)
+  * [Kafka Streams](../_index.md)
+  * [Developer Guide](_index.md)
 
 

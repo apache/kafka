@@ -26,7 +26,7 @@ type: docs
 -->
 
 
-You can run Java applications that use the Kafka Streams library without any additional configuration or requirements. Kafka Streams also provides the ability to receive notification of the various states of the application. The ability to monitor the runtime status is discussed in [the monitoring guide](/documentation/#kafka_streams_monitoring).
+You can run Java applications that use the Kafka Streams library without any additional configuration or requirements. Kafka Streams also provides the ability to receive notification of the various states of the application. The ability to monitor the runtime status is discussed in [the monitoring guide](../../operations/monitoring.md#streams-monitoring).
 
 
 
@@ -40,7 +40,7 @@ You can package your Java application as a fat JAR file and then start the appli
     # from the fat JAR named `path-to-app-fatjar.jar`.
     $ java -cp path-to-app-fatjar.jar com.example.MyStreamsApp
 
-When you start your application you are launching a Kafka Streams instance of your application. You can run multiple instances of your application. A common scenario is that there are multiple instances of your application running in parallel. For more information, see [Parallelism Model](../../architecture#streams_architecture_tasks).
+When you start your application you are launching a Kafka Streams instance of your application. You can run multiple instances of your application. A common scenario is that there are multiple instances of your application running in parallel. For more information, see [Parallelism Model](../architecture.md#stream-partitions-and-tasks).
 
 When the application instance starts running, the defined processor topology will be initialized as one or more stream tasks. If the processor topology defines any state stores, these are also constructed during the initialization period. For more information, see the State restoration during workload rebalance section).
 
@@ -154,13 +154,13 @@ Example:
         }
     });
 
-For more information about standby replicas, see [Standby Replicas](../config-streams#num-standby-replicas).
+For more information about standby replicas, see [Standby Replicas](config-streams.md#numstandbyreplicas-1).
 
 # Elastic scaling of your application
 
 Kafka Streams makes your stream processing applications elastic and scalable. You can add and remove processing capacity dynamically during application runtime without any downtime or data loss. This makes your applications resilient in the face of failures and for allows you to perform maintenance as needed (e.g. rolling upgrades).
 
-For more information about this elasticity, see the [Parallelism Model](../../architecture#streams_architecture_tasks) section. Kafka Streams leverages the Kafka group management functionality, which is built right into the [Kafka wire protocol](https://cwiki.apache.org/confluence/x/uxvVAQ). It is the foundation that enables the elasticity of Kafka Streams applications: members of a group coordinate and collaborate jointly on the consumption and processing of data in Kafka. Additionally, Kafka Streams provides stateful processing and allows for fault-tolerant state in environments where application instances may come and go at any time.
+For more information about this elasticity, see the [Parallelism Model](../architecture.md#stream-partitions-and-tasks) section. Kafka Streams leverages the Kafka group management functionality, which is built right into the [Kafka wire protocol](https://cwiki.apache.org/confluence/x/uxvVAQ). It is the foundation that enables the elasticity of Kafka Streams applications: members of a group coordinate and collaborate jointly on the consumption and processing of data in Kafka. Additionally, Kafka Streams provides stateful processing and allows for fault-tolerant state in environments where application instances may come and go at any time.
 
 ## Adding capacity to your application
 
@@ -191,9 +191,9 @@ When a task is migrated, the task processing state is fully restored before the 
 
 
 
-For more information, see [Standby Replicas](../config-streams#num-standby-replicas).
+For more information, see [Standby Replicas](config-streams.md#numstandbyreplicas-1).
 
-As of version 2.6, Streams will now do most of a task's restoration in the background through warmup replicas. These will be assigned to instances that need to restore a lot of state for a task. A stateful active task will only be assigned to an instance once its state is within the configured [`acceptable.recovery.lag`](../config-streams#acceptable-recovery-lag), if one exists. This means that most of the time, a task migration will **not** result in downtime for that task. It will remain active on the instance that's already caught up, while the instance that it's being migrated to works on restoring the state. Streams will [regularly probe](../config-streams#probing-rebalance-interval-ms) for warmup tasks that have finished restoring and transition them to active tasks when ready. 
+As of version 2.6, Streams will now do most of a task's restoration in the background through warmup replicas. These will be assigned to instances that need to restore a lot of state for a task. A stateful active task will only be assigned to an instance once its state is within the configured [`acceptable.recovery.lag`](config-streams.md#acceptablerecoverylag), if one exists. This means that most of the time, a task migration will **not** result in downtime for that task. It will remain active on the instance that's already caught up, while the instance that it's being migrated to works on restoring the state. Streams will [regularly probe](config-streams.md#probingrebalanceintervalms) for warmup tasks that have finished restoring and transition them to active tasks when ready. 
 
 Note, the one exception to this task availability is if none of the instances have a caught up version of that task. In that case, we have no choice but to assign the active task to an instance that is not caught up and will have to block further processing on restoration of the task's state from the changelog. If high availability is important for your application, you are highly recommended to enable standbys. 
 
@@ -214,15 +214,15 @@ To achieve balanced workload processing across application instances and to prev
 
 There are a few things you can do to reduce the likelihood of crashes and failures of your Kafka Streams application. 
 
-  * Kafka Streams has a few configurations that can help with resilience in the face of broker failures. They can be found in the [configuration guide.](../config-streams#recommended-configuration-parameters-for-resiliency)
+  * Kafka Streams has a few configurations that can help with resilience in the face of broker failures. They can be found in the [configuration guide.](config-streams.md#recommended-configuration-parameters-for-resiliency)
   * Ensure that your application is able to handle errors and failures. This includes things like configuring the correct exception handlers to handle errors such as authorization and deserialization errors, and using strategies such as dead letter queues to handle "poison pill" records. 
 
 
 
 If your Kafka Streams application does crash or fail, it will first enter the `PENDING_ERROR` state to gracefully close all of its existing resources, and then transition into the `ERROR` state. It is important to note that the `PENDING_ERROR` state is not recoverable, and only a restart will get the application back to the RUNNING state, thus monitoring for this state in addition to the `ERROR` state is important to ensure that your application is able to recover. 
 
-  * [Documentation](/documentation)
-  * [Kafka Streams](/documentation/streams)
-  * [Developer Guide](/documentation/streams/developer-guide/)
+  * [Documentation](../../_index.md)
+  * [Kafka Streams](../_index.md)
+  * [Developer Guide](_index.md)
 
 

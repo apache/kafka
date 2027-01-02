@@ -313,21 +313,21 @@ Pre-0.10.x protocols are fully removed in Kafka 4.0 ([KIP-896](https://cwiki.apa
     <td>⚠️ Partially Compatible</td>
     <td>
 
-More details in the [Consumer](/40/documentation.html#upgrade_400_notable_consumer), [Producer](/40/documentation.html#upgrade_400_notable_producer), and [Admin Client](/40/documentation.html#upgrade_400_notable_admin_client) section.</td>
+More details in the [Consumer](https://kafka.apache.org/40/getting-started/upgrade/#notable-changes-in-400), [Producer](https://kafka.apache.org/40/getting-started/upgrade/#notable-changes-in-400), and [Admin Client](https://kafka.apache.org/40/getting-started/upgrade/#notable-changes-in-400) section.</td>
   </tr>
   <tr>
     <td>Streams</td>
     <td>⚠️ Limited Compatibility</td>
     <td>
 
-More details in the [Kafka Streams](/40/documentation.html#upgrade_400_notable_kafka_streams) section.</td>
+More details in the [Kafka Streams](https://kafka.apache.org/40/getting-started/upgrade/#notable-changes-in-400) section.</td>
   </tr>
   <tr>
     <td>Connect</td>
     <td>⚠️ Limited Compatibility</td>
     <td>
 
-More details in the [Connect](/40/documentation.html#upgrade_400_notable_connect) section.</td>
+More details in the [Connect](https://kafka.apache.org/40/getting-started/upgrade/#notable-changes-in-400) section.</td>
   </tr>
   <tr>
     <td rowspan="3">3.x</td>

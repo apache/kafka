@@ -173,7 +173,7 @@ None
 
 ### bootstrap.servers
 
-> (Required) The Kafka bootstrap servers. This is the same [setting](/{version}/configuration/producer-configs/) that is used by the underlying producer and consumer clients to connect to the Kafka cluster. Example: `"kafka-broker1:9092,kafka-broker2:9092"`.
+> (Required) The Kafka bootstrap servers. This is the same [setting](../../configuration/producer-configs.md) that is used by the underlying producer and consumer clients to connect to the Kafka cluster. Example: `"kafka-broker1:9092,kafka-broker2:9092"`.
 
 ## Recommended configuration parameters for resiliency
 
@@ -278,7 +278,7 @@ Increasing the replication factor to 3 ensures that the internal Kafka Streams t
 > 
 
 > 
-> For more information, see the [Kafka Producer documentation](https://kafka.apache.org/documentation/#producerconfigs).
+> For more information, see the [Kafka Producer documentation](../../configuration/producer-configs.md).
 
 ### replication.factor
 
@@ -286,7 +286,7 @@ Increasing the replication factor to 3 ensures that the internal Kafka Streams t
 
 ### min.insync.replicas
 
-The minimum number of in-sync replicas available for replication if the producer is configured with `acks="all"` (see [topic configs](/{version}/configuration/topic-configs/#topicconfigs_min.insync.replicas)). 
+The minimum number of in-sync replicas available for replication if the producer is configured with `acks="all"` (see [topic configs](../../configuration/topic-configs.md#topicconfigs_min.insync.replicas)). 
 
 ### num.standby.replicas
 
@@ -1157,7 +1157,7 @@ Medium
 </td>  
 <td>
 
-Controls whether the Kafka Streams client sends topology descriptions to the broker when requested. When set to `false`, the client will not prepare or push topology descriptions. See [Topology Description Plugin](/{version}/streams/developer-guide/topology-description-plugin/).
+Controls whether the Kafka Streams client sends topology descriptions to the broker when requested. When set to `false`, the client will not prepare or push topology descriptions. See [Topology Description Plugin](topology-description-plugin.md).
 </td>  
 <td>
 
@@ -1218,7 +1218,7 @@ Added to a windows maintainMs to ensure data is not deleted from the log prematu
 <tr>  
 <td>
 
-window.size.ms (Deprecated. See [Window Serdes](../datatypes#window-serdes) for alternatives.)
+window.size.ms (Deprecated. See [Window Serdes](datatypes.md#window-serdes) for alternatives.)
 </td>  
 <td>
 
@@ -1235,7 +1235,7 @@ Sets window size for the deserializer in order to calculate window end times.
 <tr>  
 <td>
 
-windowed.inner.class.serde (Deprecated. See [Window Serdes](../datatypes#window-serdes) for alternatives.)
+windowed.inner.class.serde (Deprecated. See [Window Serdes](datatypes.md#window-serdes) for alternatives.)
 </td>  
 <td>
 
@@ -1399,7 +1399,7 @@ Serde for the inner class of a windowed record. Must implement the `Serde` inter
 > 
 
 > 
-> This is discussed in more detail in [Data types and serialization](../datatypes#streams-developer-guide-serdes).
+> This is discussed in more detail in [Data types and serialization](datatypes.md).
 
 ### default.value.serde
 
@@ -1410,9 +1410,9 @@ Serde for the inner class of a windowed record. Must implement the `Serde` inter
 > 
 
 > 
-> This is discussed in more detail in [Data types and serialization](../datatypes#streams-developer-guide-serdes).
+> This is discussed in more detail in [Data types and serialization](datatypes.md).
 
-### dsl.store.format {#dsl-store-format}
+### dsl.store.format
 
 > Selects the state store format used by all DSL operators that materialize a state store. Accepted values are `DEFAULT` and `HEADERS` (case-insensitive); the default is `DEFAULT`.
 >
@@ -1425,7 +1425,7 @@ Serde for the inner class of a windowed record. Must implement the `Serde` inter
 >
 > See [KIP-1271](https://cwiki.apache.org/confluence/x/QIM8G) for migration procedures, changelog compatibility, restore behavior, and per-record overhead.
 >
-> **Current limitations**: `dsl.store.format=HEADERS` changes the state store format. It does not define how DSL operators create headers for output records. Some operators write empty headers to their materialized stores, and the buffer store used by left/outer stream-stream joins for not-yet-matched records is not headers-aware. See [Stateful transformations](/{version}/streams/developer-guide/dsl-api.html#stateful-transformations) and the [Streams upgrade guide](/{version}/streams/upgrade-guide.html#current-limitations) for details.
+> **Current limitations**: `dsl.store.format=HEADERS` changes the state store format. It does not define how DSL operators create headers for output records. Some operators write empty headers to their materialized stores, and the buffer store used by left/outer stream-stream joins for not-yet-matched records is not headers-aware. See [Stateful transformations](dsl-api.md#stateful-transformations) and the [Streams upgrade guide](../upgrade-guide.md#current-limitations) for details.
 
 ### ensure.explicit.internal.resource.naming
 
@@ -1507,11 +1507,11 @@ Serde for the inner class of a windowed record. Must implement the `Serde` inter
 
 > The maximum number of warmup replicas (extra standbys beyond the configured `num.standby.replicas`) that can be assigned at once for the purpose of keeping the task available on one instance while it is warming up on another instance it has been reassigned to. Used to throttle how much extra broker traffic and cluster state can be used for high availability. Increasing this will allow Streams to warm up more tasks at once, speeding up the time for the reassigned warmups to restore sufficient state for them to be transitioned to active tasks. Must be at least 1. 
 > 
-> Note that one warmup replica corresponds to one [Stream Task](/{version}/streams/architecture/#stream-partitions-and-tasks). Furthermore, note that each warmup task can only be promoted to an active task during a rebalance (normally during a so-called probing rebalance, which occur at a frequency specified by the `probing.rebalance.interval.ms` config). This means that the maximum rate at which active tasks can be migrated from one Kafka Streams instance to another instance can be determined by (`max.warmup.replicas` / `probing.rebalance.interval.ms`). 
+> Note that one warmup replica corresponds to one [Stream Task](../architecture.md#stream-partitions-and-tasks). Furthermore, note that each warmup task can only be promoted to an active task during a rebalance (normally during a so-called probing rebalance, which occur at a frequency specified by the `probing.rebalance.interval.ms` config). This means that the maximum rate at which active tasks can be migrated from one Kafka Streams instance to another instance can be determined by (`max.warmup.replicas` / `probing.rebalance.interval.ms`). 
 
 ### num.standby.replicas
 
-> The number of standby replicas. Standby replicas are shadow copies of local state stores. Kafka Streams attempts to create the specified number of replicas per store and keep them up to date as long as there are enough instances running. Standby replicas are used to minimize the latency of task failover. A task that was previously running on a failed instance is preferred to restart on an instance that has standby replicas so that the local state store restoration process from its changelog can be minimized. Details about how Kafka Streams makes use of the standby replicas to minimize the cost of resuming tasks on failover can be found in the [State](../../architecture#streams_architecture_state) section. 
+> The number of standby replicas. Standby replicas are shadow copies of local state stores. Kafka Streams attempts to create the specified number of replicas per store and keep them up to date as long as there are enough instances running. Standby replicas are used to minimize the latency of task failover. A task that was previously running on a failed instance is preferred to restart on an instance that has standby replicas so that the local state store restoration process from its changelog can be minimized. Details about how Kafka Streams makes use of the standby replicas to minimize the cost of resuming tasks on failover can be found in the [State](../architecture.md#local-state-stores) section. 
 > 
 > Recommendation:
 >     Increase the number of standbys to 1 to get instant fail-over, i.e., high-availability. Increasing the number of standbys requires more client-side storage space. For example, with 1 standby, 2x space is required.
@@ -1521,7 +1521,7 @@ Serde for the inner class of a windowed record. Must implement the `Serde` inter
 
 ### num.stream.threads
 
-> This specifies the number of stream threads in an instance of the Kafka Streams application. The stream processing code runs in these threads. For more information about Kafka Streams threading model, see [Threading Model](../../architecture#streams_architecture_threads).
+> This specifies the number of stream threads in an instance of the Kafka Streams application. The stream processing code runs in these threads. For more information about Kafka Streams threading model, see [Threading Model](../architecture.md#threading-model).
 
 ### probing.rebalance.interval.ms
 
@@ -1652,7 +1652,7 @@ Serde for the inner class of a windowed record. Must implement the `Serde` inter
 
 ### processing.guarantee
 
-> The processing guarantee that should be used. Possible values are `"at_least_once"` (default) and `"exactly_once_v2"` (for EOS version 2). Deprecated config options are `"exactly_once"` (for EOS alpha), and `"exactly_once_beta"` (for EOS version 2). Using `"exactly_once_v2"` (or the deprecated `"exactly_once_beta"`) requires broker version 2.5 or newer, while using the deprecated `"exactly_once"` requires broker version 0.11.0 or newer. Note that if exactly-once processing is enabled, the default for parameter `commit.interval.ms` changes to 100ms. Additionally, consumers are configured with `isolation.level="read_committed"` and producers are configured with `enable.idempotence=true` per default. Note that by default exactly-once processing requires a cluster of at least three brokers, which is the recommended setting for production. For development, you can change this configuration by adjusting broker setting `transaction.state.log.replication.factor` and `transaction.state.log.min.isr` to the number of brokers you want to use. For more details see [Processing Guarantees](../../core-concepts#streams_processing_guarantee). 
+> The processing guarantee that should be used. Possible values are `"at_least_once"` (default) and `"exactly_once_v2"` (for EOS version 2). Deprecated config options are `"exactly_once"` (for EOS alpha), and `"exactly_once_beta"` (for EOS version 2). Using `"exactly_once_v2"` (or the deprecated `"exactly_once_beta"`) requires broker version 2.5 or newer, while using the deprecated `"exactly_once"` requires broker version 0.11.0 or newer. Note that if exactly-once processing is enabled, the default for parameter `commit.interval.ms` changes to 100ms. Additionally, consumers are configured with `isolation.level="read_committed"` and producers are configured with `enable.idempotence=true` per default. Note that by default exactly-once processing requires a cluster of at least three brokers, which is the recommended setting for production. For development, you can change this configuration by adjusting broker setting `transaction.state.log.replication.factor` and `transaction.state.log.min.isr` to the number of brokers you want to use. For more details see [Processing Guarantees](../core-concepts.md#processing-guarantees). 
 > 
 > Recommendation:
 >     While it is technically possible to use EOS with any replication factor, using a replication factor lower than 3 effectively voids EOS. Thus it is strongly recommended to use a replication factor of 3 (together with `min.insync.replicas=2`). This recommendation applies to all topics (i.e. `__transaction_state`, `__consumer_offsets`, Kafka Streams internal topics, and user topics).
@@ -1730,7 +1730,7 @@ Serde for the inner class of a windowed record. Must implement the `Serde` inter
 
 > Controls whether the Kafka Streams client sends topology descriptions to the broker when requested. When set to `false`, the client will not prepare or push topology descriptions. Enabled by default.
 
-This configuration only has an effect for streams groups (`group.protocol=streams`) on clusters where the broker configuration `group.streams.topology.description.plugin.class` is set; otherwise, the broker never requests topology descriptions. See [Topology Description Plugin](/{version}/streams/developer-guide/topology-description-plugin/) for details.
+This configuration only has an effect for streams groups (`group.protocol=streams`) on clusters where the broker configuration `group.streams.topology.description.plugin.class` is set; otherwise, the broker never requests topology descriptions. See [Topology Description Plugin](topology-description-plugin.md) for details.
  
  #### topology.optimization
 
@@ -1765,7 +1765,7 @@ If you call `streamsBuilder.build()` without passing the `Properties` object, op
  
  ### Kafka consumers, producer and admin client configuration parameters
  
- You can specify parameters for the Kafka [consumers](/{version}/javadoc/org/apache/kafka/clients/consumer/package-summary.html), [producers](/{version}/javadoc/org/apache/kafka/clients/producer/package-summary.html), and [admin client](/{version}/javadoc/org/apache/kafka/kafka/clients/admin/package-summary.html) that are used internally. The consumer, producer and admin client settings are defined by specifying parameters in a `StreamsConfig` instance.
+ You can specify parameters for the Kafka [consumers](/{version}/javadoc/org/apache/kafka/clients/consumer/package-summary.html), [producers](/{version}/javadoc/org/apache/kafka/clients/producer/package-summary.html), and [admin client](/{version}/javadoc/org/apache/kafka/clients/admin/package-summary.html) that are used internally. The consumer, producer and admin client settings are defined by specifying parameters in a `StreamsConfig` instance.
  
  In this example, the Kafka [consumer session timeout](/{version}/javadoc/org/apache/kafka/clients/consumer/ConsumerConfig.html#SESSION_TIMEOUT_MS_CONFIG) is configured to be 60000 milliseconds in the Streams settings:
      
@@ -1824,13 +1824,13 @@ If you call `streamsBuilder.build()` without passing the `Properties` object, op
      // alternatively, you can use
      streamsSettings.put(StreamsConfig.topicPrefix("PARAMETER_NAME"), "topic-value");
  
- #### group.instance.id {#group-instance-id}
+ #### group.instance.id
 
  `group.instance.id` is a consumer configuration that enables static membership. For Kafka Streams, it is configured at the Kafka Streams client level, and the configured value must be unique to each `KafkaStreams` instance. Internally, Kafka Streams appends the 1-based stream thread index to the configured `group.instance.id` to ensure that each stream thread's main consumer uses a unique value. For example, a configured value of `ks-client-A` results in `ks-client-A-1`, `ks-client-A-2`, and so on. Static membership is supported with both `group.protocol=classic` and `group.protocol=streams`. With `group.protocol=streams`, static membership requires clients and brokers running Kafka 4.4 or newer; older brokers reject `group.instance.id` on the streams group heartbeat and the Kafka Streams client shuts down with a fatal error.
 
  #### Default Values
  
- Kafka Streams uses different default values for some of the underlying client configs, which are summarized below. For detailed descriptions of these configs, see [Producer Configs](/{version}/configuration/producer-configs/) and [Consumer Configs](/{version}/configuration/consumer-configs/).  
+ Kafka Streams uses different default values for some of the underlying client configs, which are summarized below. For detailed descriptions of these configs, see [Producer Configs](../../configuration/producer-configs.md) and [Consumer Configs](../../configuration/consumer-configs.md).  
    
  <table>  
  <tr>  
@@ -2168,8 +2168,8 @@ Admin
 
 > The consumer auto commit. To guarantee at-least-once processing semantics and turn off auto commits, Kafka Streams overrides this consumer config value to `false`. Consumers will only commit explicitly via _commitSync_ calls when the Kafka Streams library or a user decides to commit the current processing state.
  
- [Previous](/{version}/streams/developer-guide/write-streams-app/) [Next](/{version}/streams/developer-guide/dsl-api/)
+ [Previous](write-streams-app.md) [Next](dsl-api.md)
  
-   * [Documentation](/documentation)
-   * [Kafka Streams](/documentation/streams)
-   * [Developer Guide](/documentation/streams/developer-guide/)
+   * [Documentation](../../_index.md)
+   * [Kafka Streams](../_index.md)
+   * [Developer Guide](_index.md)
