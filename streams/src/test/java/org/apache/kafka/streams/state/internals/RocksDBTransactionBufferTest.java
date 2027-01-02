@@ -39,6 +39,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -218,6 +219,61 @@ public class RocksDBTransactionBufferTest {
             assertEquals(List.of("a", "b", "c"), keys);
             assertEquals(List.of("base-a", "staged-b", "base-c"), values);
         }
+    }
+
+    @Test
+    public void shouldBoundOpenEndedRangesOverCommittedData() throws Exception {
+        assertRangeFromAnyThread(List.of("a", "b"), null, key("b"), true, true);
+        assertRangeFromAnyThread(List.of("a"), null, key("b"), true, false);
+        assertRangeFromAnyThread(List.of("b", "c"), key("b"), null, true, true);
+        assertRangeFromAnyThread(List.of("b", "a"), null, key("b"), false, true);
+        assertRangeFromAnyThread(List.of("c", "b"), key("b"), null, false, true);
+        assertRangeFromAnyThread(List.of("a", "b", "c"), null, null, true, true);
+        assertRangeFromAnyThread(List.of("c", "b", "a"), null, null, false, true);
+    }
+
+    @Test
+    public void shouldBoundOpenEndedRangesOverCommittedAndStagedData() throws Exception {
+        buffer.stage(key("0"), val("staged-0"));
+        buffer.stage(key("a"), null);
+        buffer.stage(key("bb"), val("staged-bb"));
+        buffer.stage(key("d"), val("staged-d"));
+
+        assertRangeFromAnyThread(List.of("0", "b"), null, key("b"), true, true);
+        assertRangeFromAnyThread(List.of("b", "bb", "c", "d"), key("b"), null, true, true);
+        assertRangeFromAnyThread(List.of("b", "0"), null, key("b"), false, true);
+        assertRangeFromAnyThread(List.of("d", "c", "bb", "b"), key("b"), null, false, true);
+    }
+
+    @Test
+    public void shouldBoundOpenEndedRangesWithStagedRangeDelete() throws Exception {
+        buffer.stageDeleteRange(cfHandle, key("b"), key("c"));
+
+        assertRangeFromAnyThread(List.of("a"), null, key("b"), true, true);
+        assertRangeFromAnyThread(List.of("c"), key("b"), null, false, true);
+    }
+
+    private void assertRangeFromAnyThread(final List<String> expected,
+                                          final Bytes from,
+                                          final Bytes to,
+                                          final boolean forward,
+                                          final boolean toInclusive) throws Exception {
+        assertEquals(expected, rangeKeys(from, to, forward, toInclusive));
+
+        // Other threads take a separate code path.
+        final FutureTask<List<String>> otherThread = new FutureTask<>(() -> rangeKeys(from, to, forward, toInclusive));
+        new Thread(otherThread).start();
+        assertEquals(expected, otherThread.get());
+    }
+
+    private List<String> rangeKeys(final Bytes from, final Bytes to, final boolean forward, final boolean toInclusive) {
+        final List<String> keys = new ArrayList<>();
+        try (KeyValueIterator<Bytes, byte[]> iter = buffer.range(from, to, forward, toInclusive)) {
+            while (iter.hasNext()) {
+                keys.add(iter.next().key.toString());
+            }
+        }
+        return keys;
     }
 
     @Test

@@ -25,7 +25,6 @@ import org.apache.kafka.streams.query.Position;
 import org.rocksdb.ColumnFamilyHandle;
 import org.rocksdb.RocksDB;
 import org.rocksdb.RocksDBException;
-import org.rocksdb.RocksIterator;
 import org.rocksdb.WriteBatch;
 import org.rocksdb.WriteOptions;
 
@@ -266,24 +265,8 @@ class RocksDBTransactionBuffer extends AbstractTransactionBuffer<Bytes> {
     private ManagedKeyValueIterator<Bytes, byte[]> newBaseIterator(final ColumnFamilyHandle cf,
                                                                    final Bytes from, final Bytes to,
                                                                    final boolean forward, final boolean toInclusive) {
-        final RocksIterator rocksIterator = db.newIterator(cf);
-        final ManagedKeyValueIterator<Bytes, byte[]> iter;
-        if (from != null && to != null) {
-            iter = new RocksDBRangeIterator(storeName, rocksIterator, from, to, forward, toInclusive);
-        } else if (from != null && forward) {
-            rocksIterator.seek(from.get());
-            iter = new RocksDbIterator(storeName, rocksIterator, true);
-        } else if (!forward) {
-            if (to != null) {
-                rocksIterator.seekForPrev(to.get());
-            } else {
-                rocksIterator.seekToLast();
-            }
-            iter = new RocksDbIterator(storeName, rocksIterator, false);
-        } else {
-            rocksIterator.seekToFirst();
-            iter = new RocksDbIterator(storeName, rocksIterator, true);
-        }
+        final ManagedKeyValueIterator<Bytes, byte[]> iter =
+            new RocksDBRangeIterator(storeName, db.newIterator(cf), from, to, forward, toInclusive);
         // RocksDbIterator requires onClose to be set before close() is called.
         // Since this iterator is used internally by StagedMergeIterator (not
         // tracked by RocksDBStore's open-iterator set), use a no-op callback.
