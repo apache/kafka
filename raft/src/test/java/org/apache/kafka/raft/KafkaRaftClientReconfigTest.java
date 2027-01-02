@@ -601,6 +601,37 @@ public class KafkaRaftClientReconfigTest {
     }
 
     @Test
+    void testAddVoterWithBlankListenerName() throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+        ReplicaKey follower = replicaKey(local.id() + 1, true);
+
+        VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower));
+
+        RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
+            .withKip853Rpc(true)
+            .withBootstrapSnapshot(Optional.of(voters))
+            .withUnknownLeader(3)
+            .build();
+
+        context.unattachedToLeader();
+
+        ReplicaKey newVoter = replicaKey(local.id() + 2, true);
+        InetSocketAddress newAddress = InetSocketAddress.createUnresolved(
+            "localhost",
+            9990 + newVoter.id()
+        );
+        HashMap<ListenerName, InetSocketAddress> newListenersMap = new HashMap<>(2);
+        newListenersMap.put(context.channel.listenerName(), newAddress);
+        newListenersMap.put(new ListenerName(""), newAddress);
+
+        context.deliverRequest(
+            context.addVoterRequest(Integer.MAX_VALUE, newVoter, Endpoints.fromInetSocketAddresses(newListenersMap))
+        );
+        context.poll();
+        context.assertSentAddVoterResponse(Errors.INVALID_REQUEST);
+    }
+
+    @Test
     void testAddVoterWithPendingAddVoter() throws Exception {
         ReplicaKey local = replicaKey(randomReplicaId(), true);
         ReplicaKey follower = replicaKey(local.id() + 1, true);
@@ -2009,6 +2040,42 @@ public class KafkaRaftClientReconfigTest {
             )
         );
         assertEquals(updatedVoterSet, context.listener.lastCommittedVoterSet());
+    }
+
+    @Test
+    public void testUpdateVoterWithBlankListenerName() throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+        ReplicaKey follower = replicaKey(local.id() + 1, true);
+
+        VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower));
+
+        RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
+            .withKip853Rpc(true)
+            .withBootstrapSnapshot(Optional.of(voters))
+            .withUnknownLeader(3)
+            .build();
+
+        context.unattachedToLeader();
+        int epoch = context.currentEpoch();
+
+        context.deliverRequest(
+            context.updateVoterRequest(
+                follower,
+                Feature.KRAFT_VERSION.supportedVersionRange(true),
+                Endpoints.fromInetSocketAddresses(
+                    Map.of(
+                        new ListenerName(""),
+                        InetSocketAddress.createUnresolved("localhost", 9990 + follower.id())
+                    )
+                )
+            )
+        );
+        context.poll();
+        context.assertSentUpdateVoterResponse(
+            Errors.INVALID_REQUEST,
+            OptionalInt.of(local.id()),
+            epoch
+        );
     }
 
     @Test

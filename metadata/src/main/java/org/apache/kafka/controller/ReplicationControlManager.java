@@ -1395,7 +1395,16 @@ public class ReplicationControlManager {
 
             return INVALID_REQUEST;
         }
-        LeaderRecoveryState leaderRecoveryState = LeaderRecoveryState.of(partitionData.leaderRecoveryState());
+        Optional<LeaderRecoveryState> leaderRecoveryStateOpt = LeaderRecoveryState.optionalOf(partitionData.leaderRecoveryState());
+        if (leaderRecoveryStateOpt.isEmpty()) {
+            log.error("Rejecting AlterPartition request from node {} for {}-{} because " +
+                    "it specified an invalid leader recovery state {}. {}",
+                    brokerId, topic.name, partitionId, partitionData.leaderRecoveryState(),
+                    logPartitionChangeInfo(partition, partitionData.newIsrWithEpochs()));
+
+            return INVALID_REQUEST;
+        }
+        LeaderRecoveryState leaderRecoveryState = leaderRecoveryStateOpt.get();
         if (leaderRecoveryState == LeaderRecoveryState.RECOVERING && newIsr.length > 1) {
             log.info("Rejecting AlterPartition request from node {} for {}-{} because " +
                     "the ISR had more than one replica while the leader was still " +
