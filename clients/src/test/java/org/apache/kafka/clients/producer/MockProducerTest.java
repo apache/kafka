@@ -39,6 +39,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 
 import static java.util.Arrays.asList;
 import static java.util.Collections.singletonList;
@@ -769,4 +771,33 @@ public class MockProducerTest {
             return true;
         }
     }
+
+    @Test
+    public void testTransactionalMethodsAreSynchronizedWithSend() throws NoSuchMethodException {
+        // KAFKA-10382: these methods mutate the same shared state as send()/flush() and must take
+        // the same lock, or a thread calling send() concurrency with, say, commitTransaction() can
+        // observe or corrupt partially-updated state.
+        Class<MockProducer> clazz = MockProducer.class;
+        List<Method> methodsThatMustBeSynchronized = List.of(
+            clazz.getMethod("initTransactions", boolean.class),
+            clazz.getMethod("beginTransaction"),
+            clazz.getMethod("sendOffsetsToTransaction", Map.class, ConsumerGroupMetadata.class),
+            clazz.getMethod("prepareTransaction"),
+            clazz.getMethod("commitTransaction"),
+            clazz.getMethod("abortTransaction"),
+            clazz.getMethod("completeTransaction", PreparedTxnState.class),
+            clazz.getMethod("transactionInitialized"),
+            clazz.getMethod("transactionInFlight"),
+            clazz.getMethod("transactionCommitted"),
+            clazz.getMethod("transactionAborted"),
+            clazz.getMethod("flushed"),
+            clazz.getMethod("sentOffsets"),
+            clazz.getMethod("commitCount")
+        );
+        for (Method method : methodsThatMustBeSynchronized) {
+            assertTrue(Modifier.isSynchronized(method.getModifiers()),
+                "MockProducer " + method.getName() + " must be synchronized, like send() and flush()");
+        }
+    }
+
 }
