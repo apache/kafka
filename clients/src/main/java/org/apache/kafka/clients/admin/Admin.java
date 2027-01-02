@@ -662,7 +662,7 @@ public interface Admin extends AutoCloseable {
      * <li>{@link org.apache.kafka.common.errors.TimeoutException}
      * if the request was not completed in within the given {@link CreatePartitionsOptions#timeoutMs()}.</li>
      * <li>{@link org.apache.kafka.common.errors.ReassignmentInProgressException}
-     * if a partition reassignment is currently in progress</li>
+     * if a partition reassignment is currently in progress. Only ZooKeeper-based brokers return this error.</li>
      * <li>{@link org.apache.kafka.common.errors.BrokerNotAvailableException}
      * if the requested {@link NewPartitions#assignments()} contain a broker that is currently unavailable.</li>
      * <li>{@link org.apache.kafka.common.errors.InvalidReplicationFactorException}

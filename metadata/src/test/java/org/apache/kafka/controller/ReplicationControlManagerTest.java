@@ -1371,6 +1371,70 @@ public class ReplicationControlManagerTest {
     }
 
     @Test
+    public void testCreatePartitionsWithAutomaticAssignmentIgnoresRemovingReplicas() {
+        ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder().build();
+        Uuid fooId = createFooAndStartReassignment(ctx, List.of(2, 3));
+
+        assertEquals(NONE.code(), addPartitionToFoo(ctx, null));
+        assertEquals(2, ctx.replicationControl.getPartition(fooId, 1).replicas.length);
+    }
+
+    @Test
+    public void testCreatePartitionsWithManualAssignmentIgnoresRemovingReplicas() {
+        ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder().build();
+        Uuid fooId = createFooAndStartReassignment(ctx, List.of(2, 3));
+
+        assertEquals(NONE.code(), addPartitionToFoo(ctx, List.of(2, 3)));
+        assertArrayEquals(new int[] {2, 3}, ctx.replicationControl.getPartition(fooId, 1).replicas);
+    }
+
+    @Test
+    public void testCreatePartitionsRejectsManualAssignmentThatCountsRemovingReplicas() {
+        ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder().build();
+        createFooAndStartReassignment(ctx, List.of(2, 3));
+
+        assertEquals(INVALID_REPLICA_ASSIGNMENT.code(), addPartitionToFoo(ctx, List.of(2, 3, 0, 1)));
+    }
+
+    @Test
+    public void testCreatePartitionsCountsAddingReplicas() {
+        ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder().build();
+        Uuid fooId = createFooAndStartReassignment(ctx, List.of(0, 1, 2));
+
+        assertEquals(NONE.code(), addPartitionToFoo(ctx, null));
+        assertEquals(3, ctx.replicationControl.getPartition(fooId, 1).replicas.length);
+    }
+
+    /**
+     * Creates topic foo with one partition on brokers 0 and 1, and leaves its reassignment in progress.
+     */
+    private static Uuid createFooAndStartReassignment(ReplicationControlTestContext ctx, List<Integer> targetReplicas) {
+        ctx.registerBrokers(0, 1, 2, 3);
+        ctx.unfenceBrokers(0, 1, 2, 3);
+        Uuid fooId = ctx.createTestTopic("foo", new int[][] {new int[] {0, 1}}).topicId();
+        ctx.replay(ctx.replicationControl.alterPartitionReassignments(
+            new AlterPartitionReassignmentsRequestData().setTopics(List.of(
+                new ReassignableTopic().setName("foo").setPartitions(List.of(
+                    new ReassignablePartition().setPartitionIndex(0).setReplicas(targetReplicas)))))).records());
+        assertTrue(PartitionReassignmentReplicas.isReassignmentInProgress(
+            ctx.replicationControl.getPartition(fooId, 0)));
+        return fooId;
+    }
+
+    /**
+     * Adds a second partition to topic foo and returns the error code.
+     */
+    private static short addPartitionToFoo(ReplicationControlTestContext ctx, List<Integer> brokerIds) {
+        List<CreatePartitionsAssignment> assignments = brokerIds == null ? null :
+            List.of(new CreatePartitionsAssignment().setBrokerIds(brokerIds));
+        ControllerResult<List<CreatePartitionsTopicResult>> result = ctx.replicationControl.createPartitions(
+            anonymousContextFor(ApiKeys.CREATE_PARTITIONS),
+            List.of(new CreatePartitionsTopic().setName("foo").setCount(2).setAssignments(assignments)));
+        ctx.replay(result.records());
+        return result.response().get(0).errorCode();
+    }
+
+    @Test
     public void testCreatePartitionsWithMutationQuotaExceeded() {
         ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder().build();
         ReplicationControlManager replicationControl = ctx.replicationControl;
