@@ -118,6 +118,15 @@ public class MockSelector implements Selectable {
         close(id);
     }
 
+    /**
+     * Simulate closing an idle connection. This id will be present in {@link #disconnected()} on
+     * the next {@link #poll(long)}.
+     */
+    public void closeIdleConnection(String id) {
+        this.disconnected.put(id, ChannelState.EXPIRED);
+        close(id);
+    }
+
     public void serverAuthenticationFailed(String id) {
         ChannelState authFailed = new ChannelState(ChannelState.State.AUTHENTICATION_FAILED,
                 new AuthenticationException("Authentication failed"), null);
