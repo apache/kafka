@@ -3769,6 +3769,7 @@ public class RequestResponseTest {
     }
 
     private DescribeTransactionsResponse createDescribeTransactionsResponse() {
+        long lastUpdateTimeMs = 13490218404L;
         DescribeTransactionsResponseData data = new DescribeTransactionsResponseData();
         data.setTransactionStates(asList(
             new DescribeTransactionsResponseData.TransactionState()
@@ -3777,6 +3778,7 @@ public class RequestResponseTest {
                 .setProducerId(12345L)
                 .setProducerEpoch((short) 15)
                 .setTransactionStartTimeMs(13490218304L)
+                .setTransactionLastUpdateTimeMs(lastUpdateTimeMs)
                 .setTransactionState("Empty"),
             new DescribeTransactionsResponseData.TransactionState()
                 .setErrorCode(Errors.NONE.code())
@@ -3784,6 +3786,7 @@ public class RequestResponseTest {
                 .setProducerId(98765L)
                 .setProducerEpoch((short) 30)
                 .setTransactionStartTimeMs(13490218304L)
+                .setTransactionLastUpdateTimeMs(lastUpdateTimeMs)
                 .setTransactionState("Ongoing")
                 .setTopics(new DescribeTransactionsResponseData.TopicDataCollection(
                     asList(
