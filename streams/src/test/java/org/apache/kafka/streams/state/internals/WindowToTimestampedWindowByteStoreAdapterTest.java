@@ -21,6 +21,12 @@ import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.streams.KeyValue;
 import org.apache.kafka.streams.kstream.Windowed;
 import org.apache.kafka.streams.kstream.internals.TimeWindow;
+import org.apache.kafka.streams.query.FailureReason;
+import org.apache.kafka.streams.query.PositionBound;
+import org.apache.kafka.streams.query.QueryConfig;
+import org.apache.kafka.streams.query.QueryResult;
+import org.apache.kafka.streams.query.WindowKeyQuery;
+import org.apache.kafka.streams.query.WindowRangeQuery;
 import org.apache.kafka.streams.state.KeyValueIterator;
 import org.apache.kafka.streams.state.ReadOnlyWindowStore;
 import org.apache.kafka.streams.state.WindowStore;
@@ -47,7 +53,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -119,6 +127,133 @@ public class WindowToTimestampedWindowByteStoreAdapterTest {
         assertConvertsIterator(accessor.apply(adapter.readOnly(IsolationLevel.READ_COMMITTED)), key);
         verify(innerIterator).close();
         verify(mockStore).readOnly(IsolationLevel.READ_COMMITTED);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void shouldConvertWindowKeyQueryResultToTimestampedFormat() {
+        when(mockStore.persistent()).thenReturn(true);
+
+        final WindowToTimestampedWindowByteStoreAdapter adapter =
+                new WindowToTimestampedWindowByteStoreAdapter(mockStore);
+
+        final WindowKeyQuery<Bytes, byte[]> query =
+                WindowKeyQuery.withKeyAndWindowStartRange(KEY, FROM, TO);
+
+        final PositionBound positionBound = PositionBound.unbounded();
+        final QueryConfig config = new QueryConfig(false);
+
+        final WindowStoreIterator<byte[]> innerIterator =
+                mock(WindowStoreIterator.class);
+
+        when(innerIterator.hasNext()).thenReturn(true, true, false);
+        when(innerIterator.peekNextKey()).thenReturn(10L);
+        when(innerIterator.next()).thenReturn(
+                KeyValue.pair(10L, PLAIN_VALUE),
+                KeyValue.pair(10L, null)
+        );
+
+        final QueryResult<WindowStoreIterator<byte[]>> innerResult =
+                QueryResult.forResult(innerIterator);
+
+        doReturn(innerResult)
+                .when(mockStore)
+                .query(query, positionBound, config);
+
+        final QueryResult<WindowStoreIterator<byte[]>> result =
+                adapter.query(query, positionBound, config);
+
+        assertTrue(result.isSuccess());
+
+        assertConvertsIterator(result.getResult(), 10L);
+
+        verify(innerIterator).close();
+        verify(mockStore).query(query, positionBound, config);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void shouldConvertWindowRangeQueryResultToTimestampedFormat() {
+        when(mockStore.persistent()).thenReturn(true);
+
+        final WindowToTimestampedWindowByteStoreAdapter adapter =
+                new WindowToTimestampedWindowByteStoreAdapter(mockStore);
+
+        final WindowRangeQuery<Bytes, byte[]> query =
+                WindowRangeQuery.withWindowStartRange(FROM, TO);
+
+        final PositionBound positionBound = PositionBound.unbounded();
+        final QueryConfig config = new QueryConfig(false);
+
+        final Windowed<Bytes> windowedKey =
+                new Windowed<>(KEY, new TimeWindow(10L, 20L));
+
+        final KeyValueIterator<Windowed<Bytes>, byte[]> innerIterator =
+                mock(KeyValueIterator.class);
+
+        when(innerIterator.hasNext()).thenReturn(true, true, false);
+        when(innerIterator.peekNextKey()).thenReturn(windowedKey);
+        when(innerIterator.next()).thenReturn(
+                KeyValue.pair(windowedKey, PLAIN_VALUE),
+                KeyValue.pair(windowedKey, null)
+        );
+
+        final QueryResult<KeyValueIterator<Windowed<Bytes>, byte[]>> innerResult =
+                QueryResult.forResult(innerIterator);
+
+        doReturn(innerResult)
+                .when(mockStore)
+                .query(query, positionBound, config);
+
+        final QueryResult<KeyValueIterator<Windowed<Bytes>, byte[]>> result =
+                adapter.query(query, positionBound, config);
+
+        assertTrue(result.isSuccess());
+
+        assertConvertsIterator(result.getResult(), windowedKey);
+
+        verify(innerIterator).close();
+        verify(mockStore).query(query, positionBound, config);
+    }
+
+    @Test
+    public void shouldPreserveFailedWindowQueryResult() {
+        when(mockStore.persistent()).thenReturn(true);
+
+        final WindowToTimestampedWindowByteStoreAdapter adapter =
+                new WindowToTimestampedWindowByteStoreAdapter(mockStore);
+
+        final WindowKeyQuery<Bytes, byte[]> query =
+                WindowKeyQuery.withKeyAndWindowStartRange(KEY, FROM, TO);
+
+        final PositionBound positionBound = PositionBound.unbounded();
+        final QueryConfig config = new QueryConfig(false);
+
+        final QueryResult<WindowStoreIterator<byte[]>> innerResult =
+                QueryResult.forFailure(
+                        FailureReason.UNKNOWN_QUERY_TYPE,
+                        "Unsupported query"
+                );
+
+        doReturn(innerResult)
+                .when(mockStore)
+                .query(query, positionBound, config);
+
+        final QueryResult<WindowStoreIterator<byte[]>> result =
+                adapter.query(query, positionBound, config);
+
+        assertSame(innerResult, result);
+        assertFalse(result.isSuccess());
+        assertEquals(
+                FailureReason.UNKNOWN_QUERY_TYPE,
+                result.getFailureReason()
+        );
+        assertEquals(
+                "Unsupported query",
+                result.getFailureMessage()
+        );
+
+        verify(mockStore).query(query, positionBound, config);
     }
 
     private <K> void assertConvertsIterator(final KeyValueIterator<K, byte[]> iterator, final K key) {
