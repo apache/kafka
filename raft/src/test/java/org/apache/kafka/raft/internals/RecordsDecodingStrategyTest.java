@@ -35,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class RecordsDecodingStrategyTest {
     private static final StringSerde STRING_SERDE = new StringSerde();
+    private static final int MAX_RECORD_SIZE = 1024;
 
     // The records under test: a control batch at offset 0 followed by a data batch at offsets 1,2,3.
     private static final long CONTROL_BASE_OFFSET = 0L;
@@ -46,29 +47,29 @@ final class RecordsDecodingStrategyTest {
     @Test
     void testDataAndControl() {
         RecordsDecodingStrategy<String> strategy = RecordsDecodingStrategy.dataAndControl(STRING_SERDE);
-        assertControlBatchDecoded(strategy.readBatch(controlBatch(), BufferSupplier.NO_CACHING));
-        assertDataBatchDecoded(strategy.readBatch(dataBatch(), BufferSupplier.NO_CACHING));
+        assertControlBatchDecoded(strategy.readBatch(controlBatch(), BufferSupplier.NO_CACHING, MAX_RECORD_SIZE));
+        assertDataBatchDecoded(strategy.readBatch(dataBatch(), BufferSupplier.NO_CACHING, MAX_RECORD_SIZE));
     }
 
     @Test
     void testControlOnly() {
         RecordsDecodingStrategy<String> strategy = RecordsDecodingStrategy.controlOnly();
-        assertControlBatchDecoded(strategy.readBatch(controlBatch(), BufferSupplier.NO_CACHING));
-        assertDataBatchSkipped(strategy.readBatch(dataBatch(), BufferSupplier.NO_CACHING));
+        assertControlBatchDecoded(strategy.readBatch(controlBatch(), BufferSupplier.NO_CACHING, MAX_RECORD_SIZE));
+        assertDataBatchSkipped(strategy.readBatch(dataBatch(), BufferSupplier.NO_CACHING, MAX_RECORD_SIZE));
     }
 
     @Test
     void testDataOnly() {
         RecordsDecodingStrategy<String> strategy = RecordsDecodingStrategy.dataOnly(STRING_SERDE);
-        assertControlBatchSkipped(strategy.readBatch(controlBatch(), BufferSupplier.NO_CACHING));
-        assertDataBatchDecoded(strategy.readBatch(dataBatch(), BufferSupplier.NO_CACHING));
+        assertControlBatchSkipped(strategy.readBatch(controlBatch(), BufferSupplier.NO_CACHING, MAX_RECORD_SIZE));
+        assertDataBatchDecoded(strategy.readBatch(dataBatch(), BufferSupplier.NO_CACHING, MAX_RECORD_SIZE));
     }
 
     @Test
     void testNone() {
         RecordsDecodingStrategy<String> strategy = RecordsDecodingStrategy.none();
-        assertControlBatchSkipped(strategy.readBatch(controlBatch(), BufferSupplier.NO_CACHING));
-        assertDataBatchSkipped(strategy.readBatch(dataBatch(), BufferSupplier.NO_CACHING));
+        assertControlBatchSkipped(strategy.readBatch(controlBatch(), BufferSupplier.NO_CACHING, MAX_RECORD_SIZE));
+        assertDataBatchSkipped(strategy.readBatch(dataBatch(), BufferSupplier.NO_CACHING, MAX_RECORD_SIZE));
     }
 
     private static void assertControlBatchDecoded(Batch<String> batch) {

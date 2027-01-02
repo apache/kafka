@@ -375,6 +375,14 @@ public final class VoterSetTest {
         return VoterSetTestUtil.voterMap(replicas);
     }
 
+    public static Map<Integer, VoterSet.VoterNode> voterMap(
+        IntStream replicas,
+        boolean withDirectoryId,
+        String host
+    ) {
+        return VoterSetTestUtil.voterMap(replicas, withDirectoryId, host);
+    }
+
     public static VoterSet.VoterNode voterNode(int id, boolean withDirectoryId) {
         return VoterSetTestUtil.voterNode(id, withDirectoryId);
     }

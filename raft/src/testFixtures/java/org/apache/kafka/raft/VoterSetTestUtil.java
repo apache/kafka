@@ -35,12 +35,20 @@ public final class VoterSetTestUtil {
         IntStream replicas,
         boolean withDirectoryId
     ) {
+        return voterMap(replicas, withDirectoryId, "localhost");
+    }
+
+    public static Map<Integer, VoterSet.VoterNode> voterMap(
+        IntStream replicas,
+        boolean withDirectoryId,
+        String host
+    ) {
         return replicas
             .boxed()
             .collect(
                 Collectors.toMap(
                     Function.identity(),
-                    id -> voterNode(id, withDirectoryId)
+                    id -> voterNode(id, withDirectoryId, host)
                 )
             );
     }
@@ -51,22 +59,31 @@ public final class VoterSetTestUtil {
     }
 
     public static VoterSet.VoterNode voterNode(int id, boolean withDirectoryId) {
+        return voterNode(id, withDirectoryId, "localhost");
+    }
+
+    public static VoterSet.VoterNode voterNode(int id, boolean withDirectoryId, String host) {
         return voterNode(
             ReplicaKey.of(
                 id,
                 withDirectoryId ? Uuid.randomUuid() : ReplicaKey.NO_DIRECTORY_ID
-            )
+            ),
+            host
         );
     }
 
     public static VoterSet.VoterNode voterNode(ReplicaKey replicaKey) {
+        return voterNode(replicaKey, "localhost");
+    }
+
+    public static VoterSet.VoterNode voterNode(ReplicaKey replicaKey, String host) {
         return voterNode(
             replicaKey,
             Endpoints.fromInetSocketAddresses(
                 Map.of(
                     DEFAULT_LISTENER_NAME,
                     InetSocketAddress.createUnresolved(
-                        "localhost",
+                        host,
                         9990 + replicaKey.id()
                     )
                 )
