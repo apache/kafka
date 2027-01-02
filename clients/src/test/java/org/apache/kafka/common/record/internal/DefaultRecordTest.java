@@ -17,11 +17,13 @@
 package org.apache.kafka.common.record.internal;
 
 import org.apache.kafka.common.InvalidRecordException;
+import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.utils.internals.ByteBufferInputStream;
 import org.apache.kafka.common.utils.internals.ByteBufferOutputStream;
 import org.apache.kafka.common.utils.internals.ByteUtils;
+import org.apache.kafka.common.utils.internals.CloseableIterator;
 import org.apache.kafka.common.utils.internals.SingleByteBufferOutputStream;
 
 import org.junit.jupiter.api.Test;
@@ -33,6 +35,7 @@ import java.nio.ByteBuffer;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -77,6 +80,56 @@ public class DefaultRecordTest {
             assertArrayEquals(record.headers(), logRecord.headers());
             assertEquals(DefaultRecord.sizeInBytes(offsetDelta, timestampDelta, record.key(), record.value(),
                     record.headers()), logRecord.sizeInBytes());
+        }
+    }
+
+    @Test
+    public void testHeaderKeyWithUnpairedSurrogate() throws IOException {
+        // An unpaired surrogate is encoded as the replacement byte '?', so the key reads back with '?' in its place.
+        String[][] keys = {
+            {"a\uD800b", "a?b"},        // lone high surrogate followed by an ordinary char
+            {"a\uDC00b", "a?b"},        // lone low surrogate
+            {"a\uD800", "a?"},          // trailing high surrogate
+            {"\uDC00\uD800", "??"},    // reversed pair
+            {"\uD83D\uDE00x", "\uD83D\uDE00x"} // valid pair is unchanged
+        };
+
+        for (String[] key : keys) {
+            Header[] headers = new Header[] {new RecordHeader(key[0], "value".getBytes())};
+            int offsetDelta = 10;
+            long timestampDelta = 323;
+
+            ByteBufferOutputStream out = new SingleByteBufferOutputStream(1024);
+            int written = DefaultRecord.writeTo(new DataOutputStream(out), offsetDelta, timestampDelta, null, null, headers);
+            ByteBuffer buffer = out.buffer();
+            buffer.flip();
+
+            // the computed size must match the bytes actually written
+            assertEquals(buffer.remaining(), written);
+            assertEquals(buffer.remaining(), DefaultRecord.sizeInBytes(offsetDelta, timestampDelta, null, null, headers));
+
+            DefaultRecord record = DefaultRecord.readFrom(buffer, 37L, 0L, 723, null);
+            assertEquals(1, record.headers().length);
+            assertEquals(key[1], record.headers()[0].key());
+            assertArrayEquals("value".getBytes(), record.headers()[0].value());
+            assertEquals(written, record.sizeInBytes());
+        }
+    }
+
+    @Test
+    public void testHeaderKeyWithUnpairedSurrogateInMemoryRecords() {
+        Header[] headers = new Header[] {new RecordHeader("a\uD800b", "value".getBytes())};
+        MemoryRecords records = MemoryRecords.withRecords(Compression.NONE,
+            new SimpleRecord(15L, "k".getBytes(), "v".getBytes(), headers));
+
+        // the batch must pass validation and the record must read back
+        for (RecordBatch batch : records.batches())
+            batch.ensureValid();
+        try (CloseableIterator<Record> it = records.records()) {
+            Record record = it.next();
+            assertEquals(1, record.headers().length);
+            assertEquals("a?b", record.headers()[0].key());
+            assertFalse(it.hasNext());
         }
     }
 
