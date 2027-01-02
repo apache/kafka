@@ -723,6 +723,9 @@ org.apache.kafka.server.requests.ProduceRequestTest:
 - testProduceWithTimestampTooOld
 - testSimpleProduceRequest
 - testZSTDProduceRequest
+org.apache.kafka.server.requests.StreamsGroupTopologyDescriptionNoPluginRequestTest:
+- testHeartbeatDoesNotSolicitPushAndDescribeReturnsNotStoredWhenNoPluginConfigured
+- testStreamsGroupTopologyDescriptionUpdateReturnsUnsupportedVersionWhenNoPluginConfigured
 org.apache.kafka.server.share.CachedSharePartitionTest:
 - testCachedSharePartitionEqualsAndHashCode
 org.apache.kafka.server.share.dlq.DefaultShareGroupDLQManagerTest:
