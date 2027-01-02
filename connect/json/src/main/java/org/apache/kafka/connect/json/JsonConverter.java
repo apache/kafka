@@ -83,6 +83,9 @@ public class JsonConverter implements Converter, HeaderConverter {
         });
         TO_CONNECT_CONVERTERS.put(Schema.Type.STRING, (schema, value, config) -> value.textValue());
         TO_CONNECT_CONVERTERS.put(Schema.Type.ARRAY, (schema, value, config) -> {
+            if (!value.isArray())
+                throw new DataException("Arrays should be encoded as JSON arrays, but found " + value.getNodeType());
+
             Schema elemSchema = schema == null ? null : schema.valueSchema();
             ArrayList<Object> result = new ArrayList<>();
             for (JsonNode elem : value) {
