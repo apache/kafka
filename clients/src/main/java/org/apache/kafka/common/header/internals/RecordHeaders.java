@@ -22,13 +22,17 @@ import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.utils.internals.AbstractIterator;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 
 public class RecordHeaders implements Headers {
 
-    private final List<Header> headers;
+    private static final List<Header> NO_HEADERS = Collections.emptyList();
+
+    // NO_HEADERS until the first header is added, so that empty headers do not allocate a list.
+    private List<Header> headers = NO_HEADERS;
     private volatile boolean isReadOnly;
 
     public RecordHeaders() {
@@ -36,26 +40,29 @@ public class RecordHeaders implements Headers {
     }
 
     public RecordHeaders(Header[] headers) {
-        this.headers = new ArrayList<>();
-        if (headers != null) {
-            for (Header header : headers) {
-                Objects.requireNonNull(header, "Header cannot be null.");
-                this.headers.add(header);
-            }
+        if (headers == null) {
+            return;
+        }
+        for (Header header : headers) {
+            Objects.requireNonNull(header, "Header cannot be null.");
+            append(header);
         }
     }
 
     public RecordHeaders(Iterable<Header> headers) {
-        //Use efficient copy constructor if possible, fallback to iteration otherwise
         if (headers == null) {
-            this.headers = new ArrayList<>();
-        } else if (headers instanceof RecordHeaders) {
-            this.headers = new ArrayList<>(((RecordHeaders) headers).headers);
+            return;
+        }
+        //Use efficient copy constructor if possible, fallback to iteration otherwise
+        if (headers instanceof RecordHeaders) {
+            List<Header> other = ((RecordHeaders) headers).headers;
+            if (!other.isEmpty()) {
+                this.headers = new ArrayList<>(other);
+            }
         } else {
-            this.headers = new ArrayList<>();
             for (Header header : headers) {
                 Objects.requireNonNull(header, "Header cannot be null.");
-                this.headers.add(header);
+                append(header);
             }
         }
     }
@@ -64,7 +71,7 @@ public class RecordHeaders implements Headers {
     public Headers add(Header header) throws IllegalStateException {
         Objects.requireNonNull(header, "Header cannot be null.");
         canWrite();
-        headers.add(header);
+        append(header);
         return this;
     }
 
@@ -120,6 +127,13 @@ public class RecordHeaders implements Headers {
     @Override
     public Header[] toArray() {
         return headers.isEmpty() ? Record.EMPTY_HEADERS : headers.toArray(new Header[0]);     
+    }
+
+    private void append(Header header) {
+        if (headers == NO_HEADERS) {
+            headers = new ArrayList<>();
+        }
+        headers.add(header);
     }
 
     private void checkKey(String key) {
