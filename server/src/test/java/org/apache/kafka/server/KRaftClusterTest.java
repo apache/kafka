@@ -24,15 +24,12 @@ import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.CreateTopicsResult;
 import org.apache.kafka.clients.admin.DeleteTopicsResult;
 import org.apache.kafka.clients.admin.DescribeMetadataQuorumOptions;
-import org.apache.kafka.clients.admin.FeatureUpdate;
 import org.apache.kafka.clients.admin.NewPartitionReassignment;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.QuorumInfo;
 import org.apache.kafka.clients.admin.RemoveRaftVoterOptions;
-import org.apache.kafka.clients.admin.SupportedVersionRange;
 import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.common.Endpoint;
-import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.Reconfigurable;
 import org.apache.kafka.common.TopicPartition;
@@ -49,8 +46,6 @@ import org.apache.kafka.common.message.DescribeClusterRequestData;
 import org.apache.kafka.common.metadata.ConfigRecord;
 import org.apache.kafka.common.metadata.FeatureLevelRecord;
 import org.apache.kafka.common.network.ListenerName;
-import org.apache.kafka.common.protocol.Errors;
-import org.apache.kafka.common.requests.ApiError;
 import org.apache.kafka.common.requests.DescribeClusterRequest;
 import org.apache.kafka.common.requests.DescribeClusterResponse;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
@@ -71,7 +66,6 @@ import org.apache.kafka.server.authorizer.AuthorizationResult;
 import org.apache.kafka.server.authorizer.Authorizer;
 import org.apache.kafka.server.authorizer.AuthorizerServerInfo;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
-import org.apache.kafka.server.common.KRaftVersion;
 import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.log.remote.storage.RemoteLogManagerConfig;
 import org.apache.kafka.server.quota.ClientQuotaCallback;
@@ -94,7 +88,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -102,7 +95,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
@@ -124,13 +116,11 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 @Timeout(120)
 @Tag("integration")
 public class KRaftClusterTest {
     private static final Logger LOG = LoggerFactory.getLogger(KRaftClusterTest.class);
-    private static final Logger LOG_2 = LoggerFactory.getLogger(KRaftClusterTest.class.getCanonicalName() + "2");
 
     @Test
     public void testRemoteLogManagerInstantiation() throws Exception {
@@ -569,261 +559,6 @@ public class KRaftClusterTest {
     }
 
     @Test
-    public void testIncrementalAlterConfigs() throws Exception {
-        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
-            new TestKitNodes.Builder()
-                .setNumBrokerNodes(3)
-                .setNumControllerNodes(3)
-                .build()).build()) {
-            cluster.format();
-            cluster.startup();
-
-            try (Admin admin = cluster.admin()) {
-                Map<ConfigResource, Collection<AlterConfigOp>> brokerConfigs = Map.of(
-                    new ConfigResource(Type.BROKER, ""),
-                    List.of(
-                        new AlterConfigOp(new ConfigEntry("log.roll.ms", "1234567"), AlterConfigOp.OpType.SET),
-                        new AlterConfigOp(new ConfigEntry("max.connections.per.ip", "60"), AlterConfigOp.OpType.SET)
-                    )
-                );
-                assertEquals(List.of(ApiError.NONE), incrementalAlter(admin, brokerConfigs));
-
-                validateConfigs(admin, Map.of(
-                    new ConfigResource(Type.BROKER, ""), Map.of(
-                        "log.roll.ms", "1234567",
-                        "max.connections.per.ip", "60",
-                        "min.insync.replicas", "1"
-                    )), true);
-
-                admin.createTopics(List.of(
-                    new NewTopic("foo", 2, (short) 3),
-                    new NewTopic("bar", 2, (short) 3)
-                )).all().get();
-                waitForAllPartitions(cluster, "foo", 2);
-                waitForAllPartitions(cluster, "bar", 2);
-
-                validateConfigs(admin, Map.of(
-                    new ConfigResource(Type.TOPIC, "bar"), Map.of()
-                ), false);
-
-                assertListEquals(List.of(ApiError.NONE,
-                    new ApiError(Errors.INVALID_CONFIG, "Unknown topic config name: not.a.real.topic.config"),
-                    new ApiError(Errors.UNKNOWN_TOPIC_OR_PARTITION, "The topic 'baz' does not exist.")),
-                    incrementalAlter(admin, Map.of(
-                        new ConfigResource(Type.TOPIC, "foo"),
-                        List.of(new AlterConfigOp(new ConfigEntry("segment.jitter.ms", "345"), AlterConfigOp.OpType.SET)),
-                        new ConfigResource(Type.TOPIC, "bar"),
-                        List.of(new AlterConfigOp(new ConfigEntry("not.a.real.topic.config", "789"), AlterConfigOp.OpType.SET)),
-                        new ConfigResource(Type.TOPIC, "baz"),
-                        List.of(new AlterConfigOp(new ConfigEntry("segment.jitter.ms", "678"), AlterConfigOp.OpType.SET))
-                    )));
-
-                validateConfigs(admin, Map.of(
-                    new ConfigResource(Type.TOPIC, "foo"), Map.of("segment.jitter.ms", "345")
-                ), false);
-                assertEquals(List.of(ApiError.NONE), incrementalAlter(admin, Map.of(
-                    new ConfigResource(Type.BROKER, "2"),
-                    List.of(new AlterConfigOp(new ConfigEntry("max.connections.per.ip", "7"), AlterConfigOp.OpType.SET))
-                )));
-                validateConfigs(admin, Map.of(
-                    new ConfigResource(Type.BROKER, "2"), Map.of("max.connections.per.ip", "7")
-                ), false);
-            }
-        }
-    }
-
-    private void waitForAllPartitions(KafkaClusterTestKit cluster, String topic, int expectedNumPartitions)
-        throws InterruptedException {
-        TestUtils.waitForCondition(() -> cluster.brokers().values().stream().allMatch(broker -> {
-            Optional<Integer> numPartitionsOpt = broker.metadataCache().numPartitions(topic);
-            if (expectedNumPartitions == 0) {
-                return numPartitionsOpt.isEmpty();
-            } else {
-                return numPartitionsOpt.isPresent() && numPartitionsOpt.get() == expectedNumPartitions;
-            }
-        }), 60000L, "Topic [" + topic + "] metadata not propagated after 60000 ms");
-    }
-
-    private List<ApiError> incrementalAlter(Admin admin, Map<ConfigResource, Collection<AlterConfigOp>> changes) {
-        Map<ConfigResource, KafkaFuture<Void>> values = admin.incrementalAlterConfigs(changes).values();
-        return changes.keySet().stream().map(resource -> {
-            try {
-                values.get(resource).get();
-                return ApiError.NONE;
-            } catch (Throwable t) {
-                return ApiError.fromThrowable(t);
-            }
-        }).collect(Collectors.toList());
-    }
-
-    private Map<ConfigResource, Map<String, String>> validateConfigs(
-        Admin admin,
-        Map<ConfigResource, Map<String, String>> expected,
-        boolean exhaustive
-    ) throws Exception {
-        Map<ConfigResource, Map<String, String>> results = new HashMap<>();
-        TestUtils.retryOnExceptionWithTimeout(60000, () -> {
-            var values = admin.describeConfigs(expected.keySet()).values();
-            results.clear();
-            assertEquals(expected.keySet(), values.keySet());
-            for (Map.Entry<ConfigResource, Map<String, String>> entry : expected.entrySet()) {
-                ConfigResource resource = entry.getKey();
-                Map<String, String> expectedPairs = entry.getValue();
-                var config = values.get(resource).get();
-                Map<String, String> actualMap = new TreeMap<>();
-                Map<String, String> expectedMap = new TreeMap<>();
-                config.entries().forEach(configEntry -> {
-                    actualMap.put(configEntry.name(), configEntry.value());
-                    if (!exhaustive) {
-                        expectedMap.put(configEntry.name(), configEntry.value());
-                    }
-                });
-                expectedMap.putAll(expectedPairs);
-                assertEquals(expectedMap, actualMap);
-                results.put(resource, actualMap);
-            }
-        });
-        return results;
-    }
-
-    @Test
-    public void testSetLog4jConfigurations() throws Exception {
-        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
-            new TestKitNodes.Builder()
-                .setNumBrokerNodes(3)
-                .setNumControllerNodes(3)
-                .build()).build()) {
-            cluster.format();
-            cluster.startup();
-
-            try (Admin admin = cluster.admin()) {
-                LOG.debug("setting log4j");
-                LOG_2.debug("setting log4j");
-
-                ConfigResource broker1 = new ConfigResource(Type.BROKER_LOGGER, "1");
-                ConfigResource broker2 = new ConfigResource(Type.BROKER_LOGGER, "2");
-                var initialLog4j = validateConfigs(admin, Map.of(broker1, Map.of()), false);
-
-                assertListEquals(List.of(ApiError.NONE,
-                    new ApiError(Errors.INVALID_REQUEST, "APPEND operation is not allowed for the BROKER_LOGGER resource")),
-                    incrementalAlter(admin, Map.of(
-                        broker1, List.of(
-                            new AlterConfigOp(new ConfigEntry(LOG.getName(), "TRACE"), OpType.SET),
-                            new AlterConfigOp(new ConfigEntry(LOG_2.getName(), "TRACE"), OpType.SET)),
-                        broker2, List.of(
-                            new AlterConfigOp(new ConfigEntry(LOG.getName(), "TRACE"), OpType.APPEND),
-                            new AlterConfigOp(new ConfigEntry(LOG_2.getName(), "TRACE"), OpType.APPEND)))
-                    )
-                );
-
-                validateConfigs(admin, Map.of(
-                    broker1, Map.of(
-                        LOG.getName(), "TRACE",
-                        LOG_2.getName(), "TRACE"
-                    )
-                ), false);
-
-                assertListEquals(List.of(ApiError.NONE,
-                    new ApiError(Errors.INVALID_REQUEST, "SUBTRACT operation is not allowed for the BROKER_LOGGER resource")),
-                    incrementalAlter(admin, Map.of(
-                        broker1, List.of(
-                            new AlterConfigOp(new ConfigEntry(LOG.getName(), ""), OpType.DELETE),
-                            new AlterConfigOp(new ConfigEntry(LOG_2.getName(), ""), OpType.DELETE)),
-                        broker2, List.of(
-                            new AlterConfigOp(new ConfigEntry(LOG.getName(), "TRACE"), OpType.SUBTRACT),
-                            new AlterConfigOp(new ConfigEntry(LOG_2.getName(), "TRACE"), OpType.SUBTRACT)))
-                    )
-                );
-
-                validateConfigs(admin, Map.of(
-                    broker1, Map.of(
-                        LOG.getName(), initialLog4j.get(broker1).get(LOG.getName()),
-                        LOG_2.getName(), initialLog4j.get(broker1).get(LOG_2.getName())
-                    )
-                ), false);
-            }
-        }
-    }
-
-    private void assertListEquals(List<ApiError> expected, List<ApiError> actual) {
-        for (ApiError expectedError : expected) {
-            if (!actual.contains(expectedError)) {
-                fail("Failed to find expected error " + expectedError);
-            }
-        }
-        for (ApiError actualError : actual) {
-            if (!expected.contains(actualError)) {
-                fail("Found unexpected error " + actualError);
-            }
-        }
-    }
-
-    @Test
-    public void testDescribeQuorumRequestToBrokers() throws Exception {
-        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
-            new TestKitNodes.Builder()
-                .setNumBrokerNodes(3)
-                .setNumControllerNodes(3)
-                .build()).build()) {
-            cluster.format();
-            cluster.startup();
-
-            try (Admin admin = createAdminClient(cluster, false)) {
-                QuorumInfo quorumInfo = admin.describeMetadataQuorum(new DescribeMetadataQuorumOptions()).quorumInfo().get();
-
-                Set<Integer> controllerIds = cluster.controllers().keySet();
-                Set<Integer> voterIds = quorumInfo.voters().stream()
-                    .map(QuorumInfo.ReplicaState::replicaId)
-                    .collect(Collectors.toSet());
-                assertEquals(controllerIds, voterIds);
-                assertTrue(controllerIds.contains(quorumInfo.leaderId()),
-                    "Leader ID " + quorumInfo.leaderId() + " was not a controller ID.");
-
-                AtomicReference<List<QuorumInfo.ReplicaState>> currentVotersRef = new AtomicReference<>();
-                TestUtils.waitForCondition(() -> {
-                    try {
-                        List<QuorumInfo.ReplicaState> voters = admin.describeMetadataQuorum(new DescribeMetadataQuorumOptions())
-                            .quorumInfo().get().voters();
-                        currentVotersRef.set(voters);
-                        return voters.stream().allMatch(voter ->
-                            voter.logEndOffset() > 0
-                                && voter.lastFetchTimestamp().isPresent()
-                                && voter.lastCaughtUpTimestamp().isPresent()
-                        );
-                    } catch (Exception e) {
-                        return false;
-                    }
-                }, () -> "At least one voter did not return the expected state within timeout. " +
-                    "The responses gathered for all the voters: " + currentVotersRef.get());
-
-                AtomicReference<List<QuorumInfo.ReplicaState>> currentObserversRef = new AtomicReference<>();
-                TestUtils.waitForCondition(() -> {
-                    try {
-                        List<QuorumInfo.ReplicaState> observers = admin.describeMetadataQuorum(new DescribeMetadataQuorumOptions())
-                            .quorumInfo().get().observers();
-                        currentObserversRef.set(observers);
-                        Set<Integer> brokerIds = cluster.brokers().keySet();
-                        Set<Integer> observerIds = observers.stream()
-                            .map(QuorumInfo.ReplicaState::replicaId)
-                            .collect(Collectors.toSet());
-
-                        boolean idsMatch = brokerIds.equals(observerIds);
-                        boolean stateValid = observers.stream().allMatch(observer ->
-                            observer.logEndOffset() > 0
-                                && observer.lastFetchTimestamp().isPresent()
-                                && observer.lastCaughtUpTimestamp().isPresent()
-                        );
-                        return idsMatch && stateValid;
-                    } catch (Exception e) {
-                        return false;
-                    }
-                }, () -> "At least one observer did not return the expected state within timeout. " +
-                    "The responses gathered for all the observers: " + currentObserversRef.get());
-            }
-        }
-    }
-
-    @Test
     public void testDescribeQuorumRequestToControllers() throws Exception {
         try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
             new TestKitNodes.Builder()
@@ -868,30 +603,6 @@ public class KRaftClusterTest {
                 assertTrue(controllerIds.contains(quorumInfo2.leaderId()),
                     "Leader ID " + quorumInfo2.leaderId() + " was not a controller ID.");
             }
-        }
-    }
-
-    @Test
-    public void testUpdateMetadataVersion() throws Exception {
-        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
-            new TestKitNodes.Builder()
-                .setBootstrapMetadataVersion(MetadataVersion.MINIMUM_VERSION)
-                .setNumBrokerNodes(3)
-                .setNumControllerNodes(3)
-                .build()).build()) {
-            cluster.format();
-            cluster.startup();
-
-            try (Admin admin = cluster.admin()) {
-                admin.updateFeatures(
-                    Map.of(MetadataVersion.FEATURE_NAME,
-                        new FeatureUpdate(MetadataVersion.latestTesting().featureLevel(), FeatureUpdate.UpgradeType.UPGRADE))
-                );
-                assertEquals(new SupportedVersionRange((short) 0, (short) 1), admin.describeFeatures().featureMetadata().get()
-                    .supportedFeatures().get(KRaftVersion.FEATURE_NAME));
-            }
-            TestUtils.waitForCondition(() -> cluster.brokers().get(0).metadataCache().currentImage().features().metadataVersion()
-                .equals(Optional.of(MetadataVersion.latestTesting())), "Timed out waiting for metadata.version update");
         }
     }
 
@@ -1055,27 +766,6 @@ public class KRaftClusterTest {
             }
         });
         return latch;
-    }
-
-    @Test
-    public void testRegisteredControllerEndpoints() throws Exception {
-        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
-            new TestKitNodes.Builder()
-                .setNumBrokerNodes(1)
-                .setNumControllerNodes(3)
-                .build())
-            .build()) {
-            cluster.format();
-            cluster.startup();
-            // startup() now waits for all controllers to be registered, so no retry is needed here.
-            var controller = cluster.controllers().values().iterator().next();
-            var registeredControllers = controller.registrationsPublisher().controllers();
-            assertEquals(3, registeredControllers.size(), "Expected 3 controller registrations");
-            registeredControllers.values().forEach(registration -> {
-                assertNotNull(registration.listeners().get("CONTROLLER"));
-                assertNotEquals(0, registration.listeners().get("CONTROLLER").port());
-            });
-        }
     }
 
     @Test

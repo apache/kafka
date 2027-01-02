@@ -16,18 +16,9 @@
  */
 package org.apache.kafka.common.test;
 
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.OutputStreamWriter;
-import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.stream.Collectors;
-
-import javax.security.auth.login.Configuration;
 
 public class JaasUtils {
     public static JaasModule plainLoginModule(String username, String password, boolean debug, Map<String, String> validUsers) {
@@ -53,36 +44,13 @@ public class JaasUtils {
         }
     }
 
-    public record JaasSection(String contextName, List<JaasModule> modules) {
-        @Override
-        public String toString() {
-            return String.format(
-                "%s {%n  %s%n};%n",
-                contextName,
-                modules.stream().map(Object::toString).collect(Collectors.joining("\n  "))
-            );
-        }
-    }
-
-    public static final String KAFKA_SERVER_CONTEXT_NAME = "KafkaServer";
-
     public static final String KAFKA_PLAIN_USER1 = "plain-user1";
     public static final String KAFKA_PLAIN_USER1_PASSWORD = "plain-user1-secret";
     public static final String KAFKA_PLAIN_ADMIN = "plain-admin";
     public static final String KAFKA_PLAIN_ADMIN_PASSWORD = "plain-admin-secret";
 
-    public static File writeJaasContextsToFile(Set<JaasSection> jaasSections) throws IOException {
-        File jaasFile = org.apache.kafka.test.TestUtils.tempFile();
-        try (FileOutputStream fileStream = new FileOutputStream(jaasFile);
-             OutputStreamWriter writer = new OutputStreamWriter(fileStream, StandardCharsets.UTF_8)) {
-            writer.write(String.join("", jaasSections.stream().map(Object::toString).toArray(String[]::new)));
-        }
-        return jaasFile;
-    }
-
-    public static void refreshJavaLoginConfigParam(File file) {
-        System.setProperty(org.apache.kafka.common.security.JaasUtils.JAVA_LOGIN_CONFIG_PARAM, file.getAbsolutePath());
-        // This will cause a reload of the Configuration singleton when `getConfiguration` is called
-        Configuration.setConfiguration(null);
-    }
+    static final String PLAIN_SERVER_JAAS_CONFIG = plainLoginModule(
+        KAFKA_PLAIN_ADMIN, KAFKA_PLAIN_ADMIN_PASSWORD, true,
+        Map.of(KAFKA_PLAIN_USER1, KAFKA_PLAIN_USER1_PASSWORD, KAFKA_PLAIN_ADMIN, KAFKA_PLAIN_ADMIN_PASSWORD)
+    ).toString();
 }

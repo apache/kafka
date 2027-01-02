@@ -285,6 +285,7 @@ public class DefaultStateUpdater implements StateUpdater {
             }
         }
 
+        @SuppressWarnings("removal")
         private void maybeGetClientInstanceIds() {
             if (fetchDeadlineClientInstanceId != -1) {
                 if (!clientInstanceIdFuture.isDone()) {

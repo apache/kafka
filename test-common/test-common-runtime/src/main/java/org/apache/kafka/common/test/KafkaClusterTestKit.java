@@ -28,6 +28,9 @@ import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.config.AbstractConfig;
+import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.config.ConfigTransformer;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.common.metadata.FeatureLevelRecord;
@@ -51,6 +54,7 @@ import org.apache.kafka.raft.QuorumConfig;
 import org.apache.kafka.server.KafkaRaftManager;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
 import org.apache.kafka.server.common.MetadataVersion;
+import org.apache.kafka.server.config.AbstractKafkaConfig;
 import org.apache.kafka.server.config.ServerConfigs;
 import org.apache.kafka.server.fault.FaultHandler;
 import org.apache.kafka.storage.internals.log.CleanerConfig;
@@ -71,7 +75,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -235,6 +238,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
             if (controllerNode != null) {
                 props.putAll(controllerNode.propertyOverrides());
             }
+            maybeSetPlainJaasConfig(props);
             props.putIfAbsent(ServerConfigs.UNSTABLE_FEATURE_VERSIONS_ENABLE_CONFIG, "true");
             props.putIfAbsent(ServerConfigs.UNSTABLE_API_VERSIONS_ENABLE_CONFIG, "true");
             return new KafkaConfig(props, false);
@@ -278,41 +282,32 @@ public class KafkaClusterTestKit implements AutoCloseable {
             return false;
         }
 
-        private Optional<File> maybeSetupJaasFile() throws Exception {
-            if ((brokerSecurityProtocol.equals(SecurityProtocol.SASL_PLAINTEXT.name) ||
-                    brokerSecurityProtocol.equals(SecurityProtocol.SASL_SSL.name)) &&
-                    isPlainSaslMechanism(configProps)) {
-                File file = JaasUtils.writeJaasContextsToFile(Set.of(
-                    new JaasUtils.JaasSection(JaasUtils.KAFKA_SERVER_CONTEXT_NAME,
-                        List.of(
-                            JaasUtils.plainLoginModule(
-                                JaasUtils.KAFKA_PLAIN_ADMIN,
-                                JaasUtils.KAFKA_PLAIN_ADMIN_PASSWORD,
-                                true,
-                                Map.of(
-                                    JaasUtils.KAFKA_PLAIN_USER1, JaasUtils.KAFKA_PLAIN_USER1_PASSWORD,
-                                    JaasUtils.KAFKA_PLAIN_ADMIN, JaasUtils.KAFKA_PLAIN_ADMIN_PASSWORD)
-                            )
-                        )
-                    )
-                ));
-                JaasUtils.refreshJavaLoginConfigParam(file);
-                return Optional.of(file);
+        private static void maybeSetPlainJaasConfig(Map<String, Object> props) {
+            String key = SocketServerConfigs.LISTENER_SECURITY_PROTOCOL_MAP_CONFIG;
+            String protocols = (String) ConfigDef.parseType(key, props.get(key), ConfigDef.Type.STRING);
+            if (protocols != null && ConfigTransformer.DEFAULT_PATTERN.matcher(protocols).find()) {
+                // Use the same resolved mapping for JAAS defaults and the node's KafkaConfig.
+                var resolved = new AbstractConfig(new ConfigDef(), Map.of(key, protocols), props, false);
+                protocols = resolved.originalsStrings().get(key);
+                props.put(key, protocols);
             }
-            return Optional.empty();
+            // Include listeners used only for outbound connections, such as the controller listener on a broker.
+            AbstractKafkaConfig.getMap(key, protocols).forEach((name, protocol) -> {
+                if (SecurityProtocol.SASL_PLAINTEXT.name.equalsIgnoreCase(protocol) ||
+                    SecurityProtocol.SASL_SSL.name.equalsIgnoreCase(protocol)) {
+                    String prefix = ListenerName.normalised(name).saslMechanismConfigPrefix("PLAIN");
+                    props.putIfAbsent(prefix + SaslConfigs.SASL_JAAS_CONFIG, JaasUtils.PLAIN_SERVER_JAAS_CONFIG);
+                }
+            });
         }
 
         public KafkaClusterTestKit build() throws Exception {
             Map<Integer, ControllerServer> controllers = new HashMap<>();
             Map<Integer, BrokerServer> brokers = new HashMap<>();
             Map<Integer, SharedServer> jointServers = new HashMap<>();
-            Optional<File> jaasFile = maybeSetupJaasFile();
             SslManager sslManager = new SslManager();
             Map<String, Object> sslConfig = sslManager.createSslConfig();
             AutoCloseable cleanup = () -> {
-                if (jaasFile.isPresent()) {
-                    Utils.delete(jaasFile.get());
-                }
                 sslManager.close();
                 nodes.deleteTemporaryBaseDirectory();
             };
@@ -608,67 +603,6 @@ public class KafkaClusterTestKit implements AutoCloseable {
     }
 
     /**
-     * Stops and restarts the brokers with swapped client listener ports. This simulates a network routing
-     * anomaly, such as a misconfigured proxy. Clients should rebootstrap, reconnect and continue working.
-     *
-     * @param nodeId1       The ID of the first broker.
-     * @param nodeId2       The ID of the second broker.
-     */
-    public void restartBrokersWithSwappedClientListenerPorts(int nodeId1, int nodeId2) throws IOException {
-        if (nodeId1 == nodeId2) {
-            throw new IllegalArgumentException("Broker IDs must not be equal");
-        }
-        BrokerServer broker1 = brokers.get(nodeId1);
-        if (broker1 == null) {
-            throw new IllegalArgumentException("Unknown broker ID " + nodeId1);
-        }
-        BrokerServer broker2 = brokers.get(nodeId2);
-        if (broker2 == null) {
-            throw new IllegalArgumentException("Unknown broker ID " + nodeId2);
-        }
-
-        String brokerListener = nodes.brokerListenerName().value();
-        int brokerPort1 = broker1.boundPort(ListenerName.normalised(brokerListener));
-        int brokerPort2 = broker2.boundPort(ListenerName.normalised(brokerListener));
-
-        broker1.shutdown();
-        broker2.shutdown();
-
-        socketFactoryManager.swapPortsForListener(nodeId1, nodeId2, brokerListener, brokerPort1, brokerPort2);
-
-        SharedServer sharedServer1 = new SharedServer(
-            broker1.config(),
-            broker1.sharedServer().metaPropsEnsemble(),
-            Time.SYSTEM,
-            new Metrics(),
-            CompletableFuture.completedFuture(
-                QuorumConfig.parseVoterConnections(broker1.config().quorumConfig().voters())),
-            QuorumConfig.parseBootstrapServers(broker1.config().quorumConfig().bootstrapServers()),
-            faultHandlerFactory,
-            socketFactoryManager.getOrCreateSocketFactory(nodeId1)
-        );
-        broker1 = new BrokerServer(sharedServer1);
-        brokers.put(nodeId1, broker1);
-
-        SharedServer sharedServer2 = new SharedServer(
-            broker2.config(),
-            broker2.sharedServer().metaPropsEnsemble(),
-            Time.SYSTEM,
-            new Metrics(),
-            CompletableFuture.completedFuture(
-                QuorumConfig.parseVoterConnections(broker2.config().quorumConfig().voters())),
-            QuorumConfig.parseBootstrapServers(broker2.config().quorumConfig().bootstrapServers()),
-            faultHandlerFactory,
-            socketFactoryManager.getOrCreateSocketFactory(nodeId2)
-        );
-        broker2 = new BrokerServer(sharedServer2);
-        brokers.put(nodeId2, broker2);
-
-        broker1.startup();
-        broker2.startup();
-    }
-
-    /**
      * Shuts down the given broker (if it isn't already) and starts it back up with a possibly
      * modified static configuration. This allows tests to change read-only configs, such as
      * {@code log.dirs}, which can only be applied when the broker process (re)starts.
@@ -676,7 +610,9 @@ public class KafkaClusterTestKit implements AutoCloseable {
      * The broker keeps its identity (node ID, cluster metadata, bound ports): a new
      * {@link SharedServer}/{@link BrokerServer} pair is created from the previous broker's
      * {@link MetaPropertiesEnsemble} and socket factory, but with a {@link KafkaConfig} derived
-     * from the previous one with {@code propOverrides} applied on top.
+     * from the previous one with {@code propOverrides} applied on top. A listener moves to a
+     * different port only if {@code propOverrides} sets a non-zero port for it. An override of
+     * {@code listeners} replaces the whole value, so it must list every listener of the broker.
      *
      * @param nodeId         The ID of the broker to restart.
      * @param propOverrides  Configs to override in the broker's static configuration.
@@ -694,6 +630,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
             broker.awaitShutdown();
             var props = new HashMap<>(broker.config().originals());
             props.putAll(propOverrides);
+            Builder.maybeSetPlainJaasConfig(props);
             var newConfig = new KafkaConfig(props, false);
             var sharedServer = new SharedServer(
                 newConfig,
