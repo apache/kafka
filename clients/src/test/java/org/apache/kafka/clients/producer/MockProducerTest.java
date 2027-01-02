@@ -37,6 +37,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 
@@ -759,6 +760,25 @@ public class MockProducerTest {
             assertEquals(0, metadata.partition());
             assertEquals(List.of(record), producer.history());
         }
+    }
+
+    @Test
+    public void testSendIsThreadSafeWithTransactions() throws Exception {
+        buildMockProducer(true);
+        producer.initTransactions();
+
+        var numRecords = 50_000;
+        var sends = CompletableFuture.runAsync(() -> {
+            for (int i = 0; i < numRecords; i++)
+                producer.send(record1);
+        });
+        while (!sends.isDone()) {
+            producer.beginTransaction();
+            producer.commitTransaction();
+        }
+        sends.get();
+
+        assertEquals(numRecords, producer.history().size());
     }
 
     private boolean isError(Future<?> future) {
