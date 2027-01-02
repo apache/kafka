@@ -37,6 +37,8 @@ import org.apache.kafka.common.requests.ListOffsetsResponse;
 import org.apache.kafka.common.utils.internals.LogContext;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -223,10 +225,10 @@ public final class ListOffsetsHandlerTest {
         assertResult(result, completed, emptyMap(), emptyList(), retriable);
     }
 
-    @Test
-    public void testHandleLookupRetriablePartitionInvalidMetadataResponse() {
+    @ParameterizedTest
+    @EnumSource(value = Errors.class, names = {"NOT_LEADER_OR_FOLLOWER", "UNKNOWN_TOPIC_ID"})
+    public void testHandleLookupRetriablePartitionInvalidMetadataResponse(Errors error) {
         TopicPartition errorPartition = t0p0;
-        Errors error = Errors.NOT_LEADER_OR_FOLLOWER;
         Map<TopicPartition, Short> errorsByPartition = new HashMap<>();
         errorsByPartition.put(errorPartition, error.code());
 
