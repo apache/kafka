@@ -36413,6 +36413,132 @@ public class GroupMetadataManagerTest {
     }
 
     @Test
+    public void testReplayStreamsGroupMemberMetadataWithCompaction() {
+        String groupId = "fooup";
+        String memberIdA = "memberIdA";
+        String memberIdB = "memberIdB";
+        String processIdA = "processIdA";
+        String processIdB = "processIdB";
+        String subtopologyId = "subtopologyId";
+
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder().build();
+        // Initialize members with process IDs.
+        context.replay(StreamsCoordinatorRecordHelpers.newStreamsGroupMemberRecord(groupId,
+            streamsGroupMemberBuilderWithDefaults(memberIdA)
+                .setProcessId(processIdA)
+                .build()));
+        context.replay(StreamsCoordinatorRecordHelpers.newStreamsGroupMemberRecord(groupId,
+            streamsGroupMemberBuilderWithDefaults(memberIdB)
+                .setProcessId(processIdB)
+                .build()));
+
+        // 1. Member A is assigned task 0 at epoch 11.
+        context.replay(StreamsCoordinatorRecordHelpers.newStreamsGroupCurrentAssignmentRecord(groupId,
+            streamsGroupMemberBuilderWithDefaults(memberIdA)
+                .setState(org.apache.kafka.coordinator.group.streams.MemberState.STABLE)
+                .setMemberEpoch(11)
+                .setPreviousMemberEpoch(10)
+                .setAssignedTasks(TaskAssignmentTestUtil.mkTasksTupleWithEpochs(TaskRole.ACTIVE,
+                    TaskAssignmentTestUtil.mkTasksWithEpochs(subtopologyId, Map.of(0, 11))))
+                .build()));
+
+        // 2. Member A's unassignment record for task 0 is missed because the log cleaner replaced the segment.
+
+        // 3. Member B is assigned task 0 at epoch 12.
+        context.replay(StreamsCoordinatorRecordHelpers.newStreamsGroupCurrentAssignmentRecord(groupId,
+            streamsGroupMemberBuilderWithDefaults(memberIdB)
+                .setMemberEpoch(12)
+                .setPreviousMemberEpoch(11)
+                .setAssignedTasks(TaskAssignmentTestUtil.mkTasksTupleWithEpochs(TaskRole.ACTIVE,
+                    TaskAssignmentTestUtil.mkTasksWithEpochs(subtopologyId, Map.of(0, 12))))
+                .build()));
+
+        // 4. Member A's metadata record is replayed before its next assignment record.
+        // This must not replace task 0's owner with member A's stale epoch 11 assignment.
+        context.replay(StreamsCoordinatorRecordHelpers.newStreamsGroupMemberRecord(groupId,
+            streamsGroupMemberBuilderWithDefaults(memberIdA)
+                .setProcessId(processIdA)
+                .setRackId("rack-a")
+                .build()));
+
+        // 5. Member A's next assignment record drops task 0 and assigns task 1 at epoch 13.
+        // Task 0 must remain owned by member B's process.
+        context.replay(StreamsCoordinatorRecordHelpers.newStreamsGroupCurrentAssignmentRecord(groupId,
+            streamsGroupMemberBuilderWithDefaults(memberIdA)
+                .setMemberEpoch(13)
+                .setPreviousMemberEpoch(12)
+                .setAssignedTasks(TaskAssignmentTestUtil.mkTasksTupleWithEpochs(TaskRole.ACTIVE,
+                    TaskAssignmentTestUtil.mkTasksWithEpochs(subtopologyId, Map.of(1, 13))))
+                .build()));
+
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+        assertEquals(processIdB, group.currentActiveTaskProcessId(subtopologyId, 0));
+        assertEquals(processIdA, group.currentActiveTaskProcessId(subtopologyId, 1));
+    }
+
+    @Test
+    public void testReplayStreamsGroupMemberMetadataWithCompactionSameProcessId() {
+        String groupId = "fooup";
+        String memberIdA = "memberIdA";
+        String memberIdB = "memberIdB";
+        String processIdA = "processIdA";
+        String subtopologyId = "subtopologyId";
+
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder().build();
+        // Initialize two members sharing the same process ID.
+        context.replay(StreamsCoordinatorRecordHelpers.newStreamsGroupMemberRecord(groupId,
+            streamsGroupMemberBuilderWithDefaults(memberIdA)
+                .setProcessId(processIdA)
+                .build()));
+        context.replay(StreamsCoordinatorRecordHelpers.newStreamsGroupMemberRecord(groupId,
+            streamsGroupMemberBuilderWithDefaults(memberIdB)
+                .setProcessId(processIdA)
+                .build()));
+
+        // 1. Member A is assigned task 0 at epoch 11.
+        context.replay(StreamsCoordinatorRecordHelpers.newStreamsGroupCurrentAssignmentRecord(groupId,
+            streamsGroupMemberBuilderWithDefaults(memberIdA)
+                .setState(org.apache.kafka.coordinator.group.streams.MemberState.STABLE)
+                .setMemberEpoch(11)
+                .setPreviousMemberEpoch(10)
+                .setAssignedTasks(TaskAssignmentTestUtil.mkTasksTupleWithEpochs(TaskRole.ACTIVE,
+                    TaskAssignmentTestUtil.mkTasksWithEpochs(subtopologyId, Map.of(0, 11))))
+                .build()));
+
+        // 2. Member A's unassignment record for task 0 is missed because the log cleaner replaced the segment.
+
+        // 3. Member B (same process ID) is assigned task 0 at epoch 12.
+        context.replay(StreamsCoordinatorRecordHelpers.newStreamsGroupCurrentAssignmentRecord(groupId,
+            streamsGroupMemberBuilderWithDefaults(memberIdB)
+                .setMemberEpoch(12)
+                .setPreviousMemberEpoch(11)
+                .setAssignedTasks(TaskAssignmentTestUtil.mkTasksTupleWithEpochs(TaskRole.ACTIVE,
+                    TaskAssignmentTestUtil.mkTasksWithEpochs(subtopologyId, Map.of(0, 12))))
+                .build()));
+
+        // 4. Member A's metadata record is replayed before its next assignment record.
+        context.replay(StreamsCoordinatorRecordHelpers.newStreamsGroupMemberRecord(groupId,
+            streamsGroupMemberBuilderWithDefaults(memberIdA)
+                .setProcessId(processIdA)
+                .setRackId("rack-a")
+                .build()));
+
+        // 5. Member A's next assignment record drops task 0 and assigns task 1 at epoch 13.
+        // Removing task 0 at stale epoch 11 must not clear member B's epoch 12 ownership.
+        context.replay(StreamsCoordinatorRecordHelpers.newStreamsGroupCurrentAssignmentRecord(groupId,
+            streamsGroupMemberBuilderWithDefaults(memberIdA)
+                .setMemberEpoch(13)
+                .setPreviousMemberEpoch(12)
+                .setAssignedTasks(TaskAssignmentTestUtil.mkTasksTupleWithEpochs(TaskRole.ACTIVE,
+                    TaskAssignmentTestUtil.mkTasksWithEpochs(subtopologyId, Map.of(1, 13))))
+                .build()));
+
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+        assertEquals(processIdA, group.currentActiveTaskProcessId(subtopologyId, 0));
+        assertEquals(processIdA, group.currentActiveTaskProcessId(subtopologyId, 1));
+    }
+
+    @Test
     public void testReplayStreamsGroupCurrentMemberAssignmentUnownedTopologyWithCompaction() {
         String groupId = "fooup";
         String memberIdA = "memberIdA";

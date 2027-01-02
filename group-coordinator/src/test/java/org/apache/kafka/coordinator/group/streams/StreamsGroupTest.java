@@ -56,6 +56,7 @@ import org.apache.kafka.timeline.SnapshotRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -703,17 +704,90 @@ public class StreamsGroupTest {
             .setProcessId("process2")
             .setAssignedTasks(
                 new TasksTupleWithEpochs(
-                    mkTasksPerSubtopologyWithCommonEpoch(9, mkTasks(fooSubtopologyId, 1)),
+                    mkTasksPerSubtopologyWithCommonEpoch(11, mkTasks(fooSubtopologyId, 1)),
                     Map.of(),
                     Map.of()
                 )
             )
             .build();
 
-        // We allow m2 to acquire foo-1 despite the fact that m1 has ownership because the processId is different.
+        // m2 can acquire foo-1 because its assignment epoch (11) is higher than m1's (10).
         streamsGroup.updateMember(m2);
-
         assertEquals("process2", streamsGroup.currentActiveTaskProcessId(fooSubtopologyId, 1));
+
+        // m3 with a smaller epoch (10) must not overwrite m2's ownership.
+        StreamsGroupMember m3 = new StreamsGroupMember.Builder("m3")
+            .setProcessId("process3")
+            .setAssignedTasks(
+                new TasksTupleWithEpochs(
+                    mkTasksPerSubtopologyWithCommonEpoch(10, mkTasks(fooSubtopologyId, 1)),
+                    Map.of(),
+                    Map.of()
+                )
+            )
+            .build();
+        streamsGroup.updateMember(m3);
+        assertEquals("process2", streamsGroup.currentActiveTaskProcessId(fooSubtopologyId, 1));
+
+        // m4 with an equal epoch (11) must not overwrite m2's ownership.
+        StreamsGroupMember m4 = new StreamsGroupMember.Builder("m4")
+            .setProcessId("process4")
+            .setAssignedTasks(
+                new TasksTupleWithEpochs(
+                    mkTasksPerSubtopologyWithCommonEpoch(11, mkTasks(fooSubtopologyId, 1)),
+                    Map.of(),
+                    Map.of()
+                )
+            )
+            .build();
+        streamsGroup.updateMember(m4);
+        assertEquals("process2", streamsGroup.currentActiveTaskProcessId(fooSubtopologyId, 1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"process2", "process1"})
+    public void testUpdatingOrRemovingStaleMemberDoesNotAffectNewerOwner(String newOwnerProcessId) {
+        String fooSubtopologyId = "foo-sub";
+        StreamsGroup streamsGroup = createStreamsGroup("foo");
+
+        StreamsGroupMember m1 = new StreamsGroupMember.Builder("m1")
+            .setProcessId("process1")
+            .setAssignedTasks(
+                new TasksTupleWithEpochs(
+                    mkTasksPerSubtopologyWithCommonEpoch(10, mkTasks(fooSubtopologyId, 1)),
+                    Map.of(),
+                    Map.of()
+                )
+            )
+            .build();
+        streamsGroup.updateMember(m1);
+
+        StreamsGroupMember m2 = new StreamsGroupMember.Builder("m2")
+            .setProcessId(newOwnerProcessId)
+            .setAssignedTasks(
+                new TasksTupleWithEpochs(
+                    mkTasksPerSubtopologyWithCommonEpoch(11, mkTasks(fooSubtopologyId, 1)),
+                    Map.of(),
+                    Map.of()
+                )
+            )
+            .build();
+        streamsGroup.updateMember(m2);
+        assertEquals(newOwnerProcessId, streamsGroup.currentActiveTaskProcessId(fooSubtopologyId, 1));
+
+        // Updating m1's metadata (same stale task at epoch 10) must not overwrite m2's ownership.
+        StreamsGroupMember m1MetadataUpdated = new StreamsGroupMember.Builder(m1)
+            .setRackId("rack-a")
+            .build();
+        streamsGroup.updateMember(m1MetadataUpdated);
+        assertEquals(newOwnerProcessId, streamsGroup.currentActiveTaskProcessId(fooSubtopologyId, 1));
+
+        // Removing m1's stale task at epoch 10 must not clear m2's ownership at epoch 11.
+        StreamsGroupMember m1Unassigned = new StreamsGroupMember.Builder(m1MetadataUpdated)
+            .setAssignedTasks(TasksTupleWithEpochs.EMPTY)
+            .build();
+        streamsGroup.updateMember(m1Unassigned);
+        assertEquals(newOwnerProcessId, streamsGroup.currentActiveTaskProcessId(fooSubtopologyId, 1));
     }
 
 
@@ -736,13 +810,26 @@ public class StreamsGroupTest {
 
         streamsGroup.updateMember(m1);
 
-        // Removing with incorrect process id should do nothing. 
+        // Removing with incorrect process id should do nothing.
         // A debug message is logged, no exception is thrown.
         streamsGroup.removeTaskProcessIds(
             TaskAssignmentTestUtil.mkTasksTupleWithCommonEpoch(taskRole, 9, mkTasks(fooSubtopologyId, 1)),
             "process1"
         );
         if (taskRole == TaskRole.ACTIVE) {
+            assertEquals("process", streamsGroup.currentActiveTaskProcessId(fooSubtopologyId, 1));
+
+            // Removing with the same process id but a different epoch should also do nothing.
+            streamsGroup.removeTaskProcessIds(
+                TaskAssignmentTestUtil.mkTasksTupleWithCommonEpoch(taskRole, 9, mkTasks(fooSubtopologyId, 1)),
+                "process"
+            );
+            assertEquals("process", streamsGroup.currentActiveTaskProcessId(fooSubtopologyId, 1));
+
+            streamsGroup.removeTaskProcessIds(
+                TaskAssignmentTestUtil.mkTasksTupleWithCommonEpoch(taskRole, 11, mkTasks(fooSubtopologyId, 1)),
+                "process"
+            );
             assertEquals("process", streamsGroup.currentActiveTaskProcessId(fooSubtopologyId, 1));
         }
     }
@@ -833,16 +920,36 @@ public class StreamsGroupTest {
             "process"
         );
 
-        // We allow replacing with a different process id.
+        // Replacing with a higher epoch succeeds.
+        streamsGroup.addTaskProcessId(
+            new TasksTupleWithEpochs(
+                mkTasksPerSubtopologyWithCommonEpoch(11, mkTasks(fooSubtopologyId, 1)),
+                mkTasksPerSubtopology(mkTasks(fooSubtopologyId, 2)),
+                mkTasksPerSubtopology(mkTasks(fooSubtopologyId, 3))
+            ),
+            "process2"
+        );
+        assertEquals("process2", streamsGroup.currentActiveTaskProcessId(fooSubtopologyId, 1));
+
+        // Replacing with a smaller or equal epoch is ignored.
         streamsGroup.addTaskProcessId(
             new TasksTupleWithEpochs(
                 mkTasksPerSubtopologyWithCommonEpoch(10, mkTasks(fooSubtopologyId, 1)),
                 mkTasksPerSubtopology(mkTasks(fooSubtopologyId, 2)),
                 mkTasksPerSubtopology(mkTasks(fooSubtopologyId, 3))
             ),
-            "process2"
+            "process3"
         );
+        assertEquals("process2", streamsGroup.currentActiveTaskProcessId(fooSubtopologyId, 1));
 
+        streamsGroup.addTaskProcessId(
+            new TasksTupleWithEpochs(
+                mkTasksPerSubtopologyWithCommonEpoch(11, mkTasks(fooSubtopologyId, 1)),
+                mkTasksPerSubtopology(mkTasks(fooSubtopologyId, 2)),
+                mkTasksPerSubtopology(mkTasks(fooSubtopologyId, 3))
+            ),
+            "process4"
+        );
         assertEquals("process2", streamsGroup.currentActiveTaskProcessId(fooSubtopologyId, 1));
     }
 
