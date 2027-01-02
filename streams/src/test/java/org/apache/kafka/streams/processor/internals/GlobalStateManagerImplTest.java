@@ -745,6 +745,63 @@ public class GlobalStateManagerImplTest {
     }
 
     @Test
+    public void shouldAddNewPartitionsAndCheckpointTheirOffsets() throws IOException {
+        final TopicPartition newPartition = new TopicPartition(t1.topic(), 2);
+        initializeConsumer(0, 0, t1, t2, t3, t4, t5);
+        processorContext.setStateManger(stateManager);
+        stateManager.initialize();
+        assertEquals(Set.of(), stateManager.addNewPartitions());
+
+        consumer.updatePartitions(t1.topic(), List.of(
+            new PartitionInfo(t1.topic(), t1.partition(), null, null, null),
+            new PartitionInfo(newPartition.topic(), newPartition.partition(), null, null, null)
+        ));
+        assertEquals(Set.of(newPartition), stateManager.addNewPartitions());
+        assertEquals(Set.of(), stateManager.addNewPartitions());
+
+        stateManager.updateChangelogOffsets(Map.of(t1, 10L, newPartition, 25L));
+        stateManager.commit();
+        stateManager.close();
+
+        assertEquals(Map.of(t1, 10L, newPartition, 25L), readOffsetsCheckpoint(storeName1));
+    }
+
+    @Test
+    public void shouldNotAddNewPartitionsIfMetadataIsNotAvailable() {
+        final AtomicBoolean unavailable = new AtomicBoolean();
+        consumer = new MockConsumer<>(AutoOffsetResetStrategy.NONE.name()) {
+            @Override
+            public synchronized List<PartitionInfo> partitionsFor(final String topic) {
+                if (unavailable.get()) {
+                    throw new TimeoutException("KABOOM!");
+                }
+                return super.partitionsFor(topic);
+            }
+        };
+        stateManager = new GlobalStateManagerImpl(
+            new LogContext("test"),
+            time,
+            topology,
+            consumer,
+            stateDirectory,
+            stateRestoreListener,
+            streamsConfig,
+            () -> false
+        );
+        stateManager.setGlobalProcessorContext(processorContext);
+        processorContext.setStateManger(stateManager);
+        initializeConsumer(0, 0, t1, t2, t3, t4, t5);
+        stateManager.initialize();
+
+        unavailable.set(true);
+        assertEquals(Set.of(), stateManager.addNewPartitions());
+
+        unavailable.set(false);
+        consumer.updatePartitions(t1.topic(), List.of());
+        assertEquals(Set.of(), stateManager.addNewPartitions());
+    }
+
+    @Test
     public void shouldSkipNullKeysWhenRestoring() {
         initializeConsumer(0, 0, t2, t3, t4, t5);
         processorContext.setStateManger(stateManager);

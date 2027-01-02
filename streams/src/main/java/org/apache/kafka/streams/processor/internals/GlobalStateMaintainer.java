@@ -21,6 +21,7 @@ import org.apache.kafka.common.TopicPartition;
 
 import java.io.IOException;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Interface for maintaining global state stores. see {@link GlobalStateUpdateTask}
@@ -28,6 +29,8 @@ import java.util.Map;
 interface GlobalStateMaintainer {
 
     Map<TopicPartition, Long> initialize();
+
+    Set<TopicPartition> addNewPartitions();
 
     void flushState();
 

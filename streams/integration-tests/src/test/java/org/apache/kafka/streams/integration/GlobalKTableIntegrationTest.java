@@ -16,7 +16,13 @@
  */
 package org.apache.kafka.streams.integration;
 
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.admin.NewPartitions;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.Producer;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.serialization.LongSerializer;
 import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.common.serialization.StringSerializer;
@@ -361,6 +367,66 @@ public class GlobalKTableIntegrationTest {
         waitForApplicationState(singletonList(kafkaStreams), State.RUNNING, Duration.ofSeconds(30));
 
         kafkaStreams.close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void shouldReadPartitionsAddedWhileRunning(final boolean persistent) throws Exception {
+        builder = new StreamsBuilder();
+        builder.globalTable(
+            globalTableTopic,
+            Consumed.with(Serdes.Long(), Serdes.String()),
+            Materialized.as(persistent ? Stores.persistentKeyValueStore(globalStore) : Stores.inMemoryKeyValueStore(globalStore)));
+        streamsConfiguration.put(ConsumerConfig.METADATA_MAX_AGE_CONFIG, 500);
+
+        final Map<Long, String> expected = new HashMap<>(Map.of(1L, "A", 2L, "B", 3L, "C", 4L, "D"));
+        produceInitialGlobalTableValues();
+        startStreams();
+        waitForGlobalStoreContent(expected);
+
+        try (final Admin admin = Admin.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, CLUSTER.bootstrapServers()))) {
+            admin.createPartitions(Map.of(globalTableTopic, NewPartitions.increaseTo(4))).all().get();
+        }
+        produceToGlobalTablePartition(0, 10L, "K");
+        produceToGlobalTablePartition(2, 12L, "L");
+        produceToGlobalTablePartition(3, 13L, "M");
+        expected.putAll(Map.of(10L, "K", 12L, "L", 13L, "M"));
+        waitForGlobalStoreContent(expected);
+
+        kafkaStreams.close();
+        startStreams();
+        waitForGlobalStoreContent(expected);
+        produceToGlobalTablePartition(3, 13L, "N");
+        expected.put(13L, "N");
+        waitForGlobalStoreContent(expected);
+    }
+
+    private void waitForGlobalStoreContent(final Map<Long, String> expected) throws Exception {
+        final ReadOnlyKeyValueStore<Long, String> store = IntegrationTestUtils
+            .getStore(globalStore, kafkaStreams, QueryableStoreTypes.keyValueStore());
+        final Map<Long, String> actual = new HashMap<>();
+        TestUtils.waitForCondition(
+            () -> {
+                actual.clear();
+                try (final KeyValueIterator<Long, String> it = store.all()) {
+                    it.forEachRemaining(pair -> actual.put(pair.key, pair.value));
+                }
+                return actual.equals(expected);
+            },
+            30000L,
+            () -> "waiting for data in global store\n  expected: " + expected + "\n  received: " + actual);
+    }
+
+    private void produceToGlobalTablePartition(final int partition, final long key, final String value) throws Exception {
+        final Properties producerConfig = TestUtils.producerConfig(
+            CLUSTER.bootstrapServers(),
+            LongSerializer.class,
+            StringSerializer.class);
+        TestUtils.retryOnExceptionWithTimeout(30000L, () -> {
+            try (final Producer<Long, String> producer = new KafkaProducer<>(producerConfig)) {
+                producer.send(new ProducerRecord<>(globalTableTopic, partition, mockTime.milliseconds(), key, value)).get();
+            }
+        });
     }
 
     private void createBuilderWithFailedProcessor() {

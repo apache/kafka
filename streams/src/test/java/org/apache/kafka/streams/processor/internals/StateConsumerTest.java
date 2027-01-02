@@ -89,6 +89,28 @@ public class StateConsumerTest {
     }
 
     @Test
+    public void shouldReadNewPartitionsFromTheBeginning() {
+        final TopicPartition newPartition = new TopicPartition("topic-one", 2);
+        stateConsumer.initialize();
+        consumer.addRecord(new ConsumerRecord<>("topic-one", 1, 20L, new byte[0], new byte[0]));
+        stateConsumer.pollAndUpdate();
+
+        consumer.updateBeginningOffsets(Map.of(newPartition, 5L));
+        stateMaintainer.newPartitions = Set.of(newPartition);
+        stateConsumer.pollAndUpdate();
+        stateMaintainer.newPartitions = Set.of();
+
+        assertEquals(Set.of(topicOne, topicTwo, newPartition), consumer.assignment());
+        assertEquals(21L, consumer.position(topicOne));
+        assertEquals(30L, consumer.position(topicTwo));
+        assertEquals(5L, consumer.position(newPartition));
+
+        consumer.addRecord(new ConsumerRecord<>("topic-one", 2, 5L, new byte[0], new byte[0]));
+        stateConsumer.pollAndUpdate();
+        assertEquals(1, stateMaintainer.updatedPartitions.get(newPartition).intValue());
+    }
+
+    @Test
     public void shouldCloseConsumer() throws IOException {
         stateConsumer.close(false);
         assertTrue(consumer.closed());
@@ -109,6 +131,7 @@ public class StateConsumerTest {
     private static class TaskStub implements GlobalStateMaintainer {
         private final Map<TopicPartition, Long> partitionOffsets;
         private final Map<TopicPartition, Integer> updatedPartitions = new HashMap<>();
+        private Set<TopicPartition> newPartitions = Set.of();
         private boolean flushed;
         private boolean wipeStore;
         private boolean closed;
@@ -120,6 +143,11 @@ public class StateConsumerTest {
         @Override
         public Map<TopicPartition, Long> initialize() {
             return partitionOffsets;
+        }
+
+        @Override
+        public Set<TopicPartition> addNewPartitions() {
+            return newPartitions;
         }
 
         public void flushState() {
