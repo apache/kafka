@@ -155,7 +155,6 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -2123,32 +2122,32 @@ public class AsyncKafkaConsumerTest {
         }
     }
 
-    @SuppressWarnings("removal")
     @Test
-    public void testGroupMetadataIsResetAfterUnsubscribe() {
+    public void testGroupMetadataKeepsLastGenerationAfterUnsubscribe() {
         final String groupId = "consumerGroupA";
+        final int memberEpoch = 42;
+        final String memberId = "memberId";
         try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
             consumer = newConsumer(requiredConsumerConfigAndGroupId(groupId));
             final MemberStateListener groupMetadataUpdateListener = captureGroupMetadataUpdateListener(requestManagers);
             consumer.subscribe(singletonList("topic"));
-            final int memberEpoch = 42;
-            final String memberId = "memberId";
             groupMetadataUpdateListener.onMemberEpochUpdated(Optional.of(memberEpoch), memberId);
             final ConsumerGroupMetadata groupMetadata = consumer.groupMetadata();
-            assertNotEquals(JoinGroupRequest.UNKNOWN_GENERATION_ID, groupMetadata.generationId());
-            assertNotEquals(JoinGroupRequest.UNKNOWN_MEMBER_ID, groupMetadata.memberId());
+            assertEquals(memberEpoch, groupMetadata.generationId());
+            assertEquals(memberId, groupMetadata.memberId());
         }
         completeUnsubscribeApplicationEventSuccessfully();
 
         consumer.unsubscribe();
 
-        final ConsumerGroupMetadata groupMetadataAfterUnsubscribe = new ConsumerGroupMetadata(
-            groupId,
-            JoinGroupRequest.UNKNOWN_GENERATION_ID,
-            JoinGroupRequest.UNKNOWN_MEMBER_ID,
-            Optional.empty()
-        );
-        assertEquals(groupMetadataAfterUnsubscribe, consumer.groupMetadata());
+        // The group metadata keeps the last generation and member id, as the classic consumer does, so that
+        // a transactional offset commit with it is fenced by the broker. With UNKNOWN_GENERATION_ID and
+        // UNKNOWN_MEMBER_ID, it would be accepted without any validation.
+        final ConsumerGroupMetadata groupMetadataAfterUnsubscribe = consumer.groupMetadata();
+        assertEquals(groupId, groupMetadataAfterUnsubscribe.groupId());
+        assertEquals(memberEpoch, groupMetadataAfterUnsubscribe.generationId());
+        assertEquals(memberId, groupMetadataAfterUnsubscribe.memberId());
+        assertEquals(Optional.empty(), groupMetadataAfterUnsubscribe.groupInstanceId());
     }
 
     private Optional<StreamsRebalanceData> captureStreamRebalanceData(final MockedStatic<RequestManagers> requestManagers) {
