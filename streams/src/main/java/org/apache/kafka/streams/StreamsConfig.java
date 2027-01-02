@@ -1689,15 +1689,44 @@ public class StreamsConfig extends AbstractConfig {
 
     private void verifyStreamsProtocolCompatibility(final boolean doLog) {
         if (doLog && isStreamsProtocolEnabled()) {
-            if (getInt(StreamsConfig.MAX_WARMUP_REPLICAS_CONFIG) != 0) {
+            if (differsFromDefault(MAX_WARMUP_REPLICAS_CONFIG)) {
                 log.warn("Warmup replicas are not supported yet with the streams protocol and will be ignored. "
                     + "If you want to use warmup replicas, please set group.protocol=classic.");
             }
-            if (getInt(StreamsConfig.NUM_STANDBY_REPLICAS_CONFIG) != 0) {
+            if (differsFromDefault(NUM_STANDBY_REPLICAS_CONFIG)) {
                 log.warn("Standby replicas are configured broker-side in the streams group protocol and will be ignored. "
                     + "Please use the admin client or kafka-configs.sh to set the streams groups's standby replicas.");
             }
+            if (differsFromDefault(TASK_ASSIGNOR_CLASS_CONFIG)) {
+                log.warn("Task assignors are configured broker-side in the streams group protocol and task.assignor.class will be ignored. "
+                    + "Please use the broker config group.streams.assignors and the group config streams.assignor.name instead.");
+            }
+            for (final String config : List.of(ACCEPTABLE_RECOVERY_LAG_CONFIG, RACK_AWARE_ASSIGNMENT_TAGS_CONFIG)) {
+                if (differsFromDefault(config)) {
+                    log.warn("{} is configured broker-side in the streams group protocol and will be ignored. "
+                        + "Please set the group config streams.{} instead.", config, config);
+                }
+            }
+            // StreamsConfig does not define these consumer configs, so there is no default to compare with
+            final Map<String, Object> originals = originals();
+            for (final String config : List.of(ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG, ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG)) {
+                for (final String key : List.of(config, consumerPrefix(config), mainConsumerPrefix(config))) {
+                    if (originals.containsKey(key)) {
+                        log.warn("{} is configured broker-side in the streams group protocol and will be ignored. "
+                            + "Please set the group config streams.{} instead.", key, config);
+                    }
+                }
+            }
+            for (final String config : List.of(PROBING_REBALANCE_INTERVAL_MS_CONFIG, RACK_AWARE_ASSIGNMENT_STRATEGY_CONFIG)) {
+                if (differsFromDefault(config)) {
+                    log.warn("{} is not supported with the streams protocol and will be ignored.", config);
+                }
+            }
         }
+    }
+
+    private boolean differsFromDefault(final String config) {
+        return !Objects.equals(get(config), CONFIG.configKeys().get(config).defaultValue);
     }
 
     private void verifyEOSTransactionTimeoutCompatibility() {
