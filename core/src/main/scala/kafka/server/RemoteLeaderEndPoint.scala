@@ -111,8 +111,8 @@ class RemoteLeaderEndPoint(logPrefix: String,
   private def fetchOffset(topicPartition: TopicPartition, currentLeaderEpoch: Int, timestamp: Long): OffsetAndEpoch = {
     val metadataVersion = metadataVersionSupplier()
     val listOffsetsVersion = metadataVersion.listOffsetRequestVersion(brokerConfig.unstableApiVersionsEnabled)
-    val topicIdPartition = replicaManager.topicIdPartition(topicPartition)
-    val topicId = if (topicIdPartition != null) topicIdPartition.topicId() else Uuid.ZERO_UUID
+    // The metadata cache is updated before the local log, so use the topic ID of the log
+    val topicId = replicaManager.localLogOrException(topicPartition).topicId.orElse(Uuid.ZERO_UUID)
     val useTopicId = listOffsetsVersion > ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES && topicId != Uuid.ZERO_UUID
 
     val topic = new ListOffsetsTopic()

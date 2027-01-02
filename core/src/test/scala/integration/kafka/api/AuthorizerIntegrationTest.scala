@@ -115,9 +115,12 @@ class AuthorizerIntegrationTest extends AbstractAuthorizerIntegrationTest {
     ApiKeys.FETCH -> ((resp: requests.FetchResponse) => Errors.forCode(resp.responseData(topicNames.asJava, version).asScala.find {
       case (topicPartition, _) => topicPartition == tp}.map { case (_, data) => data.errorCode }.getOrElse(resp.error.code()))),
     ApiKeys.LIST_OFFSETS -> ((resp: ListOffsetsResponse) => {
+      val topicId = topicNames.find { case (_, topicName) => topicName == topic }
+        .map { case (topicId, _) => topicId }
+        .getOrElse(Uuid.ZERO_UUID)
       Errors.forCode(
         resp.data
-          .topics.asScala.find(_.name == topic).get
+          .topics.asScala.find(t => if (ListOffsetsResponse.useTopicIds(version)) t.topicId == topicId else t.name == topic).get
           .partitions.asScala.find(_.partitionIndex == part).get
           .errorCode
       )
@@ -357,16 +360,17 @@ class AuthorizerIntegrationTest extends AbstractAuthorizerIntegrationTest {
     requests.FetchRequest.Builder.forReplica(version, 5000, -1, 100, Int.MaxValue, partitionMap).build()
   }
 
-  private def createListOffsetsRequest = {
-    requests.ListOffsetsRequest.Builder.forConsumer(IsolationLevel.READ_UNCOMMITTED)
+  private def createListOffsetsRequest(id: Uuid, version: Short) = {
+    requests.ListOffsetsRequest.Builder.forConsumer(IsolationLevel.READ_UNCOMMITTED, true)
       .setTargetTimes(java.util.List.of(new ListOffsetsTopic()
-        .setName(tp.topic)
+        .setName(if (ListOffsetsResponse.useTopicIds(version)) "" else tp.topic)
+        .setTopicId(id)
         .setPartitions(java.util.List.of(new ListOffsetsPartition()
           .setPartitionIndex(tp.partition)
           .setTimestamp(0L)
           .setCurrentLeaderEpoch(27))))
       ).
-      build()
+      build(version)
   }
 
   private def offsetsForLeaderEpochRequest: OffsetsForLeaderEpochRequest = {
@@ -936,7 +940,7 @@ class AuthorizerIntegrationTest extends AbstractAuthorizerIntegrationTest {
       ApiKeys.METADATA -> createMetadataRequest(allowAutoTopicCreation = true),
       ApiKeys.PRODUCE -> createProduceRequest("", topicId, ApiKeys.PRODUCE.latestVersion()),
       ApiKeys.FETCH -> createFetchRequest,
-      ApiKeys.LIST_OFFSETS -> createListOffsetsRequest,
+      ApiKeys.LIST_OFFSETS -> createListOffsetsRequest(topicId, ApiKeys.LIST_OFFSETS.latestVersion()),
       ApiKeys.OFFSET_FETCH -> createOffsetFetchRequest,
       ApiKeys.FIND_COORDINATOR -> createFindCoordinatorRequest,
       ApiKeys.JOIN_GROUP -> createJoinGroupRequest,
@@ -1000,7 +1004,7 @@ class AuthorizerIntegrationTest extends AbstractAuthorizerIntegrationTest {
       ApiKeys.METADATA -> createMetadataRequest(allowAutoTopicCreation = false),
       ApiKeys.PRODUCE -> createProduceRequest("", id, ApiKeys.PRODUCE.latestVersion()),
       ApiKeys.FETCH -> createFetchRequestWithUnknownTopic(id, ApiKeys.FETCH.latestVersion()),
-      ApiKeys.LIST_OFFSETS -> createListOffsetsRequest,
+      ApiKeys.LIST_OFFSETS -> createListOffsetsRequest(id, ApiKeys.LIST_OFFSETS.latestVersion()),
       ApiKeys.OFFSET_COMMIT -> createOffsetCommitRequest,
       ApiKeys.OFFSET_FETCH -> createOffsetFetchRequest,
       ApiKeys.DELETE_TOPICS -> deleteTopicsRequest,
@@ -1162,6 +1166,29 @@ class AuthorizerIntegrationTest extends AbstractAuthorizerIntegrationTest {
       )
 
       sendRequests(requestKeyToRequest, withTopicExisting, topicNames)
+    }
+  }
+
+  /**
+   * Test that the list offsets request fails with TOPIC_AUTHORIZATION_FAILED if the client doesn't have permission
+   * and topic name is used in the request. Even if the topic doesn't exist, we return TOPIC_AUTHORIZATION_FAILED to
+   * prevent leaking the topic name.
+   * This case covers list offsets request version from oldest to 11.
+   * The newer version is covered by testAuthorizationWithTopicNotExisting and testAuthorizationWithTopicExisting.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = Array(true, false))
+  def testAuthorizationListOffsetsVersionFromOldestTo11(withTopicExisting: Boolean): Unit = {
+    if (withTopicExisting) {
+      createTopicWithBrokerPrincipal(topic)
+    }
+
+    for (version <- ApiKeys.LIST_OFFSETS.oldestVersion to ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES) {
+      val requestKeyToRequest = mutable.LinkedHashMap[ApiKeys, AbstractRequest](
+        ApiKeys.LIST_OFFSETS -> createListOffsetsRequest(Uuid.ZERO_UUID, version.toShort),
+      )
+
+      sendRequests(requestKeyToRequest, withTopicExisting, Map(Uuid.ZERO_UUID -> topic))
     }
   }
 
@@ -4306,18 +4333,25 @@ class AuthorizerIntegrationTest extends AbstractAuthorizerIntegrationTest {
         assertTrue(authorizationErrors.contains(error), s"$apiKey should be forbidden. Found error $error but expected one of $authorizationErrors")
     else if (resources == Set(TOPIC))
       if (isAuthorized)
-        if (apiKey.equals(ApiKeys.FETCH) && request.version() >= 13)
+        if (isUnknownTopicIdRequest(request))
           assertEquals(Errors.UNKNOWN_TOPIC_ID, error, s"$apiKey had an unexpected error")
         else
           assertEquals(Errors.UNKNOWN_TOPIC_OR_PARTITION, error, s"$apiKey had an unexpected error")
       else {
-        if (apiKey.equals(ApiKeys.FETCH) && request.version() >= 13)
+        if (isUnknownTopicIdRequest(request))
           assertEquals(Errors.UNKNOWN_TOPIC_ID, error, s"$apiKey had an unexpected error")
         else
           assertEquals(Errors.TOPIC_AUTHORIZATION_FAILED, error, s"$apiKey had an unexpected error")
       }
 
     response
+  }
+
+  // These requests identify the topic by ID, so a topic which doesn't exist gets UNKNOWN_TOPIC_ID.
+  private def isUnknownTopicIdRequest(request: AbstractRequest): Boolean = request.apiKey match {
+    case ApiKeys.FETCH => request.version >= 13
+    case ApiKeys.LIST_OFFSETS => ListOffsetsResponse.useTopicIds(request.version)
+    case _ => false
   }
 
   private def sendRecords(producer: KafkaProducer[Array[Byte], Array[Byte]],
