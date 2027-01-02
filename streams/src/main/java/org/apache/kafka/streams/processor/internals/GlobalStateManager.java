@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.streams.processor.internals;
 
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.streams.errors.StreamsException;
 
 import java.util.Optional;
@@ -33,6 +34,8 @@ public interface GlobalStateManager extends StateManager {
      * @throws StreamsException if the store's change log does not contain the partition
      */
     Optional<Set<String>> initialize();
+
+    Set<TopicPartition> addNewPartitions();
 
     long approximateNumUncommittedBytes();
 

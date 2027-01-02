@@ -58,6 +58,11 @@ public class GlobalStateManagerStub implements GlobalStateManager {
     }
 
     @Override
+    public Set<TopicPartition> addNewPartitions() {
+        return Set.of();
+    }
+
+    @Override
     public File baseDir() {
         return baseDirectory;
     }

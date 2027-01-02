@@ -258,11 +258,23 @@ public class GlobalStreamThread extends Thread {
         }
 
         void pollAndUpdate() {
+            maybeAssignNewPartitions();
             final ConsumerRecords<byte[], byte[]> received = globalConsumer.poll(pollTime);
             for (final ConsumerRecord<byte[], byte[]> record : received) {
                 stateMaintainer.update(record);
             }
             stateMaintainer.maybeCheckpoint();
+        }
+
+        private void maybeAssignNewPartitions() {
+            final Set<TopicPartition> newPartitions = stateMaintainer.addNewPartitions();
+            if (!newPartitions.isEmpty()) {
+                log.info("Found new partitions {}, will read them from the beginning", newPartitions);
+                final Set<TopicPartition> assignment = new HashSet<>(globalConsumer.assignment());
+                assignment.addAll(newPartitions);
+                globalConsumer.assign(assignment);
+                globalConsumer.seekToBeginning(newPartitions);
+            }
         }
 
         void flushState() {

@@ -688,6 +688,34 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
     }
 
     @Override
+    public Set<TopicPartition> addNewPartitions() {
+        final Set<TopicPartition> newPartitions = new HashSet<>();
+        for (final Map.Entry<String, StateStoreMetadata> entry : storeMetadata.entrySet()) {
+            final String sourceTopic = storeToChangelogTopic.get(entry.getKey());
+            final List<TopicPartition> changelogPartitions = entry.getValue().changelogPartitions;
+
+            final List<PartitionInfo> partitionInfos;
+            try {
+                partitionInfos = globalConsumer.partitionsFor(sourceTopic, Duration.ZERO);
+            } catch (final TimeoutException e) {
+                log.debug("Metadata of topic {} is not available, will check for new partitions again later", sourceTopic, e);
+                continue;
+            }
+
+            if (partitionInfos.size() > changelogPartitions.size()) {
+                for (final PartitionInfo partitionInfo : partitionInfos) {
+                    final TopicPartition partition = new TopicPartition(partitionInfo.topic(), partitionInfo.partition());
+                    if (!changelogPartitions.contains(partition)) {
+                        changelogPartitions.add(partition);
+                        newPartitions.add(partition);
+                    }
+                }
+            }
+        }
+        return newPartitions;
+    }
+
+    @Override
     public void updateChangelogOffsets(final Map<TopicPartition, Long> offsets) {
         currentOffsets.putAll(offsets);
     }

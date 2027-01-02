@@ -140,6 +140,11 @@ public class GlobalStateUpdateTask implements GlobalStateMaintainer {
         offsets.put(new TopicPartition(record.topic(), record.partition()), record.offset() + 1);
     }
 
+    @Override
+    public Set<TopicPartition> addNewPartitions() {
+        return stateMgr.addNewPartitions();
+    }
+
     public void flushState() {
         // this could theoretically throw a ProcessorStateException caused by a ProducerFencedException,
         // but in practice this shouldn't happen for global state update tasks, since the stores are not
