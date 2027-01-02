@@ -345,6 +345,28 @@ public class JmxToolTest {
     }
 
     @Test
+    public void originalFormatWithNullAttribute() throws Exception {
+        ObjectName name = new ObjectName("kafka.server:type=NullableMetrics");
+        MBeanServer server = ManagementFactory.getPlatformMBeanServer();
+        server.registerMBean(new Nullable(), name);
+        try {
+            String out = executeAndGetOut(
+                "--jmx-url", jmxUrl,
+                "--object-name", name.toString(),
+                "--one-time"
+            );
+            assertNormalExit();
+
+            String[] lines = out.split("\\r?\\n");
+            assertEquals(2, lines.length, out);
+            assertEquals("\"time\",\"" + name + ":First\",\"" + name + ":Second\"", lines[0]);
+            assertTrue(lines[1].matches("\\d+,null,2"), lines[1]);
+        } finally {
+            server.unregisterMBean(name);
+        }
+    }
+
+    @Test
     public void unknownObjectName() {
         String[] args = new String[]{
             "--jmx-url", jmxUrl,
@@ -354,6 +376,7 @@ public class JmxToolTest {
 
         String err = executeAndGetErr(args);
         assertCommandFailure();
+        assertTrue(err.contains("Could not find all object names, retrying"));
         assertTrue(err.contains("Could not find all requested object names after 10000 ms"));
     }
 
@@ -418,6 +441,23 @@ public class JmxToolTest {
     public interface MetricsMBean {
         double getFifteenMinuteRate();
         double getFiveMinuteRate();
+    }
+
+    public interface NullableMBean {
+        String getFirst();
+        int getSecond();
+    }
+
+    public static class Nullable implements NullableMBean {
+        @Override
+        public String getFirst() {
+            return null;
+        }
+
+        @Override
+        public int getSecond() {
+            return 2;
+        }
     }
 
     public static class Metrics implements MetricsMBean {
