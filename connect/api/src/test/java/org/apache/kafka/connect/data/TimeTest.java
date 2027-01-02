@@ -77,6 +77,24 @@ public class TimeTest {
     }
 
     @Test
+    public void testLastMillisecondOfDayRoundTrips() {
+        int lastMillisecond = 86_399_999;
+        java.util.Date value = Time.toLogical(Time.SCHEMA, lastMillisecond);
+        assertEquals(lastMillisecond, value.getTime());
+        assertEquals(lastMillisecond, Time.fromLogical(Time.SCHEMA, value));
+    }
+
+    @Test
+    public void testRejectNextMidnightFromLogical() {
+        assertThrows(DataException.class, () -> Time.fromLogical(Time.SCHEMA, new java.util.Date(86_400_000)));
+    }
+
+    @Test
+    public void testRejectNextMidnightToLogical() {
+        assertThrows(DataException.class, () -> Time.toLogical(Time.SCHEMA, 86_400_000));
+    }
+
+    @Test
     public void testToLogicalInvalidSchema() {
         assertThrows(DataException.class,
             () -> Time.toLogical(Time.builder().name("invalid").build(), 0));
