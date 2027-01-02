@@ -96,6 +96,10 @@ public class ListOffsetsResponse extends AbstractResponse {
         return data.toString();
     }
 
+    public static boolean useTopicIds(short version) {
+        return version > ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES;
+    }
+
     public static ListOffsetsTopicResponse singletonListOffsetsTopicResponse(TopicPartition tp, Errors error, long timestamp, long offset, int epoch) {
         return new ListOffsetsTopicResponse()
                  .setName(tp.topic())

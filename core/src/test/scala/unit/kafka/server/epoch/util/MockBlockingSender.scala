@@ -19,11 +19,11 @@ package kafka.server.epoch.util
 import kafka.server.BlockingSend
 import org.apache.kafka.clients.{ClientRequest, ClientResponse, MockClient, NetworkClientUtils}
 import org.apache.kafka.common.message.OffsetForLeaderEpochResponseData.{EpochEndOffset, OffsetForLeaderTopicResult}
-import org.apache.kafka.common.message.{FetchResponseData, ListOffsetsResponseData, OffsetForLeaderEpochResponseData}
+import org.apache.kafka.common.message.{FetchResponseData, ListOffsetsRequestData, ListOffsetsResponseData, OffsetForLeaderEpochResponseData}
 import org.apache.kafka.common.message.ListOffsetsResponseData.{ListOffsetsPartitionResponse, ListOffsetsTopicResponse}
 import org.apache.kafka.common.protocol.{ApiKeys, Errors}
 import org.apache.kafka.common.requests.AbstractRequest.Builder
-import org.apache.kafka.common.requests.{AbstractRequest, FetchResponse, ListOffsetsResponse, OffsetsForLeaderEpochResponse, FetchMetadata => JFetchMetadata}
+import org.apache.kafka.common.requests.{AbstractRequest, FetchResponse, ListOffsetsRequest, ListOffsetsResponse, OffsetsForLeaderEpochResponse, FetchMetadata => JFetchMetadata}
 import org.apache.kafka.common.utils.Time
 import org.apache.kafka.common.{Node, TopicIdPartition, TopicPartition, Uuid}
 import org.apache.kafka.server.network.BrokerEndPoint
@@ -50,6 +50,8 @@ class MockBlockingSender(offsets: java.util.Map[TopicPartition, EpochEndOffset],
   var fetchCount = 0
   var epochFetchCount = 0
   var listOffsetsCount = 0
+  var lastUsedListOffsetsVersion = -1
+  var lastListOffsetsRequest: ListOffsetsRequestData = _
   var lastUsedOffsetForLeaderEpochVersion = -1
   var callback: Option[() => Unit] = None
   var currentOffsets: util.Map[TopicPartition, EpochEndOffset] = offsets
@@ -121,12 +123,18 @@ class MockBlockingSender(offsets: java.util.Map[TopicPartition, EpochEndOffset],
 
       case ApiKeys.LIST_OFFSETS =>
         listOffsetsCount += 1
+        lastUsedListOffsetsVersion = requestBuilder.latestAllowedVersion()
+        lastListOffsetsRequest = requestBuilder.build(requestBuilder.latestAllowedVersion()).asInstanceOf[ListOffsetsRequest].data
+        // Like the broker, identify the topics by ID in the versions that use topic IDs.
+        val useTopicIds = lastUsedListOffsetsVersion > ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES
         val data = new ListOffsetsResponseData()
         listOffsets.foreach {
           case (tp, partitionResponse) =>
-            val topicResponse = data.topics().asScala.find(x => x.name().equals(tp.topic()))
+            val topicResponse = data.topics().asScala.find(x =>
+                if (useTopicIds) x.topicId().equals(topicIds(tp.topic())) else x.name().equals(tp.topic()))
               .getOrElse {
-                val topicResponse = new ListOffsetsTopicResponse().setName(tp.topic())
+                val topicResponse = if (useTopicIds) new ListOffsetsTopicResponse().setTopicId(topicIds(tp.topic()))
+                  else new ListOffsetsTopicResponse().setName(tp.topic())
                 data.topics().add(topicResponse)
                 topicResponse
               }

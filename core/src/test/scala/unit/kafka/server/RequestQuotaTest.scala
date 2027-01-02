@@ -300,12 +300,12 @@ class RequestQuotaTest extends BaseRequestTest {
 
         case ApiKeys.LIST_OFFSETS =>
           val topic = new ListOffsetsTopic()
-            .setName(tp.topic)
+            .setTopicId(getTopicIds().get(tp.topic()).get)
             .setPartitions(util.List.of(new ListOffsetsPartition()
               .setPartitionIndex(tp.partition)
               .setTimestamp(0L)
               .setCurrentLeaderEpoch(15)))
-          ListOffsetsRequest.Builder.forConsumer(IsolationLevel.READ_UNCOMMITTED)
+          ListOffsetsRequest.Builder.forConsumer(IsolationLevel.READ_UNCOMMITTED, true)
             .setTargetTimes(util.List.of(topic))
 
         case ApiKeys.OFFSET_COMMIT =>

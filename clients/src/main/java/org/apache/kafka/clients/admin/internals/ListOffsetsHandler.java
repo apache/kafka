@@ -109,7 +109,8 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
                         supportsMaxTimestamp,
                         requireEarliestLocalTimestamp,
                         requireTieredStorageTimestamp,
-                        requireEarliestPendingUploadTimestamp)
+                        requireEarliestPendingUploadTimestamp,
+                        false)
                 .setTargetTimes(new ArrayList<>(topicsByName.values()))
                 .setTimeoutMs(timeoutMs);
     }

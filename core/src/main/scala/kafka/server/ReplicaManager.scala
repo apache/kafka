@@ -1433,17 +1433,18 @@ class ReplicaManager(val config: KafkaConfig,
                   buildErrorResponse: (Errors, ListOffsetsPartition) => ListOffsetsPartitionResponse,
                   responseCallback: Consumer[util.Collection[ListOffsetsTopicResponse]],
                   timeoutMs: Int = 0): Unit = {
-    val statusByPartition = mutable.Map[TopicPartition, ListOffsetsPartitionStatus]()
+    val statusByPartition = mutable.Map[TopicIdPartition, ListOffsetsPartitionStatus]()
     topics.foreach { topic =>
       topic.partitions.asScala.foreach { partition =>
-        val topicPartition = new TopicPartition(topic.name, partition.partitionIndex)
-        if (duplicatePartitions.contains(topicPartition)) {
-          debug(s"OffsetRequest with correlation id $correlationId from client $clientId on partition $topicPartition " +
+        val topicIdPartition = new TopicIdPartition(topic.topicId, partition.partitionIndex, topic.name)
+
+        if (duplicatePartitions.contains(topicIdPartition.topicPartition())) {
+          debug(s"OffsetRequest with correlation id $correlationId from client $clientId on partition ${topicIdPartition} " +
             s"failed because the partition is duplicated in the request.")
-          statusByPartition += topicPartition ->
+          statusByPartition += topicIdPartition ->
             ListOffsetsPartitionStatus.builder().responseOpt(Optional.of(buildErrorResponse(Errors.INVALID_REQUEST, partition))).build()
         } else if (isListOffsetsTimestampUnsupported(partition.timestamp(), version)) {
-          statusByPartition += topicPartition ->
+          statusByPartition += topicIdPartition ->
             ListOffsetsPartitionStatus.builder().responseOpt(Optional.of(buildErrorResponse(Errors.UNSUPPORTED_VERSION, partition))).build()
         } else {
           try {
@@ -1454,7 +1455,12 @@ class ReplicaManager(val config: KafkaConfig,
             else
               None
 
-            val resultHolder = fetchOffsetForTimestamp(topicPartition,
+            // Check if the topic ID of the request matches the ID in the log
+            val requestTopicIdOpt = if (topicIdPartition.topicId == Uuid.ZERO_UUID) None else Some(topicIdPartition.topicId)
+            if (!hasConsistentTopicId(requestTopicIdOpt, getPartitionOrException(topicIdPartition.topicPartition).topicId))
+              throw new InconsistentTopicIdException("Topic ID in the request did not match the topic ID in the log.")
+
+            val resultHolder = fetchOffsetForTimestamp(topicIdPartition.topicPartition(),
               partition.timestamp,
               isolationLevelOpt,
               if (partition.currentLeaderEpoch == ListOffsetsResponse.UNKNOWN_EPOCH) Optional.empty() else Optional.of(partition.currentLeaderEpoch),
@@ -1494,33 +1500,35 @@ class ReplicaManager(val config: KafkaConfig,
                 throw new IllegalStateException(s"Unexpected result holder state $resultHolder")
               }
             }
-            statusByPartition += topicPartition -> status
+            statusByPartition += topicIdPartition -> status
           } catch {
             // NOTE: These exceptions are special cases since these error messages are typically transient or the client
             // would have received a clear exception and there is no value in logging the entire stack trace for the same
             case e @ (_ : UnknownTopicOrPartitionException |
+                      _ : UnknownTopicIdException |
+                      _ : InconsistentTopicIdException |
                       _ : NotLeaderOrFollowerException |
                       _ : UnknownLeaderEpochException |
                       _ : FencedLeaderEpochException |
                       _ : KafkaStorageException |
                       _ : UnsupportedForMessageFormatException) =>
               debug(s"Offset request with correlation id $correlationId from client $clientId on " +
-                s"partition $topicPartition failed due to ${e.getMessage}")
-              statusByPartition += topicPartition ->
+                s"partition ${topicIdPartition.topicPartition} failed due to ${e.getMessage}")
+              statusByPartition += topicIdPartition ->
                 ListOffsetsPartitionStatus.builder().responseOpt(Optional.of(buildErrorResponse(Errors.forException(e), partition))).build()
             // Only V5 and newer ListOffset calls should get OFFSET_NOT_AVAILABLE
             case e: OffsetNotAvailableException =>
               if (version >= 5) {
-                statusByPartition += topicPartition ->
+                statusByPartition += topicIdPartition ->
                   ListOffsetsPartitionStatus.builder().responseOpt(Optional.of(buildErrorResponse(Errors.forException(e), partition))).build()
               } else {
-                statusByPartition += topicPartition ->
+                statusByPartition += topicIdPartition ->
                   ListOffsetsPartitionStatus.builder().responseOpt(Optional.of(buildErrorResponse(Errors.LEADER_NOT_AVAILABLE, partition))).build()
               }
 
             case e: Throwable =>
               error("Error while responding to offset request", e)
-              statusByPartition += topicPartition ->
+              statusByPartition += topicIdPartition ->
                 ListOffsetsPartitionStatus.builder().responseOpt(Optional.of(buildErrorResponse(Errors.forException(e), partition))).build()
           }
         }
@@ -1537,15 +1545,18 @@ class ReplicaManager(val config: KafkaConfig,
       delayedRemoteListOffsetsPurgatory.tryCompleteElseWatch(delayedRemoteListOffsets, listOffsetsRequestKeys.asJava)
     } else {
       // we can respond immediately
-      val responseTopics = statusByPartition.groupBy(e => e._1.topic()).map {
-        case (topic, status) =>
-          new ListOffsetsTopicResponse().setName(topic).setPartitions(status.values.flatMap(s => Some(s.responseOpt.get())).toList.asJava)
+      val responseTopics = statusByPartition.groupBy(e => (e._1.topic(), e._1.topicId())).map {
+        case ((topicName, topicId), statuses) =>
+          new ListOffsetsTopicResponse()
+            .setName(topicName)
+            .setTopicId(topicId)
+            .setPartitions(statuses.values.flatMap(s => Some(s.responseOpt.get())).toList.asJava)
       }.toList
       responseCallback.accept(responseTopics.asJava)
     }
   }
 
-  private def delayedRemoteListOffsetsRequired(responseByPartition: Map[TopicPartition, ListOffsetsPartitionStatus]): Boolean = {
+  private def delayedRemoteListOffsetsRequired(responseByPartition: Map[TopicIdPartition, ListOffsetsPartitionStatus]): Boolean = {
     responseByPartition.values.exists(status => status.futureHolderOpt.isPresent)
   }
 
