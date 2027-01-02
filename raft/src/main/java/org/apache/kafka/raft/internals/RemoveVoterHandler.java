@@ -45,7 +45,8 @@ import java.util.concurrent.CompletionStage;
  * 2. Check that the cluster supports kraft.version 1, otherwise return the UNSUPPORTED_VERSION error.
  * 3. Check that there are no uncommitted voter changes, otherwise return the REQUEST_TIMED_OUT error.
  * 4. Check that the voter being removed is part of the current voter set, otherwise return the
- *    VOTER_NOT_FOUND error.
+ *    VOTER_NOT_FOUND error. If the request didn't include the voter's directory id, derive it
+ *    from the current voter set.
  * 5. Append the updated VotersRecord to the log. The KRaft internal listener will read this
  *    uncommitted record from the log and remove the voter from the set of voters.
  * 6. Wait for the VotersRecord to commit using the majority of the new set of voters, see
@@ -103,7 +104,9 @@ public final class RemoveVoterHandler {
      * {@link #highWatermarkUpdated} perform together.
      *
      * @param leaderState the leader state
-     * @param voterKey the id and directory id of the voter to remove
+     * @param voterId the id of the voter to remove
+     * @param voterDirectoryId the directory id of the voter to remove, or empty to derive it
+     *        from the current voter set
      * @param currentTimeMs the current time in milliseconds
      * @return a future for the RemoveVoter response; it completes immediately if the request is
      *         rejected outright, or later, once the appended VotersRecord commits, via
@@ -111,7 +114,8 @@ public final class RemoveVoterHandler {
      */
     public CompletionStage<RemoveRaftVoterResponseData> handleRemoveVoterRequest(
         LeaderState<?> leaderState,
-        ReplicaKey voterKey,
+        int voterId,
+        Optional<Uuid> voterDirectoryId,
         long currentTimeMs
     ) {
         var changeVoterState = leaderState.changeVoterState();
@@ -172,9 +176,33 @@ public final class RemoveVoterHandler {
             );
         }
 
+        // Derive the directory id from the current voter set if the request didn't include it
+        VoterSet voters = votersEntry.get().value();
+        final ReplicaKey voterKey;
+        if (voterDirectoryId.isPresent()) {
+            voterKey = ReplicaKey.of(voterId, voterDirectoryId.get());
+        } else {
+            Optional<ReplicaKey> currentVoterKey = voters.voterKey(voterId);
+            // A voter without a directory id is not expected, only kraft.version 0 voters can
+            // lack one and the kraft.version check above already passed
+            if (currentVoterKey.isEmpty() || currentVoterKey.get().directoryId().isEmpty()) {
+                return CompletableFuture.completedFuture(
+                    RaftUtil.removeVoterResponse(
+                        Errors.VOTER_NOT_FOUND,
+                        String.format(
+                            "Cannot remove voter with node ID %d from the set of voters %s",
+                            voterId,
+                            voters.voterKeys()
+                        )
+                    )
+                );
+            }
+            voterKey = currentVoterKey.get();
+        }
+
         // Remove the voter from the set of voters, returning VOTER_NOT_FOUND if it isn't a
         // current voter
-        Optional<VoterSet> newVoters = votersEntry.get().value().removeVoter(voterKey);
+        Optional<VoterSet> newVoters = voters.removeVoter(voterKey);
         if (newVoters.isEmpty()) {
             return CompletableFuture.completedFuture(
                 RaftUtil.removeVoterResponse(
@@ -182,7 +210,7 @@ public final class RemoveVoterHandler {
                     String.format(
                         "Cannot remove voter %s from the set of voters %s",
                         voterKey,
-                        votersEntry.get().value().voterKeys()
+                        voters.voterKeys()
                     )
                 )
             );

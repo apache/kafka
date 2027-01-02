@@ -17,10 +17,13 @@
 package org.apache.kafka.raft.internals;
 
 import org.apache.kafka.common.Node;
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.errors.InvalidRequestException;
 import org.apache.kafka.common.feature.SupportedVersionRange;
 import org.apache.kafka.common.message.AddRaftVoterResponseData;
 import org.apache.kafka.common.message.ApiVersionsRequestData;
 import org.apache.kafka.common.message.ApiVersionsResponseData;
+import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.ApiVersionsRequest;
 import org.apache.kafka.common.utils.Time;
@@ -35,10 +38,12 @@ import org.apache.kafka.server.common.KRaftVersion;
 
 import org.slf4j.Logger;
 
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.stream.Collectors;
 
 /**
  * This type implements the protocol for adding a voter to a KRaft partition.
@@ -51,6 +56,9 @@ import java.util.concurrent.CompletionStage;
  * 3. Check that there are no uncommitted voter changes, otherwise return the REQUEST_TIMED_OUT error.
  * 4. Check that the new voter's id is not part of the existing voter set, otherwise return the
  *    DUPLICATE_VOTER error.
+ * 4a. If the request didn't include the voter's directory id, derive it from the observer with the
+ *    same node id that fetched within the fetch timeout, otherwise return the INVALID_REQUEST
+ *    error.
  * 5. Send an API_VERSIONS RPC to the first (default) listener to discover the supported
  *    kraft.version of the new voter, and record the operation as pending, returning the
  *    REQUEST_TIMED_OUT error if the request cannot be sent.
@@ -58,6 +66,7 @@ import java.util.concurrent.CompletionStage;
  * The response is not sent synchronously; the rest of the algorithm runs once the API_VERSIONS
  * response is handled by {@link #handleApiVersionsResponse}:
  *
+ * 5a. Check that the new voter handles the Vote RPC, otherwise return the INVALID_REQUEST error.
  * 6. Check that the new voter supports the current kraft.version, otherwise return the
  *    INVALID_REQUEST error.
  * 7. Check that the new voter is caught up to the log end offset of the leader, otherwise return
@@ -113,7 +122,9 @@ public final class AddVoterHandler {
      * {@link #handleApiVersionsResponse} perform together.
      *
      * @param leaderState the leader state
-     * @param voterKey the id and directory id of the voter to add
+     * @param voterId the id of the voter to add
+     * @param voterDirectoryId the directory id of the voter to add, or empty to derive it from
+     *        the observer with the same node id
      * @param voterEndpoints the endpoints of the voter to add
      * @param ackWhenCommitted if true, the response is withheld until the voter change commits;
      *        if false, the response is sent as soon as the change is appended to the log
@@ -124,7 +135,8 @@ public final class AddVoterHandler {
      */
     public CompletionStage<AddRaftVoterResponseData> handleAddVoterRequest(
         LeaderState<?> leaderState,
-        ReplicaKey voterKey,
+        int voterId,
+        Optional<Uuid> voterDirectoryId,
         Endpoints voterEndpoints,
         boolean ackWhenCommitted,
         long currentTimeMs
@@ -188,16 +200,28 @@ public final class AddVoterHandler {
 
         // Check that the new voter id is not part of the current voter set
         VoterSet voters = votersEntry.get().value();
-        if (voters.voterIds().contains(voterKey.id())) {
+        if (voters.voterIds().contains(voterId)) {
             return CompletableFuture.completedFuture(
                 RaftUtil.addVoterResponse(
                     Errors.DUPLICATE_VOTER,
                     String.format(
                         "The voter id for %s is already part of the set of voters %s.",
-                        voterKey,
+                        voterDirectoryId
+                            .map(directoryId -> ReplicaKey.of(voterId, directoryId))
+                            .orElseGet(() -> voters.voterKey(voterId).get()),
                         voters.voterKeys()
                     )
                 )
+            );
+        }
+
+        // Derive the directory id if the request didn't include it
+        final ReplicaKey voterKey;
+        try {
+            voterKey = resolveVoterKey(leaderState, voterId, voterDirectoryId, currentTimeMs);
+        } catch (InvalidRequestException e) {
+            return CompletableFuture.completedFuture(
+                RaftUtil.addVoterResponse(Errors.INVALID_REQUEST, e.getMessage())
             );
         }
 
@@ -242,12 +266,64 @@ public final class AddVoterHandler {
         return state.future();
     }
 
+    private ReplicaKey resolveVoterKey(
+        LeaderState<?> leaderState,
+        int voterId,
+        Optional<Uuid> voterDirectoryId,
+        long currentTimeMs
+    ) {
+        if (voterDirectoryId.isPresent()) {
+            return ReplicaKey.of(voterId, voterDirectoryId.get());
+        }
+
+        Map<ReplicaKey, Long> observers = leaderState.recentlyFetchedObservers(
+            voterId,
+            currentTimeMs
+        );
+        if (observers.size() > 1) {
+            throw new InvalidRequestException(duplicateObserversMessage(voterId, observers));
+        }
+        return observers.keySet()
+            .stream()
+            .filter(replicaKey -> replicaKey.directoryId().isPresent())
+            .findFirst()
+            .orElseThrow(() -> new InvalidRequestException(
+                String.format(
+                    "Could not find an observer with node ID %d that fetched recently " +
+                        "to derive its directory ID. Ensure the node is running and " +
+                        "fetching before adding it as a voter.",
+                    voterId
+                )
+            ));
+    }
+
+    private static String duplicateObserversMessage(int voterId, Map<ReplicaKey, Long> observers) {
+        String observerFetches = observers.entrySet()
+            .stream()
+            .map(entry -> String.format(
+                "%s (last fetched %d ms ago)",
+                entry.getKey(),
+                entry.getValue()
+            ))
+            .collect(Collectors.joining(", ", "[", "]"));
+        return String.format(
+            "Multiple observers with node ID %d fetched recently: %s. " +
+                "This can happen if the node restarted with a new log directory " +
+                "and a previous observer fetched recently. Retry after " +
+                "controller.quorum.fetch.timeout.ms has elapsed, or specify the " +
+                "voter directory ID explicitly.",
+            voterId,
+            observerFetches
+        );
+    }
+
     /**
      * Handle the API_VERSIONS response for a pending add voter operation.
      * <p>
      * This may abort the pending operation, completing its future with an error, if the response
      * doesn't come from the expected voter, if the API_VERSIONS request failed, if the new
-     * voter's supported kraft.version range doesn't cover the cluster's finalized kraft.version,
+     * voter doesn't handle the Vote RPC, if the new voter's supported kraft.version range
+     * doesn't cover the cluster's finalized kraft.version,
      * or if the voter isn't caught up to the leader's log end offset. Otherwise, it appends the
      * updated VotersRecord to the log and, if {@code ackWhenCommitted} is false, completes the
      * response immediately.
@@ -255,6 +331,7 @@ public final class AddVoterHandler {
      * @param leaderState the leader state
      * @param source the node that sent the response
      * @param error the error from the response
+     * @param supportsVote whether the response lists the Vote RPC
      * @param supportedKraftVersions the supported kraft version range from the response
      * @param currentTimeMs the current time in milliseconds
      * @return false only when the API_VERSIONS request itself failed, which is the only case
@@ -266,6 +343,7 @@ public final class AddVoterHandler {
         LeaderState<?> leaderState,
         Node source,
         Errors error,
+        boolean supportsVote,
         Optional<ApiVersionsResponseData.SupportedFeatureKey> supportedKraftVersions,
         long currentTimeMs
     ) {
@@ -309,6 +387,29 @@ public final class AddVoterHandler {
             );
 
             return false;
+        }
+
+        // Any node replicating the log is an observer, including nodes that don't handle the Vote
+        // RPC. Such nodes can't take part in elections, so they must not be voters.
+        if (!supportsVote) {
+            logger.info(
+                "Aborting add voter operation for {} at {} since it doesn't support the {} RPC",
+                current.voterKey(),
+                current.voterEndpoints(),
+                ApiKeys.VOTE.name
+            );
+
+            changeVoterState.resetAddVoterHandlerState(
+                Errors.INVALID_REQUEST,
+                String.format(
+                    "Aborted add voter operation for %s since it doesn't support the %s RPC",
+                    current.voterKey(),
+                    ApiKeys.VOTE.name
+                ),
+                Optional.empty()
+            );
+
+            return true;
         }
 
         // Check that the new voter supports the kraft.version for reconfiguration
