@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.storage.internals.log;
 
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
@@ -85,7 +86,9 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -1421,6 +1424,41 @@ public class RemoteIndexCacheTest {
             ttlCache.internalCache().cleanUp();
             assertEquals(0, ttlCache.internalCache().estimatedSize(),
                     "Time-based eviction should remove all expired entries");
+        }
+    }
+
+    @Test
+    public void testInitClosesOpenedIndexesWhenSanityCheckFails() throws IOException {
+        File cacheDir = cache.cacheDir();
+        OffsetIndex offsetIdx = createOffsetIndexForSegmentMetadata(rlsMetadata, cacheDir);
+        TimeIndex timeIdx = createTimeIndexForSegmentMetadata(rlsMetadata, cacheDir);
+        TransactionIndex txnIdx = createTxIndexForSegmentMetadata(rlsMetadata, cacheDir);
+        offsetIdx.close();
+        timeIdx.close();
+        txnIdx.close();
+
+        try (var offsetIndexes = mockConstruction(OffsetIndex.class);
+             var timeIndexes = mockConstruction(TimeIndex.class, (index, context) ->
+                     doThrow(new CorruptIndexException("corrupt")).when(index).sanityCheck())) {
+            assertThrows(CorruptIndexException.class,
+                    () -> new RemoteIndexCache(defaultRemoteIndexCacheSizeBytes, rsm, logDir.toString()));
+
+            verify(offsetIndexes.constructed().get(0)).close();
+            verify(timeIndexes.constructed().get(0)).close();
+        }
+    }
+
+    @Test
+    public void testCreateCacheEntryClosesOffsetIndexWhenTimeIndexFetchFails() throws IOException, RemoteStorageException {
+        when(rsm.fetchIndex(any(RemoteLogSegmentMetadata.class), eq(IndexType.TIMESTAMP)))
+                .thenThrow(new RemoteStorageException("Simulated timestamp index fetch failure"));
+
+        // The offset index is already on disk, so only the time index is fetched from remote storage
+        createOffsetIndexForSegmentMetadata(rlsMetadata, cache.cacheDir()).close();
+        try (var offsetIndexes = mockConstruction(OffsetIndex.class)) {
+            assertThrows(KafkaException.class, () -> cache.getIndexEntry(rlsMetadata));
+
+            verify(offsetIndexes.constructed().get(0)).close();
         }
     }
 

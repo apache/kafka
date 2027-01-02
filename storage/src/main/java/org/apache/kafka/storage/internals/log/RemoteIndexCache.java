@@ -326,17 +326,27 @@ public class RemoteIndexCache implements Closeable {
                             Files.exists(timestampIndexFile.toPath()) &&
                             Files.exists(txnIndexFile.toPath())) {
                         long offset = offsetFromRemoteIndexFileName(indexFileName);
-                        OffsetIndex offsetIndex = new OffsetIndex(offsetIndexFile, offset, Integer.MAX_VALUE, false);
-                        offsetIndex.sanityCheck();
+                        OffsetIndex offsetIndex = null;
+                        TimeIndex timeIndex = null;
+                        TransactionIndex txnIndex = null;
+                        try {
+                            offsetIndex = new OffsetIndex(offsetIndexFile, offset, Integer.MAX_VALUE, false);
+                            offsetIndex.sanityCheck();
 
-                        TimeIndex timeIndex = new TimeIndex(timestampIndexFile, offset, Integer.MAX_VALUE, false);
-                        timeIndex.sanityCheck();
+                            timeIndex = new TimeIndex(timestampIndexFile, offset, Integer.MAX_VALUE, false);
+                            timeIndex.sanityCheck();
 
-                        TransactionIndex txnIndex = new TransactionIndex(offset, txnIndexFile);
-                        txnIndex.sanityCheck();
+                            txnIndex = new TransactionIndex(offset, txnIndexFile);
+                            txnIndex.sanityCheck();
 
-                        Entry entry = new Entry(offsetIndex, timeIndex, txnIndex);
-                        internalCache.put(uuid, entry);
+                            Entry entry = new Entry(offsetIndex, timeIndex, txnIndex);
+                            internalCache.put(uuid, entry);
+                        } catch (Throwable t) {
+                            Utils.closeQuietly(txnIndex, "transaction index " + txnIndexFile.getName());
+                            Utils.closeQuietly(timeIndex, "time index " + timestampIndexFile.getName());
+                            Utils.closeQuietly(offsetIndex, "offset index " + offsetIndexFile.getName());
+                            throw t;
+                        }
                     } else {
                         // Delete all of them if any one of those indexes is not available for a specific segment id
                         tryAll(List.of(
@@ -404,41 +414,54 @@ public class RemoteIndexCache implements Closeable {
 
     private RemoteIndexCache.Entry createCacheEntry(RemoteLogSegmentMetadata remoteLogSegmentMetadata) {
         long startOffset = remoteLogSegmentMetadata.startOffset();
+        OffsetIndex offsetIndex = null;
+        TimeIndex timeIndex = null;
+        TransactionIndex txnIndex = null;
         try {
             File offsetIndexFile = remoteOffsetIndexFile(cacheDir, remoteLogSegmentMetadata);
-            OffsetIndex offsetIndex = loadIndexFile(offsetIndexFile, remoteLogSegmentMetadata, rlsMetadata -> {
+            offsetIndex = loadIndexFile(offsetIndexFile, remoteLogSegmentMetadata, rlsMetadata -> {
                 try {
                     return remoteStorageManager.fetchIndex(rlsMetadata, IndexType.OFFSET);
                 } catch (RemoteStorageException e) {
                     throw new KafkaException(e);
                 }
             }, file -> {
+                OffsetIndex index = null;
                 try {
-                    OffsetIndex index = new OffsetIndex(file, startOffset, Integer.MAX_VALUE, false);
+                    index = new OffsetIndex(file, startOffset, Integer.MAX_VALUE, false);
                     index.sanityCheck();
                     return index;
                 } catch (IOException e) {
+                    Utils.closeQuietly(index, "offset index " + file.getName());
                     throw new KafkaException(e);
+                } catch (Throwable t) {
+                    Utils.closeQuietly(index, "offset index " + file.getName());
+                    throw t;
                 }
             });
             File timeIndexFile = remoteTimeIndexFile(cacheDir, remoteLogSegmentMetadata);
-            TimeIndex timeIndex = loadIndexFile(timeIndexFile, remoteLogSegmentMetadata, rlsMetadata -> {
+            timeIndex = loadIndexFile(timeIndexFile, remoteLogSegmentMetadata, rlsMetadata -> {
                 try {
                     return remoteStorageManager.fetchIndex(rlsMetadata, IndexType.TIMESTAMP);
                 } catch (RemoteStorageException e) {
                     throw new KafkaException(e);
                 }
             }, file -> {
+                TimeIndex index = null;
                 try {
-                    TimeIndex index = new TimeIndex(file, startOffset, Integer.MAX_VALUE, false);
+                    index = new TimeIndex(file, startOffset, Integer.MAX_VALUE, false);
                     index.sanityCheck();
                     return index;
                 } catch (IOException e) {
+                    Utils.closeQuietly(index, "time index " + file.getName());
                     throw new KafkaException(e);
+                } catch (Throwable t) {
+                    Utils.closeQuietly(index, "time index " + file.getName());
+                    throw t;
                 }
             });
             File txnIndexFile = remoteTransactionIndexFile(cacheDir, remoteLogSegmentMetadata);
-            TransactionIndex txnIndex = loadIndexFile(txnIndexFile, remoteLogSegmentMetadata, rlsMetadata -> {
+            txnIndex = loadIndexFile(txnIndexFile, remoteLogSegmentMetadata, rlsMetadata -> {
                 try {
                     return remoteStorageManager.fetchIndex(rlsMetadata, IndexType.TRANSACTION);
                 } catch (RemoteResourceNotFoundException e) {
@@ -449,18 +472,31 @@ public class RemoteIndexCache implements Closeable {
                     throw new KafkaException(e);
                 }
             }, file -> {
+                TransactionIndex index = null;
                 try {
-                    TransactionIndex index = new TransactionIndex(startOffset, file);
+                    index = new TransactionIndex(startOffset, file);
                     index.sanityCheck();
                     return index;
                 } catch (IOException e) {
+                    Utils.closeQuietly(index, "transaction index " + file.getName());
                     throw new KafkaException(e);
+                } catch (Throwable t) {
+                    Utils.closeQuietly(index, "transaction index " + file.getName());
+                    throw t;
                 }
             });
 
             return new Entry(offsetIndex, timeIndex, txnIndex);
         } catch (IOException e) {
+            Utils.closeQuietly(txnIndex, "transaction index");
+            Utils.closeQuietly(timeIndex, "time index");
+            Utils.closeQuietly(offsetIndex, "offset index");
             throw new KafkaException(e);
+        } catch (Throwable t) {
+            Utils.closeQuietly(txnIndex, "transaction index");
+            Utils.closeQuietly(timeIndex, "time index");
+            Utils.closeQuietly(offsetIndex, "offset index");
+            throw t;
         }
     }
 
