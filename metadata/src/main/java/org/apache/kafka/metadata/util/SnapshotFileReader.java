@@ -17,9 +17,7 @@
 
 package org.apache.kafka.metadata.util;
 
-import org.apache.kafka.common.message.LeaderChangeMessage;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
-import org.apache.kafka.common.record.internal.ControlRecordType;
 import org.apache.kafka.common.record.internal.FileLogInputStream.FileChannelRecordBatch;
 import org.apache.kafka.common.record.internal.FileRecords;
 import org.apache.kafka.common.record.internal.Record;
@@ -30,7 +28,6 @@ import org.apache.kafka.metadata.MetadataRecordSerde;
 import org.apache.kafka.queue.EventQueue;
 import org.apache.kafka.queue.KafkaEventQueue;
 import org.apache.kafka.raft.Batch;
-import org.apache.kafka.raft.LeaderAndEpoch;
 import org.apache.kafka.raft.RaftClient;
 import org.apache.kafka.raft.internals.MemoryBatchReader;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
@@ -42,7 +39,6 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
-import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 
@@ -100,9 +96,8 @@ public final class SnapshotFileReader implements AutoCloseable {
         if (!batchIterator.hasNext()) {
             highWaterMark = OptionalLong.of(lastOffset);
         }
-        if (batch.isControlBatch()) {
-            handleControlBatch(batch);
-        } else {
+        // Only the raft layer uses control records. They have no metadata for the shell to show.
+        if (!batch.isControlBatch()) {
             handleMetadataBatch(batch);
         }
         scheduleHandleNextBatch();
@@ -125,32 +120,6 @@ public final class SnapshotFileReader implements AutoCloseable {
 
     public OptionalLong highWaterMark() {
         return highWaterMark;
-    }
-
-    private void handleControlBatch(FileChannelRecordBatch batch) {
-        try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
-            while (iterator.hasNext()) {
-                Record record = iterator.next();
-                try {
-                    ControlRecordType type = ControlRecordType.parse(record.key());
-                    switch (type) {
-                        case LEADER_CHANGE:
-                            LeaderChangeMessage message = new LeaderChangeMessage();
-                            message.read(new ByteBufferAccessor(record.value()), (short) 0);
-                            listener.handleLeaderChange(new LeaderAndEpoch(
-                                OptionalInt.of(message.leaderId()),
-                                batch.partitionLeaderEpoch()
-                            ));
-                            break;
-                        default:
-                            log.error("Ignoring control record with type {} at offset {}",
-                                type, record.offset());
-                    }
-                } catch (Throwable e) {
-                    log.error("unable to read control record at offset {}", record.offset(), e);
-                }
-            }
-        }
     }
 
     private void handleMetadataBatch(FileChannelRecordBatch batch) {
