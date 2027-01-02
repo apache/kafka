@@ -972,6 +972,28 @@ public class ValuesTest {
     }
 
     @Test
+    public void shouldConvertOnlyRemainingBytesToString() {
+        ByteBuffer buffer = ByteBuffer.wrap(new byte[] {0, 1, 2, 3}, 1, 2);
+        assertEquals("AQI=", Values.convertToString(Schema.BYTES_SCHEMA, buffer));
+        assertEquals(1, buffer.position());
+        assertEquals(3, buffer.limit());
+
+        buffer.position(buffer.limit());
+        assertEquals("", Values.convertToString(null, buffer));
+    }
+
+    @Test
+    public void shouldPreserveBufferStateWhenConvertingNestedBytesToString() {
+        ByteBuffer buffer = ByteBuffer.allocateDirect(4);
+        buffer.put(new byte[] {0, 1, 2, 3}).flip().mark().position(1).limit(3);
+
+        assertEquals("[\"AQI=\"]", Values.convertToString(null, List.of(buffer)));
+        assertEquals(1, buffer.position());
+        assertEquals(3, buffer.limit());
+        assertEquals(0, buffer.reset().position());
+    }
+
+    @Test
     public void shouldInferByteSchema() {
         byte[] bytes = new byte[1];
         Schema byteSchema = Values.inferSchema(bytes);
