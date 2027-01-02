@@ -101,6 +101,26 @@ class RemoteLeaderEndPointTest {
     }
 
     @Test
+    def testFetchOffsetWithTopicIdUsesTopicIdVersion(): Unit = {
+        val props = TestUtils.createBrokerConfig(0, port = 9092)
+        props.put(ServerConfigs.UNSTABLE_API_VERSIONS_ENABLE_CONFIG, "true")
+        val config = KafkaConfig.fromProps(props)
+        val version = MetadataVersion.latestTesting.listOffsetRequestVersion(config.unstableApiVersionsEnabled)
+        assertTrue(version > ListOffsetsRequest.LATEST_VERSION_WITH_TOPIC_NAMES)
+        endPoint = new RemoteLeaderEndPoint("remote-leader-endpoint", blockingSend,
+            new FetchSessionHandler(new LogContext(), 0), config, replicaManager, QuotaFactory.UNBOUNDED_QUOTA,
+            () => MetadataVersion.latestTesting, () => currentBrokerEpoch)
+        val topicId = Uuid.randomUuid()
+        when(log.topicId).thenReturn(Optional.of(topicId))
+        blockingSend.setIdsForNextResponse(Map(topicPartition.topic -> topicId))
+        blockingSend.setListOffsetsDataForNextResponse(Map(topicPartition ->
+          new ListOffsetsPartitionResponse().setLeaderEpoch(7).setOffset(logEndOffset)))
+
+        assertEquals(new OffsetAndEpoch(logEndOffset, 7), endPoint.fetchLatestOffset(topicPartition, currentLeaderEpoch))
+        assertEquals(version, blockingSend.lastUsedListOffsetsVersion)
+    }
+
+    @Test
     def testFetchOffsetUsesTopicIdOfLocalLog(): Unit = {
         val props = TestUtils.createBrokerConfig(0, port = 9092)
         props.put(ServerConfigs.UNSTABLE_API_VERSIONS_ENABLE_CONFIG, "true")
