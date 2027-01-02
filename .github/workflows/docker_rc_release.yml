@@ -47,7 +47,7 @@ jobs:
           echo "Invalid rc_docker_image"
           exit 1
         fi
-        if [[ ! "$KAFKA_URL" =~ ^https://(dist\.apache\.org/repos/dist/dev/kafka|archive\.apache\.org/dist/kafka|downloads\.apache\.org/kafka)/[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?/kafka_[0-9.]+-[0-9]+\.[0-9]+\.[0-9]+\.tgz$ ]]; then
+        if [[ ! "$KAFKA_URL" =~ ^https://(dist\.apache\.org/repos/dist/dev/kafka|archive\.apache\.org/dist/kafka|downloads\.apache\.org/kafka)/[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?/kafka(_[0-9.]+)?-[0-9]+\.[0-9]+\.[0-9]+\.tgz$ ]]; then
           echo "Invalid kafka_url"
           exit 1
         fi

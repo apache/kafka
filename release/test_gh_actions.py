@@ -394,7 +394,7 @@ class TestTriggerDockerWorkflows(unittest.TestCase):
 
     def test_kafka_url_construction(self):
         calls = self._run([True, True])
-        expected_url = "https://dist.apache.org/repos/dist/dev/kafka/4.3.0-rc0/kafka_2.13-4.3.0.tgz"
+        expected_url = "https://dist.apache.org/repos/dist/dev/kafka/4.3.0-rc0/kafka-4.3.0.tgz"
         self.assertEqual(calls[0][3]["kafka_url"], expected_url)
 
     def test_dev_branch_used_as_ref(self):

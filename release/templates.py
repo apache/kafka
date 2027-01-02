@@ -175,8 +175,8 @@ Now you should sanity check it before proceeding. All subsequent steps start mak
 Some suggested steps:
 
  * Grab the source archive and make sure it compiles: https://dist.apache.org/repos/dist/dev/kafka/{rc_tag}/kafka-{release_version}-src.tgz
- * Grab one of the binary distros and run the quickstarts against them: https://dist.apache.org/repos/dist/dev/kafka/{rc_tag}/kafka_2.13-{release_version}.tgz
- * Extract and verify one of the site docs jars: https://dist.apache.org/repos/dist/dev/kafka/{rc_tag}/kafka_2.13-{release_version}-site-docs.tgz
+ * Grab one of the binary distros and run the quickstarts against them: https://dist.apache.org/repos/dist/dev/kafka/{rc_tag}/kafka-{release_version}.tgz
+ * Extract and verify one of the site docs jars: https://dist.apache.org/repos/dist/dev/kafka/{rc_tag}/kafka-{release_version}-site-docs.tgz
  * Build a sample against jars in the staging repo: (TODO: Can we get a temporary URL before "closing" the staged artifacts?)
  * Validate GPG signatures on at least one file:
       wget https://dist.apache.org/repos/dist/dev/kafka/{rc_tag}/kafka-{release_version}-src.tgz &&
@@ -421,7 +421,7 @@ def downloads_section(release_version, previous_version, release_date):
     dist = "https://downloads.apache.org/kafka"
     release_notes = f"{closer}/{release_version}/RELEASE_NOTES.html?action=download"
     src = f"kafka-{release_version}-src.tgz"
-    binary = f"kafka_2.13-{release_version}.tgz"
+    binary = f"kafka-{release_version}.tgz"
     blog = f"https://kafka.apache.org/blog/{release_date:%Y/%m/%d}/apache-kafka-{release_version}-release-announcement/"
     if release_version.endswith(".0"):
         summary = f"{release_version} includes a significant number of new features and fixes."

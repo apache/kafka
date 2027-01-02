@@ -155,7 +155,7 @@ def command_stage_docs():
     # Disable parallel execution for aggregatedJavadoc due to Gradle 9 issues
     cmd("Building docs", f"./gradlew -Pversion={gradle_version_override} aggregatedJavadoc --no-parallel", cwd=repo_dir, env=jdk25_env,)
 
-    docs_tar = os.path.join(repo_dir, "core", "build", "distributions", f"kafka_2.13-{gradle_version_override}-site-docs.tgz")
+    docs_tar = os.path.join(repo_dir, "core", "build", "distributions", f"kafka-{gradle_version_override}-site-docs.tgz")
 
     # Hugo layout: markdown/content pages live under content/en/<version>,
     # javadoc and other static assets live under static/<version>
@@ -345,7 +345,7 @@ def trigger_docker_workflows(rc_tag, release_version, dev_branch):
         print(templates.github_token_instructions())
         return prompt("Enter your GitHub personal access token: ")
     github_token = preferences.get('github_token', get_github_token)
-    kafka_url = f"https://dist.apache.org/repos/dist/dev/kafka/{rc_tag}/kafka_2.13-{release_version}.tgz"
+    kafka_url = f"https://dist.apache.org/repos/dist/dev/kafka/{rc_tag}/kafka-{release_version}.tgz"
 
     # Step 1: Trigger build/test workflows and loop until CVE-free
     while True:
