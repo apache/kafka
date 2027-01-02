@@ -3551,14 +3551,14 @@ class ReplicaManagerTest {
         replicaManager.fetchMessages(params, Seq(tidp0 -> new PartitionData(topicId, fetchOffset, 0, 100000, Optional.of[Integer](leaderEpoch), Optional.of[Integer](leaderEpoch))), UNBOUNDED_QUOTA, fetchCallback)
 
       // wait until at least 2 task submitted to use all the available threads
-      queueLatch.await(5000, TimeUnit.MILLISECONDS)
+      assertTrue(queueLatch.await(5000, TimeUnit.MILLISECONDS))
       // RemoteLogReader should not be all idle
       assertTrue(yammerMetricValue("RemoteLogReaderAvgIdlePercent").asInstanceOf[Double] < 1.0)
       // RemoteLogReader should queue some tasks
       assertEquals(3, yammerMetricValue("RemoteLogReaderTaskQueueSize").asInstanceOf[Int])
       // unlock all tasks
       doneLatch.countDown()
-      responseLatch.await(5000, TimeUnit.MILLISECONDS)
+      assertTrue(responseLatch.await(5000, TimeUnit.MILLISECONDS))
       assertEquals(5L, yammerMetricValue("RemoteLogReaderFetchRateAndTimeMs").asInstanceOf[Long])
     } finally {
       Utils.tryAll(util.Arrays.asList[Callable[Void]](
