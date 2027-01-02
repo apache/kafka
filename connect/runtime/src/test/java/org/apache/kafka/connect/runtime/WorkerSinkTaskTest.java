@@ -101,6 +101,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
@@ -552,6 +553,124 @@ public class WorkerSinkTaskTest {
 
         // All partitions are resumed, as all previously paused-for-redelivery partitions were revoked
         newAssignment.forEach(tp -> verify(consumer).resume(Set.of(tp)));
+    }
+
+    @Test
+    public void testOffsetsOfUndeliveredRecordsAreDroppedWhenPartitionIsRevokedDuringRedelivery() {
+        createTask(initialState);
+        expectTaskGetTopic();
+
+        workerTask.initialize(TASK_CONFIG);
+        workerTask.initializeAndStart();
+        verifyInitializeTask();
+
+        ConsumerRecord<byte[], byte[]> record1 = new ConsumerRecord<>(TOPIC, PARTITION, FIRST_OFFSET, RAW_KEY, RAW_VALUE);
+        ConsumerRecord<byte[], byte[]> record2 = new ConsumerRecord<>(TOPIC, PARTITION2, FIRST_OFFSET, RAW_KEY, RAW_VALUE);
+        expectPollInitialAssignment()
+                .thenReturn(new ConsumerRecords<>(
+                        Map.of(TOPIC_PARTITION, List.of(record1), TOPIC_PARTITION2, List.of(record2)),
+                        Map.of(TOPIC_PARTITION, new OffsetAndMetadata(FIRST_OFFSET + 1),
+                                TOPIC_PARTITION2, new OffsetAndMetadata(FIRST_OFFSET + 1))))
+                // The first partition is revoked while the batch is being retried, and assigned to the same task again
+                .thenAnswer(invocation -> {
+                    rebalanceListener.getValue().onPartitionsRevoked(Set.of(TOPIC_PARTITION), rebalanceConsumer);
+                    rebalanceListener.getValue().onPartitionsAssigned(Set.of(TOPIC_PARTITION), rebalanceConsumer);
+                    return ConsumerRecords.empty();
+                });
+        expectConversionAndTransformation(null, new RecordHeaders());
+
+        doNothing()
+                .doThrow(new RetriableException("retry"))
+                .doNothing()
+                .when(sinkTask).put(anyList());
+
+        workerTask.iteration();
+        workerTask.iteration();
+        workerTask.iteration();
+
+        // Only the record of the second partition was delivered
+        verify(sinkTask).put(argThat(records -> records.size() == 1 && records.iterator().next().kafkaPartition() == PARTITION2));
+        assertEquals(
+                Map.of(TOPIC_PARTITION, new OffsetAndMetadata(FIRST_OFFSET),
+                        TOPIC_PARTITION2, new OffsetAndMetadata(FIRST_OFFSET + 1)),
+                workerTask.currentOffsets());
+    }
+
+    @Test
+    public void testRenamedRecordsAreRemovedWhenTheirOriginalPartitionIsRevokedDuringRedelivery() {
+        createTask(initialState);
+        expectTaskGetTopic();
+
+        workerTask.initialize(TASK_CONFIG);
+        workerTask.initializeAndStart();
+        verifyInitializeTask();
+
+        expectPollInitialAssignment()
+                .thenAnswer(expectConsumerPoll(1))
+                // The partition is revoked while the batch is being retried, and assigned to the same task again
+                .thenAnswer(invocation -> {
+                    rebalanceListener.getValue().onPartitionsRevoked(Set.of(TOPIC_PARTITION), rebalanceConsumer);
+                    rebalanceListener.getValue().onPartitionsAssigned(Set.of(TOPIC_PARTITION), rebalanceConsumer);
+                    return ConsumerRecords.empty();
+                });
+        expectConversionAndTransformation("newtopic_", new RecordHeaders());
+
+        doNothing()
+                .doThrow(new RetriableException("retry"))
+                .doNothing()
+                .when(sinkTask).put(anyList());
+
+        workerTask.iteration();
+        workerTask.iteration();
+        workerTask.iteration();
+
+        // The record is read again from the committed offset, so the old copy must not be delivered
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Collection<SinkRecord>> records = ArgumentCaptor.forClass(Collection.class);
+        verify(sinkTask, times(3)).put(records.capture());
+        assertEquals(0, records.getValue().size());
+        assertEquals(new OffsetAndMetadata(FIRST_OFFSET), workerTask.currentOffsets().get(TOPIC_PARTITION));
+    }
+
+    @Test
+    public void testRenamedRecordsAreKeptWhenOnlyThePartitionWithTheirNewNameIsRevokedDuringRedelivery() {
+        createTask(initialState);
+        expectTaskGetTopic();
+
+        workerTask.initialize(TASK_CONFIG);
+        workerTask.initializeAndStart();
+        verifyInitializeTask();
+
+        // The task also reads the topic that the transformation renames the records to
+        TopicPartition newNamePartition = new TopicPartition("newtopic_" + TOPIC, PARTITION);
+        when(consumer.position(newNamePartition)).thenReturn(FIRST_OFFSET);
+        expectPollInitialAssignment()
+                .thenAnswer(invocation -> {
+                    rebalanceListener.getValue().onPartitionsAssigned(Set.of(newNamePartition), rebalanceConsumer);
+                    return expectConsumerPoll(1).answer(invocation);
+                })
+                .thenAnswer(invocation -> {
+                    rebalanceListener.getValue().onPartitionsRevoked(Set.of(newNamePartition), rebalanceConsumer);
+                    return ConsumerRecords.empty();
+                });
+        expectConversionAndTransformation("newtopic_", new RecordHeaders());
+
+        doNothing()
+                .doThrow(new RetriableException("retry"))
+                .doNothing()
+                .when(sinkTask).put(anyList());
+
+        workerTask.iteration();
+        workerTask.iteration();
+        workerTask.iteration();
+
+        // The offset of the original partition advances, so its record must have been delivered
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Collection<SinkRecord>> records = ArgumentCaptor.forClass(Collection.class);
+        verify(sinkTask, times(3)).put(records.capture());
+        assertEquals(1, records.getValue().size());
+        assertEquals(TOPIC, records.getValue().iterator().next().originalTopic());
+        assertEquals(new OffsetAndMetadata(FIRST_OFFSET + 1), workerTask.currentOffsets().get(TOPIC_PARTITION));
     }
 
     @Test

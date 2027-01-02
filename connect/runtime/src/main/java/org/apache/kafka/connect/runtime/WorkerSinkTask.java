@@ -700,7 +700,6 @@ class WorkerSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]>, SinkReco
                 workerErrantRecordReporter.cancelFutures(topicPartitions);
                 log.trace("Cancelled all reported errors for {}", topicPartitions);
             }
-            origOffsets.keySet().removeAll(topicPartitions);
             currentOffsets.keySet().removeAll(topicPartitions);
         }
         lastCommittedOffsets.keySet().removeAll(topicPartitions);
@@ -813,8 +812,12 @@ class WorkerSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]>, SinkReco
                 rebalanceException = e;
             }
 
-            // Make sure we don't have any leftover data since offsets for these partitions will be reset to committed positions
-            messageBatch.removeIf(record -> partitions.contains(new TopicPartition(record.topic(), record.kafkaPartition())));
+            // Make sure we don't have any leftover data since offsets for these partitions will be reset to committed positions.
+            // Transformations may have changed the topic or partition of a record, so compare the original ones.
+            messageBatch.removeIf(record -> partitions.contains(new TopicPartition(record.originalTopic(), record.originalKafkaPartition())));
+            // The offsets of the removed records must go too: the records were not delivered, so their offsets must not be
+            // committed after the next successful put, even if the partitions are assigned to this task again.
+            origOffsets.keySet().removeAll(partitions);
         }
     }
 
