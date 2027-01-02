@@ -59,18 +59,17 @@ Use the following example to understand the behaviors with and without record ca
 
 
 
-The cache size is specified through the `cache.max.bytes.buffering` parameter, which is a global setting per processing topology:
-    
-    
-    // Enable record cache of size 10 MB.
+Use `statestore.cache.max.bytes` to set the total record cache size for a Kafka Streams instance.
+
+    // Enable record cache of size 10 MiB.
     Properties props = new Properties();
-    props.put(StreamsConfig.CACHE_MAX_BYTES_BUFFERING_CONFIG, 10 * 1024 * 1024L);
+    props.put(StreamsConfig.STATESTORE_CACHE_MAX_BYTES_CONFIG, 10 * 1024 * 1024L);
 
 This parameter controls the number of bytes allocated for caching. Specifically, for a processor topology instance with `T` threads and `C` bytes allocated for caching, each thread will have an even `C/T` bytes to construct its own cache and use as it sees fit among its tasks. This means that there are as many caches as there are threads, but no sharing of caches across threads happens.
 
 The basic API for the cache is made of `put()` and `get()` calls. Records are evicted using a simple LRU scheme after the cache size is reached. The first time a keyed record `R1 = <K1, V1>` finishes processing at a node, it is marked as dirty in the cache. Any other keyed record `R2 = <K1, V2>` with the same key `K1` that is processed on that node during that time will overwrite `<K1, V1>`, this is referred to as "being compacted". This has the same effect as [Kafka's log compaction](https://kafka.apache.org/documentation.html#compaction), but happens earlier, while the records are still in memory, and within your client-side application, rather than on the server-side (i.e. the Kafka broker). After flushing, `R2` is forwarded to the next processing node and then written to the local state store.
 
-The semantics of caching is that data is flushed to the state store and forwarded to the next downstream processor node whenever the earliest of `commit.interval.ms` or `cache.max.bytes.buffering` (cache pressure) hits. Both `commit.interval.ms` and `cache.max.bytes.buffering` are global parameters. As such, it is not possible to specify different parameters for individual nodes.
+The semantics of caching is that data is flushed to the state store and forwarded to the next downstream processor node whenever the earliest of `commit.interval.ms` or `statestore.cache.max.bytes` (cache pressure) hits. Both `commit.interval.ms` and `statestore.cache.max.bytes` are global parameters. As such, it is not possible to specify different parameters for individual nodes.
 
 Here are example settings for both parameters based on desired scenarios.
 
@@ -78,13 +77,13 @@ Here are example settings for both parameters based on desired scenarios.
         
         // Disable record cache
         Properties props = new Properties();
-        props.put(StreamsConfig.CACHE_MAX_BYTES_BUFFERING_CONFIG, 0);
+        props.put(StreamsConfig.STATESTORE_CACHE_MAX_BYTES_CONFIG, 0);
 
   * To enable caching but still have an upper bound on how long records will be cached, you can set the commit interval. In this example, it is set to 1000 milliseconds:
         
         Properties props = new Properties();
-        // Enable record cache of size 10 MB.
-        props.put(StreamsConfig.CACHE_MAX_BYTES_BUFFERING_CONFIG, 10 * 1024 * 1024L);
+        // Enable record cache of size 10 MiB.
+        props.put(StreamsConfig.STATESTORE_CACHE_MAX_BYTES_CONFIG, 10 * 1024 * 1024L);
         // Set commit interval to 1 second.
         props.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 1000);
 
@@ -105,6 +104,25 @@ The effect of these two configurations is described in the figure below. The rec
 
 
 ![](/{version}/images/streams-cache-and-commit-interval.png)
+
+## Disabling the record cache
+
+If you set `statestore.cache.max.bytes` to 0, the aggregation in the example above writes each sum for key `A` to the state store and forwards it downstream.
+
+Disabling the cache does not synchronize a [KStream-KTable join](../dsl-api#kstream-ktable-join) because the cache does not control the order in which records from the two input topics are processed. For example, in an inner join without a grace period, an order triggers a lookup in the customer table. If the customer is missing, the join produces no output. Adding the customer later does not trigger another lookup for that order.
+
+## Monitoring and tuning the record cache
+
+To monitor the record cache, set `metrics.recording.level` to `DEBUG`.
+
+  * The [task metric](/{version}/operations/monitoring#task-metrics) `cache-size-bytes-total` gives the current cache size in bytes across all stores for a task. Add the values for all tasks on a thread to find out how much of its cache the thread is using.
+  * The [record cache metric](/{version}/operations/monitoring#record-cache-metrics) `hit-ratio-avg` reports the average of the cumulative hit ratios recorded on cache hits for a store.
+
+For example, suppose you configure a 10 MiB cache for an instance with two stream threads and no global stream thread. Each thread has 5 MiB. If the two tasks on one thread consistently use 3 MiB and 1.9 MiB, the thread is using almost all of its cache.
+
+In this example, if the application frequently reads the same keys, try increasing `statestore.cache.max.bytes` to 20 MiB (10 MiB per thread). Run the same workload again and compare `hit-ratio-avg`, throughput, and latency to determine whether the larger cache improves performance.
+
+If all threads consistently use only a small fraction of their cache, try reducing `statestore.cache.max.bytes` and compare throughput and latency under the same workload.
 
 # Record caches in the Processor API
 
