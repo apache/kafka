@@ -19,6 +19,8 @@ package org.apache.kafka.server.share.persister;
 
 import org.apache.kafka.clients.KafkaClient;
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.message.ReadShareGroupStateResponseData;
+import org.apache.kafka.common.message.WriteShareGroupStateRequestData;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.DeleteShareGroupStateResponse;
 import org.apache.kafka.common.requests.InitializeShareGroupStateResponse;
@@ -26,6 +28,7 @@ import org.apache.kafka.common.requests.ReadShareGroupStateResponse;
 import org.apache.kafka.common.requests.ReadShareGroupStateSummaryResponse;
 import org.apache.kafka.common.requests.WriteShareGroupStateResponse;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.server.share.SharePartitionKey;
 import org.apache.kafka.server.util.timer.Timer;
 
 import org.slf4j.Logger;
@@ -64,6 +67,50 @@ public class DefaultStatePersister implements Persister {
 
     private void start() {
         this.stateManager.start();
+    }
+
+    @Override
+    public CompletableFuture<ReadShareGroupStateResponseData.PartitionResult> readFencedState(
+        SharePartitionKey key,
+        int leaderEpoch,
+        Uuid expectedWriterGeneration,
+        Uuid newWriterGeneration
+    ) {
+        var result = new CompletableFuture<ReadShareGroupStateResponse>();
+        stateManager.enqueue(stateManager.new FencedReadStateHandler(key.groupId(), key.topicId(), key.partition(), leaderEpoch,
+            expectedWriterGeneration, newWriterGeneration, result));
+        return result.thenApply(response -> {
+            var state = response.data().results().get(0).partitions().get(0);
+            throwIfStateError(state.errorCode(), state.errorMessage());
+            return state;
+        });
+    }
+
+    @Override
+    public CompletableFuture<Void> writeFencedState(
+        SharePartitionKey key,
+        WriteShareGroupStateRequestData.PartitionData partition,
+        String transactionalId,
+        long producerId,
+        short producerEpoch
+    ) {
+        var result = new CompletableFuture<WriteShareGroupStateResponse>();
+        var partitionData = partition.duplicate().setPartition(key.partition());
+        stateManager.enqueue(transactionalId == null ?
+            stateManager.new FencedWriteStateHandler(key.groupId(), key.topicId(), partitionData, result) :
+            stateManager.new TransactionalWriteStateHandler(key.groupId(), key.topicId(), partitionData,
+                transactionalId, producerId, producerEpoch, result));
+        return result.thenAccept(response -> {
+            var state = response.data().results().get(0).partitions().get(0);
+            throwIfStateError(state.errorCode(), state.errorMessage());
+        });
+    }
+
+    private static void throwIfStateError(short errorCode, String errorMessage) {
+        Errors error = Errors.forCode(errorCode);
+        if (error != Errors.NONE) {
+            throw error.exception(errorMessage);
+        }
     }
 
     @Override

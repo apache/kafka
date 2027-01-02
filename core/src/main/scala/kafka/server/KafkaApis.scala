@@ -244,6 +244,8 @@ class KafkaApis(val requestChannel: RequestChannel,
         case ApiKeys.SHARE_GROUP_DESCRIBE => handleShareGroupDescribe(request).exceptionally(handleError)
         case ApiKeys.SHARE_FETCH => handleShareFetchRequest(request).exceptionally(handleError)
         case ApiKeys.SHARE_ACKNOWLEDGE => handleShareAcknowledgeRequest(request).exceptionally(handleError)
+        case ApiKeys.TXN_SHARE_ACKNOWLEDGE => handleTxnShareAcknowledgeRequest(request).exceptionally(handleError)
+        case ApiKeys.TXN_COMPLETE => handleTxnCompleteRequest(request)
         case ApiKeys.INITIALIZE_SHARE_GROUP_STATE => handleInitializeShareGroupStateRequest(request).exceptionally(handleError)
         case ApiKeys.READ_SHARE_GROUP_STATE => handleReadShareGroupStateRequest(request).exceptionally(handleError)
         case ApiKeys.WRITE_SHARE_GROUP_STATE => handleWriteShareGroupStateRequest(request).exceptionally(handleError)
@@ -1853,15 +1855,15 @@ class KafkaApis(val requestChannel: RequestChannel,
         val markerTransactionVersion = marker.transactionVersion
 
         partitionsWithCompatibleMessageFormat.foreach { partition =>
-          if (partition.topic == GROUP_METADATA_TOPIC_NAME) {
-            groupCoordinator.completeTransaction(
-              partition,
-              marker.producerId,
-              marker.producerEpoch,
-              marker.coordinatorEpoch,
-              marker.transactionResult,
-              markerTransactionVersion
-            ).whenComplete { (_, exception) =>
+          if (partition.topic == GROUP_METADATA_TOPIC_NAME || partition.topic == SHARE_GROUP_STATE_TOPIC_NAME) {
+            val completion = if (partition.topic == GROUP_METADATA_TOPIC_NAME) {
+              groupCoordinator.completeTransaction(partition, marker.producerId, marker.producerEpoch,
+                marker.coordinatorEpoch, marker.transactionResult, markerTransactionVersion)
+            } else {
+              shareCoordinator.completeTransaction(partition, marker.producerId, marker.producerEpoch,
+                marker.coordinatorEpoch, marker.transactionResult, markerTransactionVersion)
+            }
+            completion.whenComplete { (_, exception) =>
               val error = if (exception == null) {
                 Errors.NONE
               } else {
@@ -3793,6 +3795,95 @@ class KafkaApis(val requestChannel: RequestChannel,
       }
   }
 
+  def handleTxnShareAcknowledgeRequest(request: Request): CompletableFuture[Unit] = {
+    val txnRequest = request.body(classOf[TxnShareAcknowledgeRequest])
+    val data = txnRequest.data
+
+    def respondWithError(error: Throwable): CompletableFuture[Unit] = {
+      requestHelper.sendMaybeThrottle(request, txnRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, error))
+      CompletableFuture.completedFuture[Unit](())
+    }
+
+    if (!shareVersion().supportsTransactionalAcknowledgements) {
+      return respondWithError(Errors.UNSUPPORTED_VERSION.exception)
+    }
+    if (data.groupId == null || data.groupId.isEmpty || data.transactionalId == null || data.transactionalId.isEmpty ||
+      data.producerId < 0 || data.producerEpoch < 0 || data.producerEpoch == Short.MaxValue ||
+      !isMemberIdValid(data.memberId) || data.shareSessionEpoch <= 0 || data.topics.isEmpty) {
+      return respondWithError(Errors.INVALID_REQUEST.exception)
+    }
+    if (!authHelper.authorize(request.context, READ, GROUP, data.groupId)) {
+      return respondWithError(Errors.GROUP_AUTHORIZATION_FAILED.exception)
+    }
+    if (!authHelper.authorize(request.context, WRITE, TRANSACTIONAL_ID, data.transactionalId)) {
+      return respondWithError(Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED.exception)
+    }
+
+    val keys = mutable.Set.empty[(Uuid, Int)]
+    if (data.topics.asScala.exists(topic => topic.partitions.isEmpty || topic.partitions.asScala.exists { partition =>
+      partition.partitionIndex < 0 || partition.acknowledgementBatches.isEmpty ||
+        !keys.add((topic.topicId, partition.partitionIndex))
+    })) {
+      return respondWithError(Errors.INVALID_REQUEST.exception)
+    }
+
+    try {
+      sharePartitionManager.acknowledgeSessionUpdate(data.groupId, data.memberId, data.shareSessionEpoch, request.context.connectionId)
+    } catch {
+      case e: Exception => return respondWithError(e)
+    }
+
+    val topicNames = metadataCache.topicIdsToNames()
+    val topicErrors = mutable.Map.empty[Uuid, Errors]
+    val acknowledgeTopics = new util.HashMap[TopicIdPartition, util.List[TxnShareAcknowledgeRequestData.AcknowledgementBatch]]()
+    def topicIdPartition(topicId: Uuid, partition: Int) =
+      new TopicIdPartition(topicId, new TopicPartition(topicNames.get(topicId), partition))
+
+    data.topics.forEach { topic =>
+      val topicName = topicNames.get(topic.topicId)
+      if (topicName == null) {
+        topicErrors += topic.topicId -> Errors.UNKNOWN_TOPIC_ID
+      } else if (!authHelper.authorize(request.context, READ, TOPIC, topicName)) {
+        topicErrors += topic.topicId -> Errors.TOPIC_AUTHORIZATION_FAILED
+      } else {
+        topic.partitions.forEach { partition =>
+          acknowledgeTopics.put(topicIdPartition(topic.topicId, partition.partitionIndex), partition.acknowledgementBatches)
+        }
+      }
+    }
+
+    sharePartitionManager.acknowledgeTransactional(data.groupId, data.memberId, data.transactionalId, data.producerId,
+      data.producerEpoch, acknowledgeTopics).thenApply[Unit] { results =>
+      val response = new TxnShareAcknowledgeResponseData()
+      data.topics.forEach { topic =>
+        val partitions = topic.partitions.asScala.map { partition =>
+          val partitionResponse = new TxnShareAcknowledgeResponseData.TxnShareAcknowledgePartitionResponse()
+            .setPartitionIndex(partition.partitionIndex)
+          topicErrors.get(topic.topicId) match {
+            case Some(error) => partitionResponse.setErrorCode(error.code)
+            case None =>
+              val result = results.get(topicIdPartition(topic.topicId, partition.partitionIndex))
+              partitionResponse.setErrorCode(result.errorCode).setErrorMessage(result.errorMessage)
+          }
+        }
+        response.responses.add(new TxnShareAcknowledgeResponseData.TxnShareAcknowledgeTopicResponse()
+          .setTopicId(topic.topicId).setPartitions(partitions.toList.asJava))
+      }
+      requestHelper.sendMaybeThrottle(request, new TxnShareAcknowledgeResponse(response))
+    }
+  }
+
+  def handleTxnCompleteRequest(request: Request): Unit = {
+    authHelper.authorizeClusterOperation(request, CLUSTER_ACTION)
+    val transactions = request.body(classOf[TxnCompleteRequest]).data.transactions.asScala
+    sharePartitionManager.reconcileTransactionalAcknowledgements(transactions.map(transaction => Long.box(transaction.producerId)).toSet.asJava)
+    val response = new TxnCompleteResponseData().setTransactions(transactions.map { transaction =>
+      new TxnCompleteResponseData.TxnCompleteTransactionResponse().setTransactionalId(transaction.transactionalId)
+        .setProducerId(transaction.producerId).setProducerEpoch(transaction.producerEpoch)
+    }.asJava)
+    requestHelper.sendResponseExemptThrottle(request, new TxnCompleteResponse(response))
+  }
+
   def handleInitializeShareGroupStateRequest(request: Request): CompletableFuture[Unit] = {
     val initializeShareGroupStateRequest = request.body(classOf[InitializeShareGroupStateRequest])
     // We do not need a check for isShareGroupProtocolEnabled in this RPC since there is a check for it in ShareFetch/ShareAcknowledge RPCs,
@@ -3852,6 +3943,11 @@ class KafkaApis(val requestChannel: RequestChannel,
           writeShareGroupStateRequest.data(),
           Errors.CLUSTER_AUTHORIZATION_FAILED
         )))
+      return CompletableFuture.completedFuture[Unit](())
+    }
+
+    if (writeShareGroupStateRequest.data.transactionalId != null && !shareVersion().supportsTransactionalAcknowledgements) {
+      requestHelper.sendMaybeThrottle(request, writeShareGroupStateRequest.getErrorResponse(Errors.UNSUPPORTED_VERSION.exception))
       return CompletableFuture.completedFuture[Unit](())
     }
 

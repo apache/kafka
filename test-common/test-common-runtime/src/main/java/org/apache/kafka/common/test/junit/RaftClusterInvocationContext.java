@@ -288,6 +288,19 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
             }
         }
 
+        /**
+         * Returns the newest default level whose dependencies fit the levels specified by the test. For example,
+         * share.version 3 needs transaction.version 2, so a test with transaction.version 1 gets share.version 2.
+         */
+        private short compatibleDefaultLevel(Feature feature, Map<String, Short> specifiedFeatureLevels) {
+            short level = feature.defaultLevel(clusterConfig.metadataVersion());
+            while (level > 0 && feature.fromFeatureLevel(level, true).dependencies().entrySet().stream().anyMatch(dependency ->
+                specifiedFeatureLevels.getOrDefault(dependency.getKey(), Short.MAX_VALUE) < dependency.getValue())) {
+                level--;
+            }
+            return level;
+        }
+
         public void start(Map<String, String> extraServerProperties) throws Exception {
             Map<String, String> serverProperties = new HashMap<>(clusterConfig.serverProperties());
             serverProperties.putAll(extraServerProperties);
@@ -312,10 +325,11 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
             newFeatureLevels.put(MetadataVersion.FEATURE_NAME, clusterConfig.metadataVersion().featureLevel());
 
             // Add default values for features that were not specified.
+            Map<String, Short> specifiedFeatureLevels = Map.copyOf(newFeatureLevels);
             Feature.PRODUCTION_FEATURES.forEach(supportedFeature -> {
                 if (!newFeatureLevels.containsKey(supportedFeature.featureName())) {
                     newFeatureLevels.put(supportedFeature.featureName(),
-                        supportedFeature.defaultLevel(clusterConfig.metadataVersion()));
+                        compatibleDefaultLevel(supportedFeature, specifiedFeatureLevels));
                 }
             });
 

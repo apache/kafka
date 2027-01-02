@@ -349,7 +349,8 @@ public class RequestManagers implements Closeable {
                                                      final GroupRebalanceConfig groupRebalanceConfig,
                                                      final ShareFetchMetricsManager shareFetchMetricsManager,
                                                      final Optional<ClientTelemetryReporter> clientTelemetryReporter,
-                                                     final Metrics metrics
+                                                     final Metrics metrics,
+                                                     final ApiVersions apiVersions
     ) {
         return new CachedSupplier<>() {
             @Override
@@ -397,6 +398,7 @@ public class RequestManagers implements Closeable {
                         fetchBuffer,
                         shareAcknowledgementEventHandler,
                         shareFetchMetricsManager,
+                        new TransactionalShareFeature(apiVersions, backgroundEventHandler),
                         retryBackoffMs,
                         retryBackoffMaxMs);
                 shareMembershipManager.registerStateListener(shareConsumeRequestManager);

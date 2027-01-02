@@ -33,14 +33,16 @@ public enum AcknowledgeType {
     /** The record was consumed successfully. */
     ACCEPT((byte) 1),
 
-    /** The record was not consumed successfully, and is released for another delivery attempt. */
+    /** The record was not consumed successfully, and is released for another delivery attempt.
+     *  This acknowledge type is not permitted in the transactional acknowledgement mode. */
     RELEASE((byte) 2),
 
     /** The record was not consumed successfully, and is rejected without further delivery attempts. */
     REJECT((byte) 3),
 
     /** The record is still being processed, and the acquisition lock is renewed so processing can continue. When
-     *  a record is renewed successfully, it is returned again by the {@link ShareConsumer#poll(Duration)} call. */
+     *  a record is renewed successfully, it is returned again by the {@link ShareConsumer#poll(Duration)} call.
+     *  This acknowledge type is not permitted in the transactional acknowledgement mode. */
     RENEW((byte) 4);
 
     /** The unique identifier for this acknowledge type. */

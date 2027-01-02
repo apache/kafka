@@ -16,18 +16,23 @@
  */
 package org.apache.kafka.clients.consumer.internals;
 
+import org.apache.kafka.clients.ApiVersions;
 import org.apache.kafka.clients.ClientResponse;
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.KafkaClient;
 import org.apache.kafka.clients.Metadata;
 import org.apache.kafka.clients.MockClient;
+import org.apache.kafka.clients.NodeApiVersions;
 import org.apache.kafka.clients.consumer.AcknowledgeType;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.internals.events.BackgroundEvent;
 import org.apache.kafka.clients.consumer.internals.events.BackgroundEventHandler;
+import org.apache.kafka.clients.consumer.internals.events.ErrorEvent;
 import org.apache.kafka.clients.consumer.internals.events.ShareAcknowledgementEvent;
 import org.apache.kafka.clients.consumer.internals.events.ShareAcknowledgementEventHandler;
 import org.apache.kafka.clients.consumer.internals.metrics.AsyncConsumerMetrics;
+import org.apache.kafka.clients.producer.internals.ShareTransactionParticipant.TransactionContext;
 import org.apache.kafka.common.Cluster;
 import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.KafkaException;
@@ -42,15 +47,20 @@ import org.apache.kafka.common.errors.DisconnectException;
 import org.apache.kafka.common.errors.InvalidRecordStateException;
 import org.apache.kafka.common.errors.NetworkException;
 import org.apache.kafka.common.errors.NotLeaderOrFollowerException;
+import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.apache.kafka.common.errors.UnknownServerException;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.internals.ClusterResourceListeners;
+import org.apache.kafka.common.message.ApiVersionsResponseData;
 import org.apache.kafka.common.message.RequestHeaderData;
 import org.apache.kafka.common.message.ShareAcknowledgeResponseData;
 import org.apache.kafka.common.message.ShareFetchRequestData;
 import org.apache.kafka.common.message.ShareFetchResponseData;
+import org.apache.kafka.common.message.TxnShareAcknowledgeRequestData;
+import org.apache.kafka.common.message.TxnShareAcknowledgeResponseData;
 import org.apache.kafka.common.metrics.MetricConfig;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.protocol.ApiKeys;
@@ -71,6 +81,8 @@ import org.apache.kafka.common.requests.ShareAcknowledgeResponse;
 import org.apache.kafka.common.requests.ShareFetchRequest;
 import org.apache.kafka.common.requests.ShareFetchResponse;
 import org.apache.kafka.common.requests.ShareRequestMetadata;
+import org.apache.kafka.common.requests.TxnShareAcknowledgeRequest;
+import org.apache.kafka.common.requests.TxnShareAcknowledgeResponse;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.Deserializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
@@ -117,6 +129,7 @@ import java.util.stream.Stream;
 import static org.apache.kafka.clients.consumer.ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG;
 import static org.apache.kafka.clients.consumer.ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG;
 import static org.apache.kafka.clients.consumer.internals.events.CompletableEvent.calculateDeadlineMs;
+import static org.apache.kafka.test.TestUtils.assertFutureThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -126,12 +139,15 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @SuppressWarnings({"ClassDataAbstractionCoupling", "ClassFanOutComplexity", "JavaNCSS"})
 public class ShareConsumeRequestManagerTest {
@@ -175,6 +191,8 @@ public class ShareConsumeRequestManagerTest {
     private ShareFetchMetricsRegistry shareFetchMetricsRegistry;
     private List<Map<TopicIdPartition, Acknowledgements>> completedAcknowledgements;
     private HashSet<Long> renewedRecords;
+    private final ApiVersions apiVersions = new ApiVersions();
+    private final LinkedBlockingQueue<BackgroundEvent> backgroundEvents = new LinkedBlockingQueue<>();
 
     @BeforeEach
     public void setup() {
@@ -207,6 +225,177 @@ public class ShareConsumeRequestManagerTest {
 
     private int sendFetches() {
         return shareConsumeRequestManager.sendFetches();
+    }
+
+    @Test
+    public void testTransactionalStageBatchesByAcquisitionAndWaitsForResponse() {
+        buildRequestManager();
+        assignFromSubscribed(Set.of(tp0));
+        sendFetchAndVerifyResponse(records, acquiredRecords, Errors.NONE);
+        Uuid member = shareConsumeRequestManager.sessionHandler(0).transactionalAcknowledgementMetadata().memberId();
+        Uuid firstAcquisition = Uuid.randomUuid();
+        Uuid secondAcquisition = Uuid.randomUuid();
+        List<TransactionalShareAcknowledgement> acknowledgements = List.of(
+            new TransactionalShareAcknowledgement(0, member, tip0, 4L, secondAcquisition, AcknowledgeType.ACCEPT.id, new AtomicInteger()),
+            new TransactionalShareAcknowledgement(0, member, tip0, 2L, firstAcquisition, AcknowledgeType.ACCEPT.id, new AtomicInteger()),
+            new TransactionalShareAcknowledgement(0, member, tip0, 1L, firstAcquisition, AcknowledgeType.ACCEPT.id, new AtomicInteger()));
+        TransactionContext transaction = mock(TransactionContext.class);
+        when(transaction.transactionalId()).thenReturn("share-transaction");
+        when(transaction.producerId()).thenReturn(42L);
+        when(transaction.producerEpoch()).thenReturn((short) 3);
+        CompletableFuture<Void> stage = shareConsumeRequestManager.acknowledgeTransactional(transaction, acknowledgements, time.milliseconds() + 1000);
+        NetworkClientDelegate.PollResult result = shareConsumeRequestManager.poll(time.milliseconds());
+        assertEquals(1, result.unsentRequests.size());
+        NetworkClientDelegate.UnsentRequest request = result.unsentRequests.get(0);
+        TxnShareAcknowledgeRequestData data = ((TxnShareAcknowledgeRequest.Builder) request.requestBuilder()).build((short) 0).data();
+        assertEquals("share-transaction", data.transactionalId());
+        assertEquals(42L, data.producerId());
+        assertEquals(3, data.producerEpoch());
+        assertEquals(member.toString(), data.memberId());
+        assertTrue(data.shareSessionEpoch() > 0);
+        List<TxnShareAcknowledgeRequestData.AcknowledgementBatch> batches = data.topics().iterator().next().partitions().iterator().next().acknowledgementBatches();
+        assertEquals(2, batches.size());
+        assertEquals(1L, batches.get(0).firstOffset());
+        assertEquals(2L, batches.get(0).lastOffset());
+        assertEquals(firstAcquisition, batches.get(0).acquisitionId());
+        assertEquals(4L, batches.get(1).firstOffset());
+        assertEquals(secondAcquisition, batches.get(1).acquisitionId());
+        assertFalse(stage.isDone());
+        completeTransactionalStage(request, List.of(transactionalPartitionResponse(0, Errors.NONE)));
+        assertTrue(stage.isDone());
+        assertFalse(stage.isCompletedExceptionally());
+        assertTrue(completedAcknowledgements.isEmpty());
+        verify(metricsManager).recordAcknowledgementSent(3);
+        verify(metricsManager, never()).recordFailedAcknowledgements(anyInt());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testTransactionalStageRejectsMissingOrDuplicatePartitionResponse(boolean duplicate) {
+        buildRequestManager();
+        assignFromSubscribed(Set.of(tp0));
+        sendFetchAndVerifyResponse(records, acquiredRecords, Errors.NONE);
+        Uuid member = shareConsumeRequestManager.sessionHandler(0).transactionalAcknowledgementMetadata().memberId();
+        CompletableFuture<Void> stage = shareConsumeRequestManager.acknowledgeTransactional(mock(TransactionContext.class),
+            List.of(new TransactionalShareAcknowledgement(0, member, tip0, 1L, Uuid.randomUuid(), AcknowledgeType.ACCEPT.id, new AtomicInteger())),
+            time.milliseconds() + 1000);
+        NetworkClientDelegate.UnsentRequest request = shareConsumeRequestManager.poll(time.milliseconds()).unsentRequests.get(0);
+        completeTransactionalStage(request, duplicate ? List.of(transactionalPartitionResponse(0, Errors.NONE), transactionalPartitionResponse(0, Errors.NONE)) : List.of());
+        assertTrue(stage.isCompletedExceptionally());
+        verify(metricsManager).recordFailedAcknowledgements(1);
+    }
+
+    @Test
+    public void testTransactionalAcknowledgementAfterSubscriptionChange() {
+        buildRequestManager();
+        assignFromSubscribed(Set.of(tp0));
+        sendFetchAndVerifyResponse(records, acquiredRecords, Errors.NONE);
+        Uuid member = shareConsumeRequestManager.sessionHandler(0).transactionalAcknowledgementMetadata().memberId();
+        subscriptions.subscribe(Set.of(topicName2));
+        metadata.updateWithCurrentRequestVersion(RequestTestUtils.metadataUpdateWithIds("kafka-cluster", 1,
+            Map.of(), Map.of(topicName2, 1), tp -> validLeaderEpoch, topicIds), true, 0L);
+        assertFalse(metadata.topicIds().containsKey(tp0.topic()));
+
+        CompletableFuture<Void> stage = shareConsumeRequestManager.acknowledgeTransactional(mock(TransactionContext.class),
+            List.of(new TransactionalShareAcknowledgement(0, member, tip0, 1L, Uuid.randomUuid(), AcknowledgeType.ACCEPT.id, new AtomicInteger())),
+            time.milliseconds() + 1000);
+
+        assertEquals(1, shareConsumeRequestManager.poll(time.milliseconds()).unsentRequests.size());
+        assertFalse(stage.isDone());
+    }
+
+    @Test
+    public void testTransactionalStageExpiresWithoutFallingBackToNormalAcknowledgement() {
+        buildRequestManager();
+        assignFromSubscribed(Set.of(tp0));
+        sendFetchAndVerifyResponse(records, acquiredRecords, Errors.NONE);
+        Uuid member = shareConsumeRequestManager.sessionHandler(0).transactionalAcknowledgementMetadata().memberId();
+        CompletableFuture<Void> stage = shareConsumeRequestManager.acknowledgeTransactional(mock(TransactionContext.class),
+            List.of(new TransactionalShareAcknowledgement(0, member, tip0, 1L, Uuid.randomUuid(), AcknowledgeType.ACCEPT.id, new AtomicInteger())),
+            time.milliseconds());
+        assertTrue(shareConsumeRequestManager.poll(time.milliseconds()).unsentRequests.isEmpty());
+        assertTrue(stage.isCompletedExceptionally());
+        assertTrue(completedAcknowledgements.isEmpty());
+        verify(metricsManager, never()).recordAcknowledgementSent(anyInt());
+        verify(metricsManager).recordFailedAcknowledgements(1);
+    }
+
+    @Test
+    public void testTransactionalStageFailureIsCountedOnce() {
+        buildRequestManager();
+        assignFromSubscribed(Set.of(tp0));
+        sendFetchAndVerifyResponse(records, acquiredRecords, Errors.NONE);
+        Uuid member = shareConsumeRequestManager.sessionHandler(0).transactionalAcknowledgementMetadata().memberId();
+        CompletableFuture<Void> stage = shareConsumeRequestManager.acknowledgeTransactional(mock(TransactionContext.class),
+            List.of(new TransactionalShareAcknowledgement(0, member, tip0, 1L, Uuid.randomUuid(), AcknowledgeType.ACCEPT.id, new AtomicInteger())),
+            time.milliseconds() + 1000);
+        NetworkClientDelegate.UnsentRequest request = shareConsumeRequestManager.poll(time.milliseconds()).unsentRequests.get(0);
+        time.sleep(1000);
+        shareConsumeRequestManager.poll(time.milliseconds());
+        assertFutureThrows(TimeoutException.class, stage);
+        completeTransactionalStage(request, List.of(transactionalPartitionResponse(0, Errors.INVALID_RECORD_STATE)));
+        verify(metricsManager).recordAcknowledgementSent(1);
+        verify(metricsManager).recordFailedAcknowledgements(1);
+    }
+
+    @Test
+    public void testTransactionalFetchReportsUnsupportedBrokerOncePerPoll() {
+        buildTransactionalRequestManager();
+        assignFromSubscribed(Set.of(tp0));
+        for (int applicationPoll = 0; applicationPoll < 2; applicationPoll++) {
+            client.prepareUnsupportedVersionResponse(request -> request instanceof ShareFetchRequest);
+            assertEquals(1, sendFetches());
+            networkClientDelegate.poll(time.timer(0));
+            assertUnsupportedVersionReported();
+            assertTrue(shareConsumeRequestManager.poll(time.milliseconds()).unsentRequests.isEmpty());
+        }
+    }
+
+    @Test
+    public void testTransactionalFetchRequiresShareVersionThree() {
+        buildTransactionalRequestManager();
+        assignFromSubscribed(Set.of(tp0));
+        finalizeShareVersion(2, 1);
+        assertEquals(0, sendFetches());
+        assertUnsupportedVersionReported();
+        finalizeShareVersion(3, 2);
+        assertEquals(1, sendFetches());
+        assertTrue(backgroundEvents.isEmpty());
+    }
+
+    @Test
+    public void testPlainFetchDoesNotRequireShareVersionThree() {
+        buildRequestManager();
+        assignFromSubscribed(Set.of(tp0));
+        finalizeShareVersion(2, 1);
+        client.prepareUnsupportedVersionResponse(request -> request instanceof ShareFetchRequest);
+        assertEquals(1, sendFetches());
+        networkClientDelegate.poll(time.timer(0));
+        assertTrue(backgroundEvents.isEmpty());
+    }
+
+    private void finalizeShareVersion(int level, long epoch) {
+        apiVersions.update("0", new NodeApiVersions(List.of(), List.of(), List.of(new ApiVersionsResponseData.FinalizedFeatureKey()
+            .setName("share.version").setMinVersionLevel((short) level).setMaxVersionLevel((short) level)), epoch));
+    }
+
+    private void assertUnsupportedVersionReported() {
+        assertEquals(1, backgroundEvents.size());
+        assertInstanceOf(UnsupportedVersionException.class, ((ErrorEvent) backgroundEvents.remove()).error());
+    }
+
+    private TxnShareAcknowledgeResponseData.TxnShareAcknowledgePartitionResponse transactionalPartitionResponse(int partition, Errors error) {
+        return new TxnShareAcknowledgeResponseData.TxnShareAcknowledgePartitionResponse().setPartitionIndex(partition).setErrorCode(error.code());
+    }
+
+    private void completeTransactionalStage(NetworkClientDelegate.UnsentRequest request,
+                                           List<TxnShareAcknowledgeResponseData.TxnShareAcknowledgePartitionResponse> partitions) {
+        TxnShareAcknowledgeResponseData data = new TxnShareAcknowledgeResponseData();
+        data.responses().add(new TxnShareAcknowledgeResponseData.TxnShareAcknowledgeTopicResponse().setTopicId(topicId).setPartitions(partitions));
+        TxnShareAcknowledgeResponse response = new TxnShareAcknowledgeResponse(data);
+        request.future().complete(new ClientResponse(
+            new RequestHeader(ApiKeys.TXN_SHARE_ACKNOWLEDGE, (short) 0, "test", 0), request.handler(), "0",
+            time.milliseconds(), time.milliseconds(), false, null, null, response));
     }
 
     @Test
@@ -4267,9 +4456,7 @@ public class ShareConsumeRequestManagerTest {
                                             ShareSubscriptionState subscriptionState,
                                             LogContext logContext,
                                             String memberId,
-                                                                                   ShareAcquireMode shareAcquireMode) {
-        buildDependencies(metricConfig, subscriptionState, logContext);
-        Deserializers<K, V> deserializers = new Deserializers<>(keyDeserializer, valueDeserializer, metrics);
+                                            ShareAcquireMode shareAcquireMode) {
         int maxWaitMs = 0;
         int maxBytes = Integer.MAX_VALUE;
         int fetchSize = 1000;
@@ -4284,6 +4471,36 @@ public class ShareConsumeRequestManagerTest {
                 CommonClientConfigs.DEFAULT_CLIENT_RACK,
                 IsolationLevel.READ_UNCOMMITTED,
                 shareAcquireMode);
+        buildRequestManager(metricConfig, keyDeserializer, valueDeserializer,
+                subscriptionState, logContext, memberId, shareFetchConfig);
+    }
+
+    private void buildTransactionalRequestManager() {
+        Properties properties = new Properties();
+        properties.put(KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class);
+        properties.put(VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class);
+        properties.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092");
+        properties.put(ConsumerConfig.SHARE_ACKNOWLEDGEMENT_MODE_CONFIG, "transactional");
+        properties.put(ConsumerConfig.SHARE_ACQUIRE_MODE_CONFIG, "record_limit");
+        ConsumerConfig config = new ConsumerConfig(properties) {
+            @Override
+            protected void checkUnsupportedConfigsPostProcess() {
+            }
+        };
+        LogContext logContext = new LogContext();
+        buildRequestManager(new MetricConfig(), new ByteArrayDeserializer(), new ByteArrayDeserializer(),
+                new ShareSubscriptionState(logContext), logContext, Uuid.randomUuid().toString(), new ShareFetchConfig(config));
+    }
+
+    private <K, V> void buildRequestManager(MetricConfig metricConfig,
+                                            Deserializer<K> keyDeserializer,
+                                            Deserializer<V> valueDeserializer,
+                                            ShareSubscriptionState subscriptionState,
+                                            LogContext logContext,
+                                            String memberId,
+                                            ShareFetchConfig shareFetchConfig) {
+        buildDependencies(metricConfig, subscriptionState, logContext);
+        Deserializers<K, V> deserializers = new Deserializers<>(keyDeserializer, valueDeserializer, metrics);
         ShareFetchCollector<K, V> shareFetchCollector = new ShareFetchCollector<>(logContext,
                 metadata,
                 shareFetchConfig,
@@ -4341,7 +4558,9 @@ public class ShareConsumeRequestManagerTest {
                                                   ShareFetchCollector<K, V> fetchCollector,
                                                   String memberId) {
             super(time, logContext, groupId, metadata, subscriptions, shareFetchConfig, shareFetchBuffer,
-                acknowledgementEventHandler, metricsManager, retryBackoffMs, 1000);
+                acknowledgementEventHandler, metricsManager,
+                new TransactionalShareFeature(apiVersions, new BackgroundEventHandler(backgroundEvents, time, mock(AsyncConsumerMetrics.class))),
+                retryBackoffMs, 1000);
             this.shareFetchCollector = fetchCollector;
             if (memberId != null) {
                 onMemberEpochUpdated(Optional.empty(), memberId);

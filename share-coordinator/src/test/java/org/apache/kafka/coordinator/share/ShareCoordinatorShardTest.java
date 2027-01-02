@@ -34,6 +34,7 @@ import org.apache.kafka.common.requests.DeleteShareGroupStateResponse;
 import org.apache.kafka.common.requests.InitializeShareGroupStateResponse;
 import org.apache.kafka.common.requests.ReadShareGroupStateResponse;
 import org.apache.kafka.common.requests.ReadShareGroupStateSummaryResponse;
+import org.apache.kafka.common.requests.TransactionResult;
 import org.apache.kafka.common.requests.WriteShareGroupStateResponse;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
@@ -62,6 +63,7 @@ import org.apache.kafka.timeline.SnapshotRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.HashMap;
@@ -69,6 +71,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -93,6 +97,7 @@ class ShareCoordinatorShardTest {
     private static final Uuid TOPIC_ID = Uuid.randomUuid();
     private static final Uuid TOPIC_ID_2 = Uuid.randomUuid();
     private static final int PARTITION = 0;
+    private static final long LAST_REDUNDANT_OFFSET = 100L;
     private static final SharePartitionKey SHARE_PARTITION_KEY = SharePartitionKey.getInstance(GROUP_ID, TOPIC_ID, PARTITION);
     private static final Time TIME = new MockTime();
 
@@ -104,11 +109,16 @@ class ShareCoordinatorShardTest {
         private final SnapshotRegistry snapshotRegistry = new SnapshotRegistry(logContext);
         private CoordinatorMetadataImage metadataImage = null;
         private Map<String, String> configOverrides = new HashMap<>();
-        ShareCoordinatorOffsetsManager offsetsManager = mock(ShareCoordinatorOffsetsManager.class);
+        ShareCoordinatorOffsetsManager offsetsManager = null;
         private Time time;
+        private BooleanSupplier transactionalAcksEnabled = () -> true;
 
         ShareCoordinatorShard build() {
             if (metadataImage == null) metadataImage = mock(CoordinatorMetadataImage.class, RETURNS_DEEP_STUBS);
+            if (offsetsManager == null) {
+                offsetsManager = mock(ShareCoordinatorOffsetsManager.class);
+                when(offsetsManager.lastRedundantOffset()).thenReturn(Optional.of(LAST_REDUNDANT_OFFSET));
+            }
             if (config == null) {
                 config = ShareCoordinatorTestConfig.createConfig(ShareCoordinatorTestConfig.testConfigMap(configOverrides));
             }
@@ -120,7 +130,8 @@ class ShareCoordinatorShardTest {
                 metricsShard,
                 snapshotRegistry,
                 offsetsManager,
-                time == null ? TIME : time
+                time == null ? TIME : time,
+                transactionalAcksEnabled
             );
 
             var topicMetadata = mock(CoordinatorMetadataImage.TopicMetadata.class);
@@ -142,6 +153,11 @@ class ShareCoordinatorShardTest {
 
         public ShareCoordinatorShardBuilder setTime(Time time) {
             this.time = time;
+            return this;
+        }
+
+        public ShareCoordinatorShardBuilder setTransactionalAcksEnabled(BooleanSupplier transactionalAcksEnabled) {
+            this.transactionalAcksEnabled = transactionalAcksEnabled;
             return this;
         }
     }
@@ -2711,6 +2727,398 @@ class ShareCoordinatorShardTest {
             return ShareGroupOffset.fromRecord((ShareSnapshotValue) record);
         }
         return ShareGroupOffset.fromRecord((ShareUpdateValue) record);
+    }
+
+    @Test
+    public void testTransactionalShareUpdateIsPendingUntilCommitAndSnapshot() {
+        Uuid incarnation = activateTransactionalState();
+        WriteShareGroupStateRequestData request = transactionalWrite(incarnation, transactionalWriter, 3, 6, (byte) 2);
+        CoordinatorResult<WriteShareGroupStateResponseData, CoordinatorRecord> staged = shard.writeState(request);
+        assertEquals(Errors.NONE.code(), staged.response().results().get(0).partitions().get(0).errorCode());
+        shard.replay(3L, 17L, (short) 2, staged.records().get(0));
+
+        assertEquals(List.of(new PersisterStateBatch(0, 10, (byte) 0, (short) 1)),
+            shard.getShareStateMapValue(SHARE_PARTITION_KEY).stateBatches());
+        assertEquals(1, transactionalRead().pendingTransactions().size());
+        assertEquals(Optional.of(3L), shard.lastRedundantOffset().response());
+        assertTrue(shard.writeState(request).records().isEmpty());
+
+        assertEquals(new ShareCoordinatorShard.TransactionCompletion("txn", 17L, (short) 2, Set.of(SHARE_PARTITION_KEY)),
+            shard.transactionCompletion(17L).orElseThrow());
+        assertTrue(shard.transactionCompletion(18L).isEmpty());
+        shard.replayEndTransactionMarker(17L, (short) 3, TransactionResult.COMMIT);
+        assertTrue(transactionalRead().pendingTransactions().isEmpty());
+        assertTrue(shard.transactionCompletion(17L).isEmpty());
+        assertEquals(4, shard.getShareStateMapValue(SHARE_PARTITION_KEY).deliveryCompleteCount());
+        assertEquals(Optional.of(3L), shard.lastRedundantOffset().response());
+        shard.replayEndTransactionMarker(17L, (short) 3, TransactionResult.COMMIT);
+        assertEquals(4, shard.getShareStateMapValue(SHARE_PARTITION_KEY).deliveryCompleteCount());
+
+        CoordinatorResult<Void, CoordinatorRecord> covering = shard.snapshotColdPartitions();
+        assertEquals(1, covering.records().size());
+        shard.replay(5L, -1L, (short) -1, covering.records().get(0));
+        assertEquals(Optional.of(LAST_REDUNDANT_OFFSET), shard.lastRedundantOffset().response());
+        assertTrue(shard.snapshotColdPartitions().records().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 100})
+    public void testFencedFrontierWriteRetainsCommittedTerminalCount(int snapshotUpdateLimit) {
+        shard = new ShareCoordinatorShardBuilder().setConfigOverrides(Map.of(
+            ShareCoordinatorConfig.SNAPSHOT_UPDATE_RECORDS_PER_SNAPSHOT_CONFIG, Integer.toString(snapshotUpdateLimit))).build();
+        Uuid incarnation = activateTransactionalState();
+        CoordinatorRecord staged = shard.writeState(transactionalWrite(incarnation, transactionalWriter, 3, 9, (byte) 2))
+            .records().get(0);
+        shard.replay(3L, 17L, (short) 2, staged);
+        WriteShareGroupStateRequestData delayed = transactionalWrite(incarnation, transactionalWriter, 10, 10, (byte) 0)
+            .setTransactionalId(null).setProducerId(-1).setProducerEpoch((short) -1);
+        delayed.topics().get(0).partitions().get(0).setStartOffset(5).setDeliveryCompleteCount(0);
+
+        shard.replayEndTransactionMarker(17L, (short) 3, TransactionResult.COMMIT);
+        assertEquals(7, shard.getShareStateMapValue(SHARE_PARTITION_KEY).deliveryCompleteCount());
+        CoordinatorResult<WriteShareGroupStateResponseData, CoordinatorRecord> written = shard.writeState(delayed);
+        assertEquals(Errors.NONE.code(), written.response().results().get(0).partitions().get(0).errorCode());
+        CoordinatorRecord record = written.records().get(0);
+        if (snapshotUpdateLimit == 0) {
+            assertEquals(5, assertInstanceOf(ShareSnapshotValue.class, record.value().message()).deliveryCompleteCount());
+        } else {
+            assertEquals(5, assertInstanceOf(ShareUpdateValue.class, record.value().message()).deliveryCompleteCount());
+        }
+        shard.replay(4L, -1L, (short) -1, record);
+
+        ShareGroupOffset persisted = shard.getShareStateMapValue(SHARE_PARTITION_KEY);
+        assertEquals(5, persisted.startOffset());
+        assertEquals(5, persisted.deliveryCompleteCount());
+        assertEquals(List.of(new PersisterStateBatch(5, 9, (byte) 2, (short) 1),
+            new PersisterStateBatch(10, 10, (byte) 0, (short) 1)), persisted.stateBatches());
+        assertEquals(10, persisted.startOffset() + persisted.deliveryCompleteCount());
+    }
+
+    @Test
+    public void testTransactionalAbortAndOrdinaryOverlap() {
+        Uuid incarnation = activateTransactionalState();
+        CoordinatorResult<WriteShareGroupStateResponseData, CoordinatorRecord> staged = shard.writeState(
+            transactionalWrite(incarnation, transactionalWriter, 3, 6, (byte) 3));
+        shard.replay(3L, 17L, (short) 2, staged.records().get(0));
+        assertEquals((byte) 3, transactionalRead().pendingTransactions().get(0).stateBatches().get(0).deliveryState());
+        assertEquals((byte) 0, transactionalRead().stateBatches().get(0).deliveryState());
+
+        WriteShareGroupStateRequestData conflict = transactionalWrite(incarnation, transactionalWriter, 5, 8, (byte) 2)
+            .setTransactionalId(null).setProducerId(-1).setProducerEpoch((short) -1);
+        assertEquals(Errors.INVALID_RECORD_STATE.code(), shard.writeState(conflict).response()
+            .results().get(0).partitions().get(0).errorCode());
+        shard.replayEndTransactionMarker(17L, (short) 3, TransactionResult.ABORT);
+        assertTrue(transactionalRead().pendingTransactions().isEmpty());
+        assertEquals(List.of(new PersisterStateBatch(0, 10, (byte) 0, (short) 1)),
+            shard.getShareStateMapValue(SHARE_PARTITION_KEY).stateBatches());
+    }
+
+    @Test
+    public void testWriterGenerationFenceIsIdempotentAndPreservesPending() {
+        Uuid incarnation = activateTransactionalState();
+        CoordinatorResult<WriteShareGroupStateResponseData, CoordinatorRecord> staged = shard.writeState(
+            transactionalWrite(incarnation, transactionalWriter, 3, 6, (byte) 2));
+        shard.replay(3L, 17L, (short) 2, staged.records().get(0));
+        Uuid next = Uuid.randomUuid();
+        ReadShareGroupStateRequestData read = transactionalReadRequest();
+        read.topics().get(0).partitions().get(0).setExpectedWriterGeneration(transactionalWriter).setNewWriterGeneration(next);
+        CoordinatorResult<ReadShareGroupStateResponseData, CoordinatorRecord> fenced = shard.readStateAndMaybeUpdateLeaderEpoch(read);
+        assertEquals(1, fenced.records().size());
+        shard.replay(4L, -1L, (short) -1, fenced.records().get(0));
+        assertTrue(shard.readStateAndMaybeUpdateLeaderEpoch(read).records().isEmpty());
+        assertEquals(1, transactionalRead().pendingTransactions().size());
+        assertEquals(Optional.of(3L), shard.lastRedundantOffset().response());
+        assertEquals(Errors.FENCED_STATE_EPOCH.code(), shard.writeState(
+            transactionalWrite(incarnation, transactionalWriter, 3, 6, (byte) 2)).response()
+            .results().get(0).partitions().get(0).errorCode());
+    }
+
+    @Test
+    public void testMarkerRollbackRestoresPendingStateAndPin() {
+        ShareCoordinatorShardBuilder builder = new ShareCoordinatorShardBuilder();
+        shard = builder.build();
+        Uuid incarnation = activateTransactionalState();
+        CoordinatorResult<WriteShareGroupStateResponseData, CoordinatorRecord> staged = shard.writeState(
+            transactionalWrite(incarnation, transactionalWriter, 3, 6, (byte) 2));
+        shard.replay(3L, 17L, (short) 2, staged.records().get(0));
+        builder.snapshotRegistry.idempotentCreateSnapshot(4L);
+        shard.replayEndTransactionMarker(17L, (short) 3, TransactionResult.COMMIT);
+        assertEquals(4, shard.getShareStateMapValue(SHARE_PARTITION_KEY).deliveryCompleteCount());
+        builder.snapshotRegistry.revertToSnapshot(4L);
+        assertEquals(0, shard.getShareStateMapValue(SHARE_PARTITION_KEY).deliveryCompleteCount());
+        assertEquals(1, transactionalRead().pendingTransactions().size());
+        assertTrue(shard.transactionCompletion(17L).isPresent());
+        assertEquals(Optional.of(3L), shard.lastRedundantOffset().response());
+    }
+
+    @Test
+    public void testPendingTransactionSurvivesSnapshotBeforeMarkerReplay() {
+        Uuid incarnation = activateTransactionalState();
+        CoordinatorRecord update = shard.writeState(transactionalWrite(incarnation, transactionalWriter, 3, 6, (byte) 2))
+            .records().get(0);
+        shard.replay(3L, 17L, (short) 2, update);
+        CoordinatorRecord snapshot = ShareCoordinatorRecordHelpers.newShareSnapshotRecord(GROUP_ID, TOPIC_ID, PARTITION,
+            shard.getShareStateMapValue(SHARE_PARTITION_KEY).builderSupplier().setSnapshotEpoch(2).build());
+        shard.replay(4L, -1L, (short) -1, snapshot);
+        assertEquals(Optional.of(3L), shard.lastRedundantOffset().response());
+
+        ShareCoordinatorShard recovered = new ShareCoordinatorShardBuilder().build();
+        recovered.replay(3L, 17L, (short) 2, update);
+        recovered.replay(4L, -1L, (short) -1, snapshot);
+        recovered.replayEndTransactionMarker(17L, (short) 3, TransactionResult.COMMIT);
+        assertEquals(4, recovered.getShareStateMapValue(SHARE_PARTITION_KEY).deliveryCompleteCount());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testDeleteDiscardsPendingTransaction(boolean topicCleanup) {
+        Uuid incarnation = activateTransactionalState();
+        shard.replay(3L, 17L, (short) 2, shard.writeState(
+            transactionalWrite(incarnation, transactionalWriter, 3, 6, (byte) 2)).records().get(0));
+
+        List<CoordinatorRecord> records;
+        if (topicCleanup) {
+            records = shard.maybeCleanupShareState(Set.of(TOPIC_ID)).records();
+        } else {
+            CoordinatorResult<DeleteShareGroupStateResponseData, CoordinatorRecord> deleted = shard.deleteState(
+                new DeleteShareGroupStateRequestData().setGroupId(GROUP_ID)
+                    .setTopics(List.of(new DeleteShareGroupStateRequestData.DeleteStateData().setTopicId(TOPIC_ID)
+                        .setPartitions(List.of(new DeleteShareGroupStateRequestData.PartitionData().setPartition(PARTITION))))));
+            assertEquals(Errors.NONE.code(), deleted.response().results().get(0).partitions().get(0).errorCode());
+            records = deleted.records();
+        }
+        assertEquals(1, records.size());
+        shard.replay(4L, -1L, (short) -1, records.get(0));
+        assertNull(shard.getShareStateMapValue(SHARE_PARTITION_KEY));
+        assertTrue(shard.transactionCompletion(17L).isEmpty());
+        assertEquals(Optional.of(LAST_REDUNDANT_OFFSET), shard.lastRedundantOffset().response());
+
+        // The marker of the open transaction does not bring the state back.
+        shard.replayEndTransactionMarker(17L, (short) 3, TransactionResult.COMMIT);
+        assertNull(shard.getShareStateMapValue(SHARE_PARTITION_KEY));
+    }
+
+    @Test
+    public void testActivatedInitializeRequiresNewStateEpoch() {
+        Uuid incarnation = activateTransactionalState();
+        shard.replay(3L, 17L, (short) 2, shard.writeState(
+            transactionalWrite(incarnation, transactionalWriter, 3, 6, (byte) 2)).records().get(0));
+        InitializeShareGroupStateRequestData.PartitionData reset = new InitializeShareGroupStateRequestData.PartitionData()
+            .setPartition(PARTITION).setStateEpoch(0).setStartOffset(5);
+        CoordinatorResult<InitializeShareGroupStateResponseData, CoordinatorRecord> result = shard.initializeState(GROUP_ID, TOPIC_ID, reset);
+        assertEquals(Errors.NONE.code(), result.response().results().get(0).partitions().get(0).errorCode());
+        assertTrue(result.records().isEmpty());
+
+        reset.setStateEpoch(1);
+        assertEquals(Errors.CONCURRENT_TRANSACTIONS.code(), shard.initializeState(GROUP_ID, TOPIC_ID, reset)
+            .response().results().get(0).partitions().get(0).errorCode());
+        shard.replayEndTransactionMarker(17L, (short) 3, TransactionResult.ABORT);
+        result = shard.initializeState(GROUP_ID, TOPIC_ID, reset);
+        shard.replay(4L, -1L, (short) -1, result.records().get(0));
+        assertNotEquals(incarnation, shard.getShareStateMapValue(SHARE_PARTITION_KEY).stateIncarnationId());
+        assertEquals(Uuid.ZERO_UUID, shard.getShareStateMapValue(SHARE_PARTITION_KEY).writerGeneration());
+    }
+
+    @Test
+    public void testStartOffsetMovesWithTransactionalAcknowledgementsOnly() {
+        Uuid incarnation = activateTransactionalState();
+        long nextOffset = 0;
+        for (int transaction = 0; transaction < 100; transaction++) {
+            WriteShareGroupStateRequestData request = transactionalWrite(incarnation, transactionalWriter, nextOffset, nextOffset + 10, (byte) 2)
+                .setProducerEpoch((short) transaction);
+            request.topics().get(0).partitions().get(0).stateBatches().get(0).setDeliveryCount((short) (1 + transaction % 2));
+            shard.replay(3L + transaction, 17L, (short) transaction, shard.writeState(request).records().get(0));
+            shard.replayEndTransactionMarker(17L, (short) (transaction + 1), TransactionResult.COMMIT);
+            nextOffset += 11;
+
+            ShareGroupOffset state = shard.getShareStateMapValue(SHARE_PARTITION_KEY);
+            assertEquals(nextOffset, state.startOffset());
+            assertEquals(0, state.deliveryCompleteCount());
+            assertEquals(List.of(), state.stateBatches());
+        }
+    }
+
+    @Test
+    public void testStartOffsetStopsAtIncompleteRecords() {
+        Uuid incarnation = activateTransactionalState();
+        shard.replay(3L, 17L, (short) 2, shard.writeState(
+            transactionalWrite(incarnation, transactionalWriter, 0, 3, (byte) 2)).records().get(0));
+        shard.replay(4L, 18L, (short) 2, shard.writeState(
+            transactionalWrite(incarnation, transactionalWriter, 4, 6, (byte) 4).setProducerId(18L)).records().get(0));
+
+        // Producer 18 completes first, but the records of producer 17 are in front.
+        shard.replayEndTransactionMarker(18L, (short) 3, TransactionResult.COMMIT);
+        ShareGroupOffset state = shard.getShareStateMapValue(SHARE_PARTITION_KEY);
+        assertEquals(0, state.startOffset());
+        assertEquals(3, state.deliveryCompleteCount());
+        assertEquals(1, transactionalRead().pendingTransactions().size());
+        assertEquals(17L, transactionalRead().pendingTransactions().get(0).producerId());
+        assertEquals(Optional.of(3L), shard.lastRedundantOffset().response());
+
+        shard.replayEndTransactionMarker(17L, (short) 3, TransactionResult.COMMIT);
+        state = shard.getShareStateMapValue(SHARE_PARTITION_KEY);
+        assertEquals(7, state.startOffset());
+        assertEquals(0, state.deliveryCompleteCount());
+        assertEquals(List.of(new PersisterStateBatch(7, 10, (byte) 0, (short) 1)), state.stateBatches());
+    }
+
+    @Test
+    public void testStartOffsetWaitsForPendingTransaction() {
+        Uuid incarnation = activateTransactionalState();
+        shard.replay(3L, 17L, (short) 2, shard.writeState(
+            transactionalWrite(incarnation, transactionalWriter, 3, 6, (byte) 2)).records().get(0));
+        // Retention moved the log start offset, and so the start offset of the leader, to 8.
+        WriteShareGroupStateRequestData ordinary = transactionalWrite(incarnation, transactionalWriter, 9, 10, (byte) 2)
+            .setTransactionalId(null).setProducerId(-1).setProducerEpoch((short) -1);
+        ordinary.topics().get(0).partitions().get(0).setStartOffset(8).setDeliveryCompleteCount(0);
+
+        CoordinatorResult<WriteShareGroupStateResponseData, CoordinatorRecord> written = shard.writeState(ordinary);
+        assertEquals(Errors.NONE.code(), written.response().results().get(0).partitions().get(0).errorCode());
+        shard.replay(4L, -1L, (short) -1, written.records().get(0));
+        assertEquals(3, shard.getShareStateMapValue(SHARE_PARTITION_KEY).startOffset());
+        assertEquals(1, transactionalRead().pendingTransactions().size());
+
+        shard.replayEndTransactionMarker(17L, (short) 3, TransactionResult.COMMIT);
+        assertEquals(7, shard.getShareStateMapValue(SHARE_PARTITION_KEY).startOffset());
+        shard.replay(5L, -1L, (short) -1, shard.writeState(ordinary).records().get(0));
+        assertEquals(8, shard.getShareStateMapValue(SHARE_PARTITION_KEY).startOffset());
+        assertEquals(2, shard.getShareStateMapValue(SHARE_PARTITION_KEY).deliveryCompleteCount());
+    }
+
+    @ParameterizedTest
+    @EnumSource(TransactionResult.class)
+    public void testMarkerWithoutProducerEpochBumpCompletesTransaction(TransactionResult result) {
+        Uuid incarnation = activateTransactionalState();
+        shard.replay(3L, 17L, (short) 2, shard.writeState(
+            transactionalWrite(incarnation, transactionalWriter, 3, 6, (byte) 2)).records().get(0));
+        shard.replayEndTransactionMarker(17L, (short) 2, result);
+        assertTrue(transactionalRead().pendingTransactions().isEmpty());
+        assertEquals(result == TransactionResult.COMMIT ? 4 : 0,
+            shard.getShareStateMapValue(SHARE_PARTITION_KEY).deliveryCompleteCount());
+    }
+
+    @Test
+    public void testNextTransactionWaitsForMarkerOfPreviousTransaction() {
+        Uuid incarnation = activateTransactionalState();
+        shard.replay(3L, 17L, (short) 2, shard.writeState(
+            transactionalWrite(incarnation, transactionalWriter, 3, 6, (byte) 2)).records().get(0));
+        WriteShareGroupStateRequestData next = transactionalWrite(incarnation, transactionalWriter, 7, 8, (byte) 2)
+            .setProducerEpoch((short) 3);
+        assertEquals(Errors.CONCURRENT_TRANSACTIONS.code(), shard.writeState(next).response()
+            .results().get(0).partitions().get(0).errorCode());
+        shard.replayEndTransactionMarker(17L, (short) 3, TransactionResult.ABORT);
+        assertEquals(1, shard.writeState(next).records().size());
+    }
+
+    @Test
+    public void testPendingTransactionDoesNotAllowPruningOfOtherSharePartitions() {
+        ShareCoordinatorShardBuilder builder = new ShareCoordinatorShardBuilder();
+        shard = builder.setOffsetsManager(new ShareCoordinatorOffsetsManager(builder.snapshotRegistry)).build();
+        // The only snapshot of the other share partition is at offset 0.
+        initSharePartition(shard, SharePartitionKey.getInstance(GROUP_ID, TOPIC_ID, PARTITION + 1));
+        Uuid incarnation = activateTransactionalState();
+        assertEquals(Optional.empty(), shard.lastRedundantOffset().response());
+
+        shard.replay(3L, 17L, (short) 2, shard.writeState(
+            transactionalWrite(incarnation, transactionalWriter, 3, 6, (byte) 2)).records().get(0));
+        assertEquals(Optional.empty(), shard.lastRedundantOffset().response());
+    }
+
+    @Test
+    public void testDeliveryCompleteCountKeepsRecordsCompletedOnlyOnLeader() {
+        Uuid incarnation = activateTransactionalState();
+        shard.replay(3L, 17L, (short) 2, shard.writeState(
+            transactionalWrite(incarnation, transactionalWriter, 3, 6, (byte) 2)).records().get(0));
+        // The leader acknowledges 10. It also counts 7 and 8, which it archived without writing them.
+        WriteShareGroupStateRequestData ordinary = transactionalWrite(incarnation, transactionalWriter, 10, 10, (byte) 2)
+            .setTransactionalId(null).setProducerId(-1).setProducerEpoch((short) -1);
+        ordinary.topics().get(0).partitions().get(0).setStartOffset(0).setDeliveryCompleteCount(3);
+        shard.replay(4L, -1L, (short) -1, shard.writeState(ordinary).records().get(0));
+        assertEquals(3, shard.getShareStateMapValue(SHARE_PARTITION_KEY).deliveryCompleteCount());
+
+        shard.replayEndTransactionMarker(17L, (short) 3, TransactionResult.COMMIT);
+        assertEquals(7, shard.getShareStateMapValue(SHARE_PARTITION_KEY).deliveryCompleteCount());
+
+        // The start offset moves over 0-6 with the next transaction, while 7 and 8 stay in the count.
+        shard.replay(5L, 17L, (short) 3, shard.writeState(
+            transactionalWrite(incarnation, transactionalWriter, 0, 2, (byte) 2).setProducerEpoch((short) 3)).records().get(0));
+        shard.replayEndTransactionMarker(17L, (short) 4, TransactionResult.COMMIT);
+        assertEquals(7, shard.getShareStateMapValue(SHARE_PARTITION_KEY).startOffset());
+        assertEquals(3, shard.getShareStateMapValue(SHARE_PARTITION_KEY).deliveryCompleteCount());
+    }
+
+    @Test
+    public void testReadAfterDowngradeRemovesWriterIdentity() {
+        AtomicBoolean transactionalAcks = new AtomicBoolean(true);
+        shard = new ShareCoordinatorShardBuilder().setTransactionalAcksEnabled(transactionalAcks::get).build();
+        Uuid incarnation = activateTransactionalState();
+        shard.replay(3L, 17L, (short) 2, shard.writeState(
+            transactionalWrite(incarnation, transactionalWriter, 3, 6, (byte) 2)).records().get(0));
+
+        // A read without an identity keeps the current one as long as the feature is enabled.
+        assertEquals(transactionalWriter, transactionalRead().writerGeneration());
+        assertTrue(shard.readStateAndMaybeUpdateLeaderEpoch(transactionalReadRequest()).records().isEmpty());
+
+        transactionalAcks.set(false);
+        assertEquals(Errors.CONCURRENT_TRANSACTIONS.code(), transactionalRead().errorCode());
+        shard.replayEndTransactionMarker(17L, (short) 3, TransactionResult.COMMIT);
+
+        CoordinatorResult<ReadShareGroupStateResponseData, CoordinatorRecord> read =
+            shard.readStateAndMaybeUpdateLeaderEpoch(transactionalReadRequest());
+        ReadShareGroupStateResponseData.PartitionResult partition = read.response().results().get(0).partitions().get(0);
+        assertEquals(Errors.NONE.code(), partition.errorCode());
+        assertEquals(Uuid.ZERO_UUID, partition.stateIncarnationId());
+        assertEquals(Uuid.ZERO_UUID, partition.writerGeneration());
+        assertEquals(3, partition.stateBatches().size());
+        shard.replay(4L, -1L, (short) -1, read.records().get(0));
+        assertTrue(shard.readStateAndMaybeUpdateLeaderEpoch(transactionalReadRequest()).records().isEmpty());
+
+        // The leader writes without an identity now, and a delayed write of the previous one is still fenced.
+        WriteShareGroupStateRequestData delayed = transactionalWrite(incarnation, transactionalWriter, 10, 10, (byte) 2)
+            .setTransactionalId(null).setProducerId(-1).setProducerEpoch((short) -1);
+        delayed.topics().get(0).partitions().get(0).setStartOffset(0).setDeliveryCompleteCount(5);
+        assertEquals(Errors.FENCED_STATE_EPOCH.code(), shard.writeState(delayed).response()
+            .results().get(0).partitions().get(0).errorCode());
+        WriteShareGroupStateRequestData write = delayed.duplicate();
+        write.topics().get(0).partitions().get(0).setStateIncarnationId(Uuid.ZERO_UUID).setWriterGeneration(Uuid.ZERO_UUID);
+        CoordinatorResult<WriteShareGroupStateResponseData, CoordinatorRecord> written = shard.writeState(write);
+        assertEquals(Errors.NONE.code(), written.response().results().get(0).partitions().get(0).errorCode());
+        shard.replay(5L, -1L, (short) -1, written.records().get(0));
+        assertEquals(5, shard.getShareStateMapValue(SHARE_PARTITION_KEY).deliveryCompleteCount());
+    }
+
+    private Uuid transactionalWriter;
+
+    private Uuid activateTransactionalState() {
+        initSharePartition(shard, SHARE_PARTITION_KEY);
+        writeAndReplayDefaultRecord(shard);
+        transactionalWriter = Uuid.randomUuid();
+        ReadShareGroupStateRequestData read = transactionalReadRequest();
+        read.topics().get(0).partitions().get(0).setNewWriterGeneration(transactionalWriter);
+        CoordinatorResult<ReadShareGroupStateResponseData, CoordinatorRecord> activation = shard.readStateAndMaybeUpdateLeaderEpoch(read);
+        assertEquals(1, activation.records().size());
+        shard.replay(2L, -1L, (short) -1, activation.records().get(0));
+        return activation.response().results().get(0).partitions().get(0).stateIncarnationId();
+    }
+
+    private ReadShareGroupStateRequestData transactionalReadRequest() {
+        return new ReadShareGroupStateRequestData().setGroupId(GROUP_ID).setTopics(List.of(
+            new ReadShareGroupStateRequestData.ReadStateData().setTopicId(TOPIC_ID).setPartitions(List.of(
+                new ReadShareGroupStateRequestData.PartitionData().setPartition(PARTITION).setLeaderEpoch(0)))));
+    }
+
+    private ReadShareGroupStateResponseData.PartitionResult transactionalRead() {
+        return shard.readStateAndMaybeUpdateLeaderEpoch(transactionalReadRequest()).response().results().get(0).partitions().get(0);
+    }
+
+    private WriteShareGroupStateRequestData transactionalWrite(Uuid incarnation, Uuid writer, long first, long last, byte state) {
+        return new WriteShareGroupStateRequestData().setGroupId(GROUP_ID).setTransactionalId("txn")
+            .setProducerId(17L).setProducerEpoch((short) 2).setTopics(List.of(
+                new WriteShareGroupStateRequestData.WriteStateData().setTopicId(TOPIC_ID).setPartitions(List.of(
+                    new WriteShareGroupStateRequestData.PartitionData().setPartition(PARTITION).setStateEpoch(0).setLeaderEpoch(0)
+                        .setStateIncarnationId(incarnation).setWriterGeneration(writer).setStartOffset(-1).setDeliveryCompleteCount(-1)
+                        .setStateBatches(List.of(new WriteShareGroupStateRequestData.StateBatch().setFirstOffset(first)
+                            .setLastOffset(last).setDeliveryCount((short) 1).setDeliveryState(state)))))));
     }
 
     private void initSharePartition(ShareCoordinatorShard shard, SharePartitionKey key) {

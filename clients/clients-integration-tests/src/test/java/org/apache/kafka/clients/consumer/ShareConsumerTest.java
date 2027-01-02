@@ -51,12 +51,14 @@ import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
+import org.apache.kafka.common.test.api.ClusterFeature;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTestDefaults;
 import org.apache.kafka.common.test.api.ClusterTests;
 import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
+import org.apache.kafka.server.common.Feature;
 import org.apache.kafka.server.share.SharePartitionKey;
 import org.apache.kafka.server.share.session.ShareSessionCache;
 import org.apache.kafka.test.TestUtils;
@@ -86,6 +88,7 @@ import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static org.apache.kafka.test.TestUtils.DEFAULT_MAX_WAIT_MS;
+import static org.apache.kafka.test.TestUtils.DEFAULT_POLL_INTERVAL_MS;
 import static org.apache.kafka.test.TestUtils.waitForCondition;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -2184,7 +2187,7 @@ public class ShareConsumerTest extends ShareConsumerTestBase {
         }
     }
 
-    @ClusterTest
+    @ClusterTest(features = {@ClusterFeature(feature = Feature.SHARE_VERSION, version = 2)})
     public void testDescribeShareGroupOffsetsForEmptySharePartition() {
         String groupId = "group1";
         try (ShareConsumer<byte[], byte[]> shareConsumer = createShareConsumer(groupId);
@@ -2198,6 +2201,24 @@ public class ShareConsumerTest extends ShareConsumerTestBase {
             assertNull(sharePartitionOffsetInfo);
         } catch (ExecutionException | InterruptedException e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    @ClusterTest(features = {
+        @ClusterFeature(feature = Feature.SHARE_VERSION, version = 3),
+        @ClusterFeature(feature = Feature.TRANSACTION_VERSION, version = 2)
+    })
+    public void testDescribeShareGroupOffsetsForEmptySharePartitionWithFencedState() throws InterruptedException {
+        String groupId = "group1";
+        try (ShareConsumer<byte[], byte[]> shareConsumer = createShareConsumer(groupId);
+             Admin adminClient = createAdminClient()) {
+            shareConsumer.subscribe(List.of(tp.topic()));
+            // From share.version 3 on, the start offset is stored when the share partition is loaded.
+            waitForCondition(() -> {
+                shareConsumer.poll(Duration.ofMillis(200));
+                SharePartitionOffsetInfo offsetInfo = sharePartitionOffsetInfo(adminClient, groupId, tp);
+                return offsetInfo != null && offsetInfo.startOffset() == 0 && offsetInfo.lag().equals(Optional.of(0L));
+            }, DEFAULT_MAX_WAIT_MS, DEFAULT_POLL_INTERVAL_MS, () -> "Failed to retrieve the offset of the empty share partition");
         }
     }
 

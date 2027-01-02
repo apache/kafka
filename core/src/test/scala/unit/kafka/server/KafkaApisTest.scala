@@ -236,7 +236,10 @@ class KafkaApisTest extends Logging {
     }
   }
 
-  def initializeMetadataCacheWithShareGroupsEnabled(enableShareGroups: Boolean = true): MetadataCache = {
+  def initializeMetadataCacheWithShareGroupsEnabled(
+    enableShareGroups: Boolean = true,
+    shareVersion: ShareVersion = ShareVersion.SV_1
+  ): MetadataCache = {
     val cache = new KRaftMetadataCache(brokerId, () => KRaftVersion.KRAFT_VERSION_1)
     val delta = new MetadataDelta.Builder()
       .setImage(MetadataImage.EMPTY)
@@ -248,7 +251,7 @@ class KafkaApisTest extends Logging {
     if (enableShareGroups) {
       delta.replay(new FeatureLevelRecord()
         .setName(ShareVersion.FEATURE_NAME)
-        .setFeatureLevel(ShareVersion.SV_1.featureLevel())
+        .setFeatureLevel(shareVersion.featureLevel())
       )
     } else {
       delta.replay(new FeatureLevelRecord()
@@ -8598,6 +8601,155 @@ class KafkaApisTest extends Logging {
     assertEquals(1, topicResponse.partitions.size())
     assertEquals(partitionIndex, topicResponse.partitions.get(0).partitionIndex)
     assertEquals(Errors.NONE.code, topicResponse.partitions.get(0).errorCode)
+  }
+
+  @Test
+  def testHandleTxnShareAcknowledgeRequest(): Unit = {
+    val foo = new TopicIdPartition(Uuid.randomUuid(), 0, "foo")
+    val bar = new TopicIdPartition(Uuid.randomUuid(), 0, "bar")
+    val unknown = Uuid.randomUuid()
+    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(shareVersion = ShareVersion.SV_3)
+    addTopicToMetadataCache("foo", 2, topicId = foo.topicId)
+    addTopicToMetadataCache("bar", 1, topicId = bar.topicId)
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    authorizeResource(authorizer, AclOperation.READ, ResourceType.GROUP, "group", AuthorizationResult.ALLOWED)
+    authorizeResource(authorizer, AclOperation.WRITE, ResourceType.TRANSACTIONAL_ID, "txn", AuthorizationResult.ALLOWED)
+    authorizeResource(authorizer, AclOperation.READ, ResourceType.TOPIC, "foo", AuthorizationResult.ALLOWED)
+    authorizeResource(authorizer, AclOperation.READ, ResourceType.TOPIC, "bar", AuthorizationResult.DENIED)
+    val foo1 = new TopicIdPartition(foo.topicId, 1, "foo")
+    val staged = new CompletableFuture[util.Map[TopicIdPartition, ShareAcknowledgeResponseData.PartitionData]]()
+    when(sharePartitionManager.acknowledgeTransactional(any(), any(), any(), anyLong, anyShort, any())).thenReturn(staged)
+    val data = txnShareAcknowledgeData(foo.topicId -> Seq(0, 1), bar.topicId -> Seq(0), unknown -> Seq(0))
+    val request = buildRequest(new TxnShareAcknowledgeRequest.Builder(data).build(0))
+
+    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
+    kafkaApis.handleTxnShareAcknowledgeRequest(request)
+    verify(requestChannel, never()).sendResponse(any(), any())
+    staged.complete(util.Map.of(
+      foo, new ShareAcknowledgeResponseData.PartitionData(),
+      foo1, new ShareAcknowledgeResponseData.PartitionData().setPartitionIndex(1)
+        .setErrorCode(Errors.INVALID_RECORD_STATE.code).setErrorMessage("not acquired")))
+
+    val response = verifyNoThrottling[TxnShareAcknowledgeResponse](request).data
+    assertEquals(Errors.NONE.code, response.errorCode)
+    def error(topicId: Uuid, partition: Int): Errors =
+      Errors.forCode(response.responses.find(topicId).partitions.get(partition).errorCode)
+    assertEquals(Errors.NONE, error(foo.topicId, 0))
+    assertEquals(Errors.INVALID_RECORD_STATE, error(foo.topicId, 1))
+    assertEquals("not acquired", response.responses.find(foo.topicId).partitions.get(1).errorMessage)
+    assertEquals(Errors.TOPIC_AUTHORIZATION_FAILED, error(bar.topicId, 0))
+    assertEquals(Errors.UNKNOWN_TOPIC_ID, error(unknown, 0))
+    verify(sharePartitionManager).acknowledgeSessionUpdate("group", data.memberId, 1, request.context.connectionId)
+    val fooPartitions = data.topics.find(foo.topicId).partitions
+    verify(sharePartitionManager).acknowledgeTransactional("group", data.memberId, "txn", 42L, 7.toShort, util.Map.of(
+      foo, fooPartitions.find(0).acknowledgementBatches,
+      foo1, fooPartitions.find(1).acknowledgementBatches))
+  }
+
+  @Test
+  def testHandleTxnShareAcknowledgeRequestRejected(): Unit = {
+    val topicId = Uuid.randomUuid()
+    val duplicatePartition = txnShareAcknowledgeData(topicId -> Seq(0))
+    duplicatePartition.topics.add(duplicatePartition.topics.find(topicId).duplicate)
+    val noBatches = txnShareAcknowledgeData(topicId -> Seq(0))
+    noBatches.topics.find(topicId).partitions.find(0).acknowledgementBatches.clear()
+    val invalidRequests = Seq(
+      duplicatePartition,
+      noBatches,
+      txnShareAcknowledgeData(),
+      txnShareAcknowledgeData(topicId -> Seq(-1)),
+      txnShareAcknowledgeData(topicId -> Seq(0)).setGroupId(null),
+      txnShareAcknowledgeData(topicId -> Seq(0)).setTransactionalId(""),
+      txnShareAcknowledgeData(topicId -> Seq(0)).setProducerId(-1),
+      txnShareAcknowledgeData(topicId -> Seq(0)).setProducerEpoch(-1),
+      txnShareAcknowledgeData(topicId -> Seq(0)).setMemberId(null),
+      txnShareAcknowledgeData(topicId -> Seq(0)).setShareSessionEpoch(ShareRequestMetadata.INITIAL_EPOCH),
+      txnShareAcknowledgeData(topicId -> Seq(0)).setShareSessionEpoch(ShareRequestMetadata.FINAL_EPOCH))
+    invalidRequests.foreach(data => assertTxnShareAcknowledgeRejected(Errors.INVALID_REQUEST, data))
+
+    val valid = txnShareAcknowledgeData(topicId -> Seq(0))
+    assertTxnShareAcknowledgeRejected(Errors.UNSUPPORTED_VERSION, valid, shareVersion = ShareVersion.SV_2)
+
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    authorizeResource(authorizer, AclOperation.READ, ResourceType.GROUP, "group", AuthorizationResult.DENIED)
+    assertTxnShareAcknowledgeRejected(Errors.GROUP_AUTHORIZATION_FAILED, valid, authorizer = Some(authorizer))
+    authorizeResource(authorizer, AclOperation.READ, ResourceType.GROUP, "group", AuthorizationResult.ALLOWED)
+    authorizeResource(authorizer, AclOperation.WRITE, ResourceType.TRANSACTIONAL_ID, "txn", AuthorizationResult.DENIED)
+    assertTxnShareAcknowledgeRejected(Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED, valid, authorizer = Some(authorizer))
+    verify(sharePartitionManager, never()).acknowledgeSessionUpdate(any(), any(), any(), any())
+
+    doThrow(Errors.INVALID_SHARE_SESSION_EPOCH.exception).when(sharePartitionManager)
+      .acknowledgeSessionUpdate(any(), any(), any(), any())
+    assertTxnShareAcknowledgeRejected(Errors.INVALID_SHARE_SESSION_EPOCH, valid)
+  }
+
+  private def assertTxnShareAcknowledgeRejected(
+    expected: Errors,
+    data: TxnShareAcknowledgeRequestData,
+    shareVersion: ShareVersion = ShareVersion.SV_3,
+    authorizer: Option[Authorizer] = None
+  ): Unit = {
+    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(shareVersion = shareVersion)
+    val request = buildRequest(new TxnShareAcknowledgeRequest.Builder(data).build(0))
+    kafkaApis = createKafkaApis(authorizer = authorizer)
+    kafkaApis.handleTxnShareAcknowledgeRequest(request)
+    assertEquals(expected.code, verifyNoThrottling[TxnShareAcknowledgeResponse](request).data.errorCode)
+    verify(sharePartitionManager, never()).acknowledgeTransactional(any(), any(), any(), anyLong, anyShort, any())
+  }
+
+  private def txnShareAcknowledgeData(topics: (Uuid, Seq[Int])*): TxnShareAcknowledgeRequestData = {
+    val data = new TxnShareAcknowledgeRequestData()
+      .setTransactionalId("txn")
+      .setGroupId("group")
+      .setProducerId(42)
+      .setProducerEpoch(7)
+      .setMemberId(Uuid.randomUuid().toString)
+      .setShareSessionEpoch(1)
+    topics.foreach { case (topicId, partitions) =>
+      val topic = new TxnShareAcknowledgeRequestData.TxnAcknowledgeTopic().setTopicId(topicId)
+      partitions.foreach { partition =>
+        topic.partitions.add(new TxnShareAcknowledgeRequestData.TxnAcknowledgePartition()
+          .setPartitionIndex(partition)
+          .setAcknowledgementBatches(new util.ArrayList(util.List.of(new TxnShareAcknowledgeRequestData.AcknowledgementBatch()
+            .setFirstOffset(0)
+            .setLastOffset(9)
+            .setAcquisitionId(Uuid.randomUuid())
+            .setAcknowledgeTypes(util.List.of(AcknowledgeType.ACCEPT.id))))))
+      }
+      data.topics.add(topic)
+    }
+    data
+  }
+
+  @Test
+  def testHandleTxnCompleteRequest(): Unit = {
+    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(shareVersion = ShareVersion.SV_3)
+    val data = new TxnCompleteRequestData().setTransactions(util.List.of(
+      new TxnCompleteRequestData.TxnCompleteTransaction().setTransactionalId("a").setProducerId(42).setProducerEpoch(7),
+      new TxnCompleteRequestData.TxnCompleteTransaction().setTransactionalId("b").setProducerId(43).setProducerEpoch(8)))
+    val request = buildRequest(new TxnCompleteRequest.Builder(data).build(0))
+
+    kafkaApis = createKafkaApis()
+    kafkaApis.handleTxnCompleteRequest(request)
+
+    verify(sharePartitionManager).reconcileTransactionalAcknowledgements(util.Set.of(42L, 43L))
+    val response = verifyNoThrottling[TxnCompleteResponse](request).data
+    assertEquals(Errors.NONE.code, response.errorCode)
+    assertEquals(Seq(("a", 42L, 7.toShort), ("b", 43L, 8.toShort)), response.transactions.asScala.map(transaction =>
+      (transaction.transactionalId, transaction.producerId, transaction.producerEpoch)).toSeq)
+  }
+
+  @Test
+  def testHandleTxnCompleteRequestRequiresClusterAction(): Unit = {
+    metadataCache = initializeMetadataCacheWithShareGroupsEnabled(shareVersion = ShareVersion.SV_3)
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    authorizeResource(authorizer, AclOperation.CLUSTER_ACTION, ResourceType.CLUSTER, Resource.CLUSTER_NAME, AuthorizationResult.DENIED)
+    val request = buildRequest(new TxnCompleteRequest.Builder(new TxnCompleteRequestData()).build(0))
+
+    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
+
+    assertThrows(classOf[ClusterAuthorizationException], () => kafkaApis.handleTxnCompleteRequest(request))
+    verify(sharePartitionManager, never()).reconcileTransactionalAcknowledgements(any())
   }
 
   private def expectedAcquiredRecords(firstOffset: Long, lastOffset: Long, deliveryCount: Int): util.List[AcquiredRecords] = {

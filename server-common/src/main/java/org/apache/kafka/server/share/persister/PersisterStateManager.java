@@ -64,8 +64,10 @@ import org.apache.kafka.server.util.timer.TimerTask;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
@@ -94,6 +96,9 @@ public class PersisterStateManager {
     public static final long REQUEST_BACKOFF_MS = 1_000L;
     public static final long REQUEST_BACKOFF_MAX_MS = 30_000L;
     private static final int MAX_FIND_COORD_ATTEMPTS = 5;
+    private static final long TRANSACTION_CONFLICT_BACKOFF_MS = 5L;
+    private static final long TRANSACTION_CONFLICT_BACKOFF_MAX_MS = 1_000L;
+    private static final int MAX_TRANSACTION_CONFLICT_ATTEMPTS = 36;    // about 30 seconds in total
     private static final int RETRY_BACKOFF_EXP_BASE = CommonClientConfigs.RETRY_BACKOFF_EXP_BASE;
     private static final double RETRY_BACKOFF_JITTER = CommonClientConfigs.RETRY_BACKOFF_JITTER;
     private final Time time;
@@ -192,14 +197,15 @@ public class PersisterStateManager {
     /**
      * Demultiplexes a combined RPC response into topicId -> partition -> per-partition result, so that
      * each handler of a coalesced request finds its own slice in O(1) rather than rescanning the whole
-     * response (which costs O(N) per handler, hence O(N^2) per batch).
+     * response (which costs O(N) per handler, hence O(N^2) per batch). A request can hold several entries for
+     * one partition. The results have the order of the request, so each handler takes the next one.
      *
      * @param <P> per-partition result type of the RPC, e.g. {@link WriteShareGroupStateResponseData.PartitionResult}
      */
     static final class PartitionResultIndex<P> {
-        private final Map<Uuid, Map<Integer, P>> index;
+        private final Map<Uuid, Map<Integer, Deque<P>>> index;
 
-        private PartitionResultIndex(Map<Uuid, Map<Integer, P>> index) {
+        private PartitionResultIndex(Map<Uuid, Map<Integer, Deque<P>>> index) {
             this.index = index;
         }
 
@@ -217,19 +223,22 @@ public class PersisterStateManager {
             Function<T, List<P>> partitions,
             ToIntFunction<P> partition
         ) {
-            Map<Uuid, Map<Integer, P>> index = new HashMap<>();
+            Map<Uuid, Map<Integer, Deque<P>>> index = new HashMap<>();
             for (T result : results) {
-                Map<Integer, P> byPartition = index.computeIfAbsent(topicId.apply(result), t -> new HashMap<>());
+                Map<Integer, Deque<P>> byPartition = index.computeIfAbsent(topicId.apply(result), t -> new HashMap<>());
                 for (P p : partitions.apply(result)) {
-                    byPartition.put(partition.applyAsInt(p), p);
+                    byPartition.computeIfAbsent(partition.applyAsInt(p), ignored -> new ArrayDeque<>(1)).add(p);
                 }
             }
             return new PartitionResultIndex<>(index);
         }
 
         P get(SharePartitionKey key) {
-            Map<Integer, P> byPartition = index.get(key.topicId());
-            return byPartition == null ? null : byPartition.get(key.partition());
+            Map<Integer, Deque<P>> byPartition = index.get(key.topicId());
+            Deque<P> partitionResults = byPartition == null ? null : byPartition.get(key.partition());
+            if (partitionResults == null) return null;
+            // Older brokers return one result for all entries of a partition.
+            return partitionResults.size() > 1 ? partitionResults.poll() : partitionResults.peek();
         }
     }
 
@@ -944,6 +953,22 @@ public class PersisterStateManager {
             return result;
         }
 
+        protected WriteShareGroupStateRequestData.PartitionData partitionData() {
+            return new WriteShareGroupStateRequestData.PartitionData()
+                .setPartition(partitionKey().partition())
+                .setStateEpoch(stateEpoch)
+                .setLeaderEpoch(leaderEpoch)
+                .setStartOffset(startOffset)
+                .setDeliveryCompleteCount(deliveryCompleteCount)
+                .setStateBatches(batches.stream()
+                    .map(batch -> new WriteShareGroupStateRequestData.StateBatch()
+                        .setFirstOffset(batch.firstOffset())
+                        .setLastOffset(batch.lastOffset())
+                        .setDeliveryState(batch.deliveryState())
+                        .setDeliveryCount(batch.deliveryCount()))
+                    .collect(Collectors.toList()));
+        }
+
         @Override
         protected boolean isBatchable() {
             return true;
@@ -952,6 +977,108 @@ public class PersisterStateManager {
         @Override
         protected RPCType rpcType() {
             return RPCType.WRITE;
+        }
+    }
+
+    /**
+     * Writes state with the identity of the writer.
+     */
+    public class FencedWriteStateHandler extends WriteStateHandler {
+        private final WriteShareGroupStateRequestData.PartitionData partitionData;
+
+        public FencedWriteStateHandler(
+            String groupId,
+            Uuid topicId,
+            WriteShareGroupStateRequestData.PartitionData partitionData,
+            CompletableFuture<WriteShareGroupStateResponse> result
+        ) {
+            super(groupId, topicId, partitionData.partition(), partitionData.stateEpoch(), partitionData.leaderEpoch(),
+                partitionData.startOffset(), partitionData.deliveryCompleteCount(), List.of(), result);
+            this.partitionData = partitionData;
+        }
+
+        @Override
+        protected WriteShareGroupStateRequestData.PartitionData partitionData() {
+            return partitionData;
+        }
+    }
+
+    /**
+     * Writes state as part of a transaction. The producer identity applies to the whole request, so these writes are
+     * not batched.
+     */
+    public class TransactionalWriteStateHandler extends FencedWriteStateHandler {
+        private final String transactionalId;
+        private final long producerId;
+        private final short producerEpoch;
+        private final ExponentialBackoffManager conflictBackoff = new ExponentialBackoffManager(
+            MAX_TRANSACTION_CONFLICT_ATTEMPTS,
+            TRANSACTION_CONFLICT_BACKOFF_MS,
+            RETRY_BACKOFF_EXP_BASE,
+            TRANSACTION_CONFLICT_BACKOFF_MAX_MS,
+            RETRY_BACKOFF_JITTER);
+
+        public TransactionalWriteStateHandler(
+            String groupId,
+            Uuid topicId,
+            WriteShareGroupStateRequestData.PartitionData partitionData,
+            String transactionalId,
+            long producerId,
+            short producerEpoch,
+            CompletableFuture<WriteShareGroupStateResponse> result
+        ) {
+            super(groupId, topicId, partitionData, result);
+            this.transactionalId = transactionalId;
+            this.producerId = producerId;
+            this.producerEpoch = producerEpoch;
+        }
+
+        @Override
+        protected String name() {
+            return "TransactionalWriteStateHandler";
+        }
+
+        @Override
+        protected WriteShareGroupStateRequest.Builder requestBuilder() {
+            return WriteShareGroupStateRequest.Builder.forTransactionalState(new WriteShareGroupStateRequestData()
+                .setGroupId(partitionKey().groupId())
+                .setTransactionalId(transactionalId)
+                .setProducerId(producerId)
+                .setProducerEpoch(producerEpoch)
+                .setTopics(List.of(new WriteShareGroupStateRequestData.WriteStateData()
+                    .setTopicId(partitionKey().topicId())
+                    .setPartitions(List.of(partitionData())))));
+        }
+
+        @Override
+        protected void handleRequestResponse(ClientResponse response) {
+            if (isTransactionConflict(response) && conflictBackoff.canAttempt()) {
+                conflictBackoff.incrementAttempt();
+                resetCoordinatorNode();
+                timer.add(new PersisterTimerTask(conflictBackoff.backOff(), this));
+                return;
+            }
+            super.handleRequestResponse(response);
+        }
+
+        /**
+         * A producer often starts a transaction while the markers of its previous one are still being written. Writes
+         * of one transaction can also displace each other when they are verified, which is reported as a load in progress.
+         * Both are over within milliseconds, so the regular backoff would delay every commit.
+         */
+        private boolean isTransactionConflict(ClientResponse response) {
+            if (!response.hasResponse()) {
+                return false;
+            }
+            WriteShareGroupStateResponseData.PartitionResult partitionResult = lookupPartitionResult(response);
+            return partitionResult != null &&
+                (partitionResult.errorCode() == Errors.CONCURRENT_TRANSACTIONS.code() ||
+                    partitionResult.errorCode() == Errors.COORDINATOR_LOAD_IN_PROGRESS.code());
+        }
+
+        @Override
+        protected boolean isBatchable() {
+            return false;
         }
     }
 
@@ -1122,6 +1249,12 @@ public class PersisterStateManager {
             return result;
         }
 
+        protected ReadShareGroupStateRequestData.PartitionData partitionData() {
+            return new ReadShareGroupStateRequestData.PartitionData()
+                .setPartition(partitionKey().partition())
+                .setLeaderEpoch(leaderEpoch);
+        }
+
         @Override
         protected boolean isBatchable() {
             return true;
@@ -1130,6 +1263,35 @@ public class PersisterStateManager {
         @Override
         protected RPCType rpcType() {
             return RPCType.READ;
+        }
+    }
+
+    /**
+     * Reads state together with the identity of the writer, which can be replaced by the read.
+     */
+    public class FencedReadStateHandler extends ReadStateHandler {
+        private final Uuid expectedWriterGeneration;
+        private final Uuid newWriterGeneration;
+
+        public FencedReadStateHandler(
+            String groupId,
+            Uuid topicId,
+            int partition,
+            int leaderEpoch,
+            Uuid expectedWriterGeneration,
+            Uuid newWriterGeneration,
+            CompletableFuture<ReadShareGroupStateResponse> result
+        ) {
+            super(groupId, topicId, partition, leaderEpoch, result);
+            this.expectedWriterGeneration = expectedWriterGeneration;
+            this.newWriterGeneration = newWriterGeneration;
+        }
+
+        @Override
+        protected ReadShareGroupStateRequestData.PartitionData partitionData() {
+            return super.partitionData()
+                .setExpectedWriterGeneration(expectedWriterGeneration)
+                .setNewWriterGeneration(newWriterGeneration);
         }
     }
 
@@ -1560,12 +1722,25 @@ public class PersisterStateManager {
                     // useful for tests and
                     // other RPCs which might not be batchable
                     if (!handler.isBatchable()) {
+                        // Earlier writes of the same share partition must reach the coordinator first.
+                        List<PersisterStateManagerHandler> earlierWrites = removeWaitingWrites(handler);
+                        if (!earlierWrites.isEmpty()) {
+                            requests.add(new RequestAndCompletionHandler(
+                                time.milliseconds(),
+                                handler.coordinatorNode,
+                                RequestCoalescerHelper.coalesceRequests(handler.partitionKey().groupId(), RPCType.WRITE,
+                                    earlierWrites, cacheHelper.requestHeaderVersion()),
+                                response -> completeCombinedRequest(earlierWrites, response)
+                            ));
+                        }
                         requests.add(new RequestAndCompletionHandler(
                             time.milliseconds(),
                             handler.coordinatorNode,
                             handler.requestBuilder(),
                             handler
                         ));
+                        // The rest of the queue must not wait for a response of this node.
+                        wakeup();
                     }
                 }
             }
@@ -1613,15 +1788,7 @@ public class PersisterStateManager {
                                             oldVal.remove(coordNode);
                                             return oldVal;
                                         });
-                                        // Demux the combined response once and share it across the handlers
-                                        // which composed the combined request (KAFKA-20803).
-                                        if (!handlersPerGroup.isEmpty()) {
-                                            PartitionResultIndex<?> sharedResultIndex = handlersPerGroup.get(0).buildResultIndex(response);
-                                            handlersPerGroup.forEach(handler1 -> {
-                                                handler1.sharedResultIndex = sharedResultIndex;
-                                                handler1.onComplete(response);
-                                            });
-                                        }
+                                        completeCombinedRequest(handlersPerGroup, response);
                                         wakeup();
                                     }));
                                 sending.computeIfAbsent(rpcType, key -> new HashSet<>()).add(coordNode);
@@ -1641,6 +1808,35 @@ public class PersisterStateManager {
             } // close of synchronized context
 
             return requests;
+        }
+
+        private List<PersisterStateManagerHandler> removeWaitingWrites(PersisterStateManagerHandler handler) {
+            if (handler.rpcType() != RPCType.WRITE) return List.of();
+            synchronized (nodeMapLock) {
+                Map<RPCType, Map<String, List<PersisterStateManagerHandler>>> waitingByType = nodeRPCMap.get(handler.coordinatorNode);
+                Map<String, List<PersisterStateManagerHandler>> waitingByGroup = waitingByType == null ? null : waitingByType.get(RPCType.WRITE);
+                String groupId = handler.partitionKey().groupId();
+                List<PersisterStateManagerHandler> waiting = waitingByGroup == null ? null : waitingByGroup.get(groupId);
+                if (waiting == null) return List.of();
+                List<PersisterStateManagerHandler> removed = waiting.stream()
+                    .filter(write -> write.partitionKey().equals(handler.partitionKey())).toList();
+                waiting.removeAll(removed);
+                // A request without partitions must not be sent.
+                if (waiting.isEmpty()) waitingByGroup.remove(groupId);
+                return removed;
+            }
+        }
+
+        private void completeCombinedRequest(List<PersisterStateManagerHandler> handlers, ClientResponse response) {
+            // Demux the combined response once and share it across the handlers
+            // which composed the combined request (KAFKA-20803).
+            if (!handlers.isEmpty()) {
+                PartitionResultIndex<?> sharedResultIndex = handlers.get(0).buildResultIndex(response);
+                handlers.forEach(handler -> {
+                    handler.sharedResultIndex = sharedResultIndex;
+                    handler.onComplete(response);
+                });
+            }
         }
 
         public void enqueue(PersisterStateManagerHandler handler) {
@@ -1690,32 +1886,19 @@ public class PersisterStateManager {
                 assert persHandler instanceof WriteStateHandler;
                 WriteStateHandler handler = (WriteStateHandler) persHandler;
                 partitionData.computeIfAbsent(handler.partitionKey().topicId(), topicId -> new LinkedList<>())
-                    .add(
-                        new WriteShareGroupStateRequestData.PartitionData()
-                            .setPartition(handler.partitionKey().partition())
-                            .setStateEpoch(handler.stateEpoch)
-                            .setLeaderEpoch(handler.leaderEpoch)
-                            .setStartOffset(handler.startOffset)
-                            .setDeliveryCompleteCount(handler.deliveryCompleteCount)
-                            .setStateBatches(handler.batches.stream()
-                                .map(batch -> new WriteShareGroupStateRequestData.StateBatch()
-                                    .setFirstOffset(batch.firstOffset())
-                                    .setLastOffset(batch.lastOffset())
-                                    .setDeliveryState(batch.deliveryState())
-                                    .setDeliveryCount(batch.deliveryCount()))
-                                .collect(Collectors.toList()))
-                    );
+                    .add(handler.partitionData());
             });
 
-            return new WriteShareGroupStateRequest.Builder(new WriteShareGroupStateRequestData()
+            WriteShareGroupStateRequestData request = new WriteShareGroupStateRequestData()
                 .setGroupId(groupId)
                 .setTopics(partitionData.entrySet().stream()
                     .map(entry -> new WriteShareGroupStateRequestData.WriteStateData()
                         .setTopicId(entry.getKey())
                         .setPartitions(entry.getValue()))
-                    .collect(Collectors.toList())),
-                requestHeaderVersion
-            );
+                    .collect(Collectors.toList()));
+            return handlers.stream().anyMatch(FencedWriteStateHandler.class::isInstance) ?
+                WriteShareGroupStateRequest.Builder.forTransactionalState(request) :
+                new WriteShareGroupStateRequest.Builder(request, requestHeaderVersion);
         }
 
         private static AbstractRequest.Builder<? extends AbstractRequest> coalesceReads(String groupId, List<? extends PersisterStateManagerHandler> handlers, short requestHeaderVersion) {
@@ -1724,22 +1907,19 @@ public class PersisterStateManager {
                 assert persHandler instanceof ReadStateHandler;
                 ReadStateHandler handler = (ReadStateHandler) persHandler;
                 partitionData.computeIfAbsent(handler.partitionKey().topicId(), topicId -> new LinkedList<>())
-                    .add(
-                        new ReadShareGroupStateRequestData.PartitionData()
-                            .setPartition(handler.partitionKey().partition())
-                            .setLeaderEpoch(handler.leaderEpoch)
-                    );
+                    .add(handler.partitionData());
             });
 
-            return new ReadShareGroupStateRequest.Builder(new ReadShareGroupStateRequestData()
+            ReadShareGroupStateRequestData request = new ReadShareGroupStateRequestData()
                 .setGroupId(groupId)
                 .setTopics(partitionData.entrySet().stream()
                     .map(entry -> new ReadShareGroupStateRequestData.ReadStateData()
                         .setTopicId(entry.getKey())
                         .setPartitions(entry.getValue()))
-                    .collect(Collectors.toList())),
-                requestHeaderVersion
-            );
+                    .collect(Collectors.toList()));
+            return handlers.stream().anyMatch(FencedReadStateHandler.class::isInstance) ?
+                ReadShareGroupStateRequest.Builder.forTransactionalState(request) :
+                new ReadShareGroupStateRequest.Builder(request, requestHeaderVersion);
         }
 
         private static AbstractRequest.Builder<? extends AbstractRequest> coalesceReadSummaries(String groupId, List<? extends PersisterStateManagerHandler> handlers, short requestHeaderVersion) {

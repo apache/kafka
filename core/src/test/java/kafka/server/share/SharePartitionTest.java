@@ -93,6 +93,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
@@ -7627,6 +7628,63 @@ public class SharePartitionTest {
         assertEquals(EMPTY_MEMBER_ID, sharePartition.cachedState().get(10L).batchMemberId());
         assertEquals(RecordState.AVAILABLE, sharePartition.cachedState().get(10L).batchState());
         assertNull(sharePartition.cachedState().get(10L).batchAcquisitionLockTimeoutTask());
+        assertEquals(0, sharePartition.deliveryCompleteCount());
+    }
+
+    @Test
+    public void testLsoMovementIntoReadGapOfInitializedState() {
+        Persister persister = Mockito.mock(Persister.class);
+        ReadShareGroupStateResult readShareGroupStateResult = Mockito.mock(ReadShareGroupStateResult.class);
+        Mockito.when(readShareGroupStateResult.topicsData()).thenReturn(List.of(
+            new TopicData<>(TOPIC_ID_PARTITION.topicId(), List.of(
+                PartitionFactory.newPartitionAllData(0, 3, 10L, Errors.NONE.code(), Errors.NONE.message(),
+                    List.of(
+                        new PersisterStateBatch(15L, 20L, RecordState.ACKNOWLEDGED.id, (short) 2), // There is a gap from 10 to 14
+                        new PersisterStateBatch(21L, 30L, RecordState.AVAILABLE.id, (short) 3)))))));
+        Mockito.when(persister.readState(Mockito.any())).thenReturn(CompletableFuture.completedFuture(readShareGroupStateResult));
+        WriteShareGroupStateResult writeShareGroupStateResult = Mockito.mock(WriteShareGroupStateResult.class);
+        Mockito.when(writeShareGroupStateResult.topicsData()).thenReturn(List.of(
+            new TopicData<>(TOPIC_ID_PARTITION.topicId(), List.of(
+                PartitionFactory.newPartitionErrorData(0, Errors.NONE.code(), Errors.NONE.message())))));
+        Mockito.when(persister.writeState(Mockito.any())).thenReturn(CompletableFuture.completedFuture(writeShareGroupStateResult));
+        SharePartition sharePartition = SharePartitionBuilder.builder().withPersister(persister).build();
+        sharePartition.maybeInitialize().join();
+        assertEquals(10, sharePartition.nextFetchOffset());
+
+        sharePartition.updateCacheAndOffsets(13);
+
+        assertEquals(13, sharePartition.startOffset());
+        assertEquals(13, sharePartition.nextFetchOffset());
+        fetchAcquiredRecords(sharePartition, memoryRecords(13, 2), 2);
+        sharePartition.acknowledge(MEMBER_ID, List.of(new ShareAcknowledgementBatch(13, 14, List.of(AcknowledgeType.ACCEPT.id)))).join();
+        assertEquals(21, sharePartition.nextFetchOffset());
+        assertTrue(sharePartition.startOffset() >= 15);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testLsoMovementPastAcquiredRecordsThenAcquisitionLockTimeout(boolean perOffsetState) throws InterruptedException {
+        SharePartition sharePartition = SharePartitionBuilder.builder()
+            .withDefaultAcquisitionLockTimeoutMs(ACQUISITION_LOCK_TIMEOUT_MS)
+            .withState(SharePartitionState.ACTIVE)
+            .build();
+
+        fetchAcquiredRecords(sharePartition, memoryRecords(2, 5), 5);
+        if (perOffsetState) {
+            sharePartition.acknowledge(MEMBER_ID, List.of(
+                new ShareAcknowledgementBatch(3, 3, List.of(AcknowledgeType.ACCEPT.id)))).join();
+        }
+        sharePartition.updateCacheAndOffsets(20);
+        assertEquals(1, sharePartition.cachedState().size());
+
+        mockTimer.advanceClock(DEFAULT_MAX_WAIT_ACQUISITION_LOCK_TIMEOUT_MS);
+        TestUtils.waitForCondition(() -> sharePartition.cachedState().isEmpty(),
+            DEFAULT_MAX_WAIT_ACQUISITION_LOCK_TIMEOUT_MS,
+            () -> assertionFailedMessage(sharePartition, Map.of()));
+
+        assertEquals(20, sharePartition.startOffset());
+        assertEquals(20, sharePartition.endOffset());
+        assertEquals(20, sharePartition.nextFetchOffset());
         assertEquals(0, sharePartition.deliveryCompleteCount());
     }
 

@@ -22,6 +22,7 @@ import org.apache.kafka.clients.consumer.internals.ShareConsumerDelegateCreator;
 import org.apache.kafka.clients.consumer.internals.ShareConsumerMetadata;
 import org.apache.kafka.clients.consumer.internals.ShareSubscriptionState;
 import org.apache.kafka.clients.consumer.internals.metrics.KafkaShareConsumerMetrics;
+import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Metric;
 import org.apache.kafka.common.MetricName;
@@ -116,7 +117,7 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  * {@code group.share.record.lock.partition.limit}. By limiting the duration of the acquisition lock and automatically
  * releasing the locks, the broker ensures delivery progresses even in the presence of consumer failures.
  * <p>
- * The consumer can choose to use implicit or explicit acknowledgement of the records it processes by using the
+ * The consumer can choose to use implicit, explicit or transactional acknowledgement of the records it processes by using the
  * consumer {@code share.acknowledgement.mode} configuration property.
  * <p>
  * If the application sets the property to "implicit" or does not set it at all, then the consumer is using
@@ -142,6 +143,18 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  *     acknowledgements to Kafka.</li>
  *     <li>Calling {@link #close()} which attempts to commit any pending acknowledgements and releases
  *     any remaining acquired records.</li>
+ * </ul>
+ * If the application sets the property to "transactional", then the consumer is using <em>transactional acknowledgement</em>.
+ * The acknowledgements are part of a transaction of the producer given to {@link #setTransactionContextProvider(KafkaProducer)},
+ * so they take effect together with the records which the application sends in the transaction.
+ * The application must acknowledge all records returned from {@link #poll(Duration)} using
+ * {@link #acknowledge(ConsumerRecord, AcknowledgeType)} with {@link AcknowledgeType#ACCEPT} or {@link AcknowledgeType#REJECT}
+ * after it has called {@link KafkaProducer#beginTransaction()}. In this mode, the application completes delivery by:
+ * <ul>
+ *     <li>Calling {@link KafkaProducer#commitTransaction()} which commits the acknowledgements.</li>
+ *     <li>Calling {@link KafkaProducer#abortTransaction()} which makes the acknowledged records available for another
+ *     delivery attempt.</li>
+ *     <li>Calling {@link #close()} which releases any remaining acquired records.</li>
  * </ul>
  * The consumer guarantees that the records returned in the {@code ConsumerRecords} object for a specific topic-partition
  * are in order of increasing offset. For each topic-partition, Kafka guarantees that acknowledgements for the records
@@ -694,6 +707,27 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
     @Override
     public void setAcknowledgementCommitCallback(AcknowledgementCommitCallback callback) {
         delegate.setAcknowledgementCommitCallback(callback);
+    }
+
+    /**
+     * Binds the transactional producer which commits the acknowledgements of this consumer. This is required before
+     * calling {@link #poll(Duration)} when <code>share.acknowledgement.mode</code> is <code>transactional</code>.
+     * <p>
+     * The records returned by one poll can be acknowledged in a single transaction or in several transactions, one after
+     * the other. All of them must be acknowledged, and the last transaction completed, before the next poll. The
+     * acquisition locks start when the records are fetched and cannot be renewed in this mode, so use a small
+     * <code>max.poll.records</code> if processing is slow.
+     * <p>
+     * A different producer can be bound when no transaction is pending, for example after the previous producer was fenced.
+     *
+     * @param producer the transactional producer
+     *
+     * @throws IllegalStateException if the acknowledgement mode is not transactional, or a transaction with
+     *                               acknowledgements of this consumer has not completed
+     */
+    @Override
+    public void setTransactionContextProvider(KafkaProducer<?, ?> producer) {
+        delegate.setTransactionContextProvider(producer);
     }
 
     /**

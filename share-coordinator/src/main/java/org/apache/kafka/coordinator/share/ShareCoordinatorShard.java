@@ -32,6 +32,7 @@ import org.apache.kafka.common.message.WriteShareGroupStateRequestData;
 import org.apache.kafka.common.message.WriteShareGroupStateResponseData;
 import org.apache.kafka.common.protocol.ApiMessage;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.requests.DeleteShareGroupStateResponse;
 import org.apache.kafka.common.requests.InitializeShareGroupStateResponse;
 import org.apache.kafka.common.requests.ReadShareGroupStateResponse;
@@ -70,7 +71,9 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord> {
     private final Logger log;
@@ -86,6 +89,8 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
     private CoordinatorMetadataImage metadataImage;
     private final ShareCoordinatorOffsetsManager offsetsManager;
     private final Time time;
+    private final BooleanSupplier transactionalAcksEnabled;
+    private final ShareTransactionState transactions;
 
     public static final Exception NULL_TOPIC_ID = new Exception("The topic id cannot be null.");
     public static final Exception NEGATIVE_PARTITION_ID = new Exception("The partition id cannot be a negative number.");
@@ -97,14 +102,16 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
 
     public static class Builder implements CoordinatorShardBuilder<ShareCoordinatorShard, CoordinatorRecord> {
         private final ShareCoordinatorConfig config;
+        private final BooleanSupplier transactionalAcksEnabled;
         private LogContext logContext;
         private SnapshotRegistry snapshotRegistry;
         private CoordinatorMetrics coordinatorMetrics;
         private TopicPartition topicPartition;
         private Time time;
 
-        public Builder(ShareCoordinatorConfig config) {
+        public Builder(ShareCoordinatorConfig config, BooleanSupplier transactionalAcksEnabled) {
             this.config = config;
+            this.transactionalAcksEnabled = transactionalAcksEnabled;
         }
 
         @Override
@@ -171,7 +178,8 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
                 coordinatorMetrics,
                 metricsShard,
                 snapshotRegistry,
-                time
+                time,
+                transactionalAcksEnabled
             );
         }
     }
@@ -182,9 +190,11 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
         CoordinatorMetrics coordinatorMetrics,
         CoordinatorMetricsShard metricsShard,
         SnapshotRegistry snapshotRegistry,
-        Time time
+        Time time,
+        BooleanSupplier transactionalAcksEnabled
     ) {
-        this(logContext, config, coordinatorMetrics, metricsShard, snapshotRegistry, new ShareCoordinatorOffsetsManager(snapshotRegistry), time);
+        this(logContext, config, coordinatorMetrics, metricsShard, snapshotRegistry, new ShareCoordinatorOffsetsManager(snapshotRegistry),
+            time, transactionalAcksEnabled);
     }
 
     ShareCoordinatorShard(
@@ -194,7 +204,8 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
         CoordinatorMetricsShard metricsShard,
         SnapshotRegistry snapshotRegistry,
         ShareCoordinatorOffsetsManager offsetsManager,
-        Time time
+        Time time,
+        BooleanSupplier transactionalAcksEnabled
     ) {
         this.log = logContext.logger(ShareCoordinatorShard.class);
         this.config = config;
@@ -206,6 +217,8 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
         this.stateEpochMap = new TimelineHashMap<>(snapshotRegistry, 0);
         this.offsetsManager = offsetsManager;
         this.time = time;
+        this.transactionalAcksEnabled = transactionalAcksEnabled;
+        this.transactions = new ShareTransactionState(snapshotRegistry);
     }
 
     @Override
@@ -235,7 +248,17 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
                     handleShareSnapshot((ShareSnapshotKey) key, (ShareSnapshotValue) messageOrNull(value), offset);
                     break;
                 case SHARE_UPDATE:
-                    handleShareUpdate((ShareUpdateKey) key, (ShareUpdateValue) messageOrNull(value));
+                    ShareUpdateValue update = (ShareUpdateValue) messageOrNull(value);
+                    if (update.transactionalId() != null) {
+                        if (producerId == RecordBatch.NO_PRODUCER_ID) {
+                            throw new IllegalStateException("Transactional share update has no producer identity");
+                        }
+                        ShareUpdateKey updateKey = (ShareUpdateKey) key;
+                        transactions.replay(offset, SharePartitionKey.getInstance(updateKey.groupId(), updateKey.topicId(),
+                            updateKey.partition()), producerId, producerEpoch, update);
+                    } else {
+                        handleShareUpdate((ShareUpdateKey) key, update);
+                    }
                     break;
                 default:
                     // Noop
@@ -250,6 +273,7 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
         if (value == null) {
             log.debug("Tombstone records received for share partition key: {}", mapKey);
             // Consider this a tombstone.
+            transactions.delete(mapKey);
             shareStateMap.remove(mapKey);
             leaderEpochMap.remove(mapKey);
             stateEpochMap.remove(mapKey);
@@ -258,6 +282,7 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
             maybeUpdateLeaderEpochMap(mapKey, value.leaderEpoch());
             maybeUpdateStateEpochMap(mapKey, value.stateEpoch());
 
+            transactions.snapshot(mapKey);
             ShareGroupOffset offsetRecord = ShareGroupOffset.fromRecord(value);
             // This record is the complete snapshot.
             shareStateMap.put(mapKey, offsetRecord);
@@ -297,7 +322,35 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
 
     @Override
     public void replayEndTransactionMarker(long producerId, short producerEpoch, TransactionResult result) throws RuntimeException {
-        CoordinatorShard.super.replayEndTransactionMarker(producerId, producerEpoch, result);
+        transactions.complete(producerId).forEach((key, intent) -> {
+            ShareGroupOffset current = shareStateMap.get(key);
+            if (current == null || !current.stateIncarnationId().equals(intent.incarnationId())) return;
+            List<PersisterStateBatch> batches = replaceRanges(current.stateBatches(), result == TransactionResult.COMMIT ?
+                intent.batches() :
+                intent.batches().stream().map(batch -> new PersisterStateBatch(
+                    batch.firstOffset(), batch.lastOffset(), (byte) 0, batch.deliveryCount())).toList());
+
+            // Transactional writes do not carry a start offset. Move it over the completed records here, because
+            // the state would grow with every transaction if the group has only transactional consumers.
+            long startOffset = current.startOffset();
+            // The leader also counts records that it completed without writing them, such as aborted ones.
+            int completeOnlyOnLeader = Math.max(0,
+                current.deliveryCompleteCount() - terminalRecordCount(current.stateBatches(), startOffset));
+            int completed = 0;
+            while (completed < batches.size() && isTerminal(batches.get(completed)) &&
+                    batches.get(completed).firstOffset() <= startOffset) {
+                startOffset = batches.get(completed).lastOffset() + 1;
+                completed++;
+            }
+            batches = List.copyOf(batches.subList(completed, batches.size()));
+
+            shareStateMap.put(key, current.builderSupplier()
+                .setStartOffset(startOffset)
+                .setStateBatches(batches)
+                .setDeliveryCompleteCount(terminalRecordCount(batches, startOffset) + completeOnlyOnLeader)
+                .setWriteTimestamp(time.milliseconds())
+                .build());
+        });
     }
 
     /**
@@ -330,7 +383,34 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
         WriteShareGroupStateRequestData.PartitionData partitionData = topicData.partitions().get(0);
         SharePartitionKey key = SharePartitionKey.getInstance(request.groupId(), topicData.topicId(), partitionData.partition());
 
-        CoordinatorRecord record = generateShareStateRecord(partitionData, key, false);
+        ShareGroupOffset current = shareStateMap.get(key);
+        if (!current.stateIncarnationId().equals(partitionData.stateIncarnationId()) ||
+                !current.writerGeneration().equals(partitionData.writerGeneration())) {
+            return getWriteErrorCoordinatorResult(Errors.FENCED_STATE_EPOCH, null, key.topicId(), key.partition());
+        }
+        List<PersisterStateBatch> batches = partitionData.stateBatches().stream().map(PersisterStateBatch::from).toList();
+        boolean transactional = request.transactionalId() != null;
+        Errors conflict = transactions.validate(key, request.transactionalId(), request.producerId(), request.producerEpoch(), batches);
+        if (conflict != Errors.NONE) return getWriteErrorCoordinatorResult(conflict, null, key.topicId(), key.partition());
+        if (transactional && invalidTransactionalWrite(request, partitionData, current, batches)) {
+            return getWriteErrorCoordinatorResult(Errors.INVALID_REQUEST, null, key.topicId(), key.partition());
+        }
+        if (transactional && batches.stream().anyMatch(batch -> current.stateBatches().stream().anyMatch(existing ->
+                ShareTransactionState.overlaps(existing, batch) && (existing.deliveryState() >= 2 ||
+                    existing.deliveryCount() > batch.deliveryCount())))) {
+            return getWriteErrorCoordinatorResult(Errors.INVALID_RECORD_STATE, null, key.topicId(), key.partition());
+        }
+        CoordinatorRecord record;
+        if (transactional) {
+            if (transactions.isDuplicate(key, request.producerId(), batches)) {
+                return new CoordinatorResult<>(List.of(), successfulWrite(key));
+            }
+            record = ShareCoordinatorRecordHelpers.newShareUpdateRecord(key.groupId(), key.topicId(), key.partition(),
+                current.builderSupplier().setStartOffset(-1).setDeliveryCompleteCount(-1).setStateBatches(batches).build());
+            ((ShareUpdateValue) record.value().message()).setTransactionalId(request.transactionalId());
+        } else {
+            record = generateShareStateRecord(partitionData, key, false);
+        }
         // build successful response if record is correctly created
         WriteShareGroupStateResponseData responseData = new WriteShareGroupStateResponseData().setResults(
             List.of(WriteShareGroupStateResponse.toResponseWriteStateResult(key.topicId(),
@@ -369,6 +449,32 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
         SharePartitionKey key = SharePartitionKey.getInstance(request.groupId(), topicId, partitionId);
 
         ShareGroupOffset offsetValue = shareStateMap.get(key);
+        Uuid newGeneration = partitionData.newWriterGeneration();
+        CoordinatorRecord identityRecord = null;
+        if (Uuid.ZERO_UUID.equals(newGeneration) && !Uuid.ZERO_UUID.equals(partitionData.expectedWriterGeneration()) &&
+                !partitionData.expectedWriterGeneration().equals(offsetValue.writerGeneration())) {
+            return new CoordinatorResult<>(List.of(), ReadShareGroupStateResponse.toErrorResponseData(
+                topicId, partitionId, Errors.FENCED_STATE_EPOCH, "Writer generation changed"));
+        }
+        if (!Uuid.ZERO_UUID.equals(newGeneration) && !newGeneration.equals(offsetValue.writerGeneration())) {
+            if (!partitionData.expectedWriterGeneration().equals(offsetValue.writerGeneration())) {
+                return new CoordinatorResult<>(List.of(), ReadShareGroupStateResponse.toErrorResponseData(
+                    topicId, partitionId, Errors.FENCED_STATE_EPOCH, "Writer generation changed"));
+            }
+            offsetValue = offsetValue.builderSupplier().setSnapshotEpoch(offsetValue.snapshotEpoch() + 1)
+                .setLeaderEpoch(leaderEpoch).setWriterGeneration(newGeneration)
+                .setStateIncarnationId(Uuid.ZERO_UUID.equals(offsetValue.stateIncarnationId()) ?
+                    Uuid.randomUuid() : offsetValue.stateIncarnationId()).build();
+            identityRecord = ShareCoordinatorRecordHelpers.newShareSnapshotRecord(request.groupId(), topicId, partitionId, offsetValue);
+        } else if (isReadAfterDowngrade(partitionData, offsetValue)) {
+            if (transactions.hasPending(key)) {
+                return new CoordinatorResult<>(List.of(), ReadShareGroupStateResponse.toErrorResponseData(
+                    topicId, partitionId, Errors.CONCURRENT_TRANSACTIONS, "Transactional acknowledgements are pending"));
+            }
+            offsetValue = offsetValue.builderSupplier().setSnapshotEpoch(offsetValue.snapshotEpoch() + 1)
+                .setLeaderEpoch(leaderEpoch).setWriterGeneration(Uuid.ZERO_UUID).setStateIncarnationId(Uuid.ZERO_UUID).build();
+            identityRecord = ShareCoordinatorRecordHelpers.newShareSnapshotRecord(request.groupId(), topicId, partitionId, offsetValue);
+        }
         List<ReadShareGroupStateResponseData.StateBatch> stateBatches = (offsetValue.stateBatches() != null && !offsetValue.stateBatches().isEmpty()) ?
             offsetValue.stateBatches().stream()
                 .map(
@@ -386,6 +492,11 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
             offsetValue.stateEpoch(),
             stateBatches
         );
+
+        responseData.results().get(0).partitions().get(0)
+            .setStateIncarnationId(offsetValue.stateIncarnationId()).setWriterGeneration(offsetValue.writerGeneration())
+            .setPendingTransactions(transactions.read(key));
+        if (identityRecord != null) return new CoordinatorResult<>(List.of(identityRecord), responseData);
 
         // Optimization in case leaderEpoch update is not required.
         if (leaderEpochMap.get(key) != null && leaderEpochMap.get(key) == leaderEpoch) {
@@ -482,10 +593,10 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
      * @return CoordinatorResult containing empty record list and an Optional<Long> representing the offset.
      */
     public CoordinatorResult<Optional<Long>, CoordinatorRecord> lastRedundantOffset() {
-        return new CoordinatorResult<>(
-            List.of(),
-            this.offsetsManager.lastRedundantOffset()
-        );
+        Optional<Long> redundant = offsetsManager.lastRedundantOffset();
+        OptionalLong required = transactions.firstRequiredOffset();
+        if (redundant.isPresent() && required.isPresent()) redundant = Optional.of(Math.min(redundant.get(), required.getAsLong()));
+        return new CoordinatorResult<>(List.of(), redundant);
     }
 
     /**
@@ -523,6 +634,7 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
             ));
         }
 
+        // The tombstone also discards staged acknowledgements. A refused delete would leave the group half deleted.
         CoordinatorRecord record = generateTombstoneRecord(key);
         // build successful response if record is correctly created
         DeleteShareGroupStateResponseData responseData = new DeleteShareGroupStateResponseData().setResults(
@@ -580,7 +692,15 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
             return new CoordinatorResult<>(List.of(), responseData);
         }
 
+        if (transactions.hasPending(key)) {
+            return new CoordinatorResult<>(List.of(), InitializeShareGroupStateResponse.toErrorResponseData(
+                key.topicId(), key.partition(), Errors.CONCURRENT_TRANSACTIONS, "Share transactions are pending"));
+        }
+
         CoordinatorRecord record = generateInitializeStateRecord(partitionData, key);
+        if (currentState != null && !Uuid.ZERO_UUID.equals(currentState.stateIncarnationId())) {
+            ((ShareSnapshotValue) record.value().message()).setStateIncarnationId(Uuid.randomUuid());
+        }
         return new CoordinatorResult<>(List.of(record), responseData);
     }
 
@@ -599,7 +719,7 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
 
         // If all share partitions are cold snapshotted with no pending updates,
         // it means that system is quiet and cold snapshotting will not help much.
-        if (allPartitionsQuiet) {
+        if (allPartitionsQuiet && !transactions.needsSnapshot()) {
             log.debug("All share snapshot records already cold snapshotted with no pending updates, skipping.");
             return new CoordinatorResult<>(List.of(), null);
         }
@@ -611,7 +731,8 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
         // offsets hold back the prune floor.
         shareStateMap.forEach((sharePartitionKey, shareGroupOffset) -> {
             long timeSinceLastSnapshot = time.milliseconds() - shareGroupOffset.writeTimestamp();
-            if (timeSinceLastSnapshot >= config.shareCoordinatorColdPartitionSnapshotIntervalMs()) {
+            if (timeSinceLastSnapshot >= config.shareCoordinatorColdPartitionSnapshotIntervalMs() ||
+                    transactions.needsSnapshot(sharePartitionKey)) {
                 // We need to force create a snapshot here
                 log.debug("Last snapshot for {} is older than allowed interval (last snapshot delta {}).", sharePartitionKey, timeSinceLastSnapshot);
                 records.add(ShareCoordinatorRecordHelpers.newShareSnapshotRecord(
@@ -672,7 +793,9 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
         int updatesPerSnapshotLimit = config.shareCoordinatorSnapshotUpdateRecordsPerSnapshot();
         ShareGroupOffset currentState = shareStateMap.get(key); // This method assumes containsKey is true.
         int newLeaderEpoch = updateLeaderEpoch ? partitionData.leaderEpoch() : currentState.leaderEpoch();
-        long newStartOffset = Math.max(partitionData.startOffset(), currentState.startOffset());
+        // The start offset can pass staged acknowledgements if the log start offset moves. Keep them until they complete.
+        long newStartOffset = Math.max(Math.min(partitionData.startOffset(), transactions.firstPendingOffset(key)),
+            currentState.startOffset());
 
         // Based on the start offset value of the incoming request and the
         // current state, the deliveryCompleteCount needs to be chosen carefully.
@@ -686,19 +809,26 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
             deliveryCompleteCount = currentState.deliveryCompleteCount();
         }
 
-        if (snapshotUpdateCount.getOrDefault(key, 0) >= updatesPerSnapshotLimit) {
+        boolean createSnapshot = snapshotUpdateCount.getOrDefault(key, 0) >= updatesPerSnapshotLimit;
+        boolean fencedState = !Uuid.ZERO_UUID.equals(currentState.stateIncarnationId()) &&
+            !Uuid.ZERO_UUID.equals(currentState.writerGeneration());
+        List<PersisterStateBatch> mergedBatches = createSnapshot || fencedState ?
+            mergeBatches(currentState.stateBatches(), partitionData, newStartOffset) : List.of();
+        if (fencedState) deliveryCompleteCount = Math.max(deliveryCompleteCount, terminalRecordCount(mergedBatches, newStartOffset));
+
+        if (createSnapshot) {
             // Since the number of update records for this share part key exceeds snapshotUpdateRecordsPerSnapshot
             // or state epoch has incremented, we should be creating a share snapshot record.
             // The incoming partition data could have overlapping state batches, we must merge them.
             return ShareCoordinatorRecordHelpers.newShareSnapshotRecord(
                 key.groupId(), key.topicId(), partitionData.partition(),
-                new ShareGroupOffset.Builder()
+                currentState.builderSupplier()
                     .setSnapshotEpoch(currentState.snapshotEpoch() + 1)   // We must increment snapshot epoch as this is new snapshot.
                     .setStartOffset(newStartOffset)
                     .setDeliveryCompleteCount(deliveryCompleteCount)
                     .setLeaderEpoch(newLeaderEpoch)
                     .setStateEpoch(currentState.stateEpoch())
-                    .setStateBatches(mergeBatches(currentState.stateBatches(), partitionData, newStartOffset))
+                    .setStateBatches(mergedBatches)
                     .setCreateTimestamp(timestamp)
                     .setWriteTimestamp(timestamp)
                     .build());
@@ -708,7 +838,7 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
             // The incoming partition data could have overlapping state batches, we must merge them.
             return ShareCoordinatorRecordHelpers.newShareUpdateRecord(
                 key.groupId(), key.topicId(), partitionData.partition(),
-                new ShareGroupOffset.Builder()
+                currentState.builderSupplier()
                     .setSnapshotEpoch(currentState.snapshotEpoch()) // Use same snapshotEpoch as last share snapshot.
                     .setStartOffset(newStartOffset) // Prevents start offset from regressing.
                     .setDeliveryCompleteCount(deliveryCompleteCount)
@@ -1052,7 +1182,7 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
         long newStartOffset = newData.startOffset() == -1 ? soFar.startOffset() : newData.startOffset();
         int newLeaderEpoch = newData.leaderEpoch() == -1 ? soFar.leaderEpoch() : newData.leaderEpoch();
 
-        return new ShareGroupOffset.Builder()
+        return soFar.builderSupplier()
             .setSnapshotEpoch(soFar.snapshotEpoch())
             .setStateEpoch(soFar.stateEpoch())
             .setStartOffset(newStartOffset)
@@ -1065,6 +1195,80 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
             .setCreateTimestamp(soFar.createTimestamp())
             .setWriteTimestamp(soFar.writeTimestamp())
             .build();
+    }
+
+    public record TransactionCompletion(String transactionalId, long producerId, short producerEpoch,
+                                        Set<SharePartitionKey> sharePartitions) { }
+
+    /**
+     * @return The completion to announce once the open transaction of this producer ends, if it staged acknowledgements.
+     */
+    public Optional<TransactionCompletion> transactionCompletion(long producerId) {
+        return transactions.completion(producerId);
+    }
+
+    private static boolean invalidTransactionalWrite(
+        WriteShareGroupStateRequestData request,
+        WriteShareGroupStateRequestData.PartitionData partition,
+        ShareGroupOffset current,
+        List<PersisterStateBatch> batches
+    ) {
+        if (request.transactionalId().isEmpty() || request.producerId() < 0 || request.producerEpoch() < 0 ||
+                request.producerEpoch() == Short.MAX_VALUE) return true;
+        if (Uuid.ZERO_UUID.equals(current.stateIncarnationId()) || Uuid.ZERO_UUID.equals(current.writerGeneration()) ||
+                batches.isEmpty()) return true;
+        if (partition.startOffset() != -1 || partition.deliveryCompleteCount() != -1) return true;
+        return batches.stream().anyMatch(batch -> batch.deliveryState() < 2 || batch.deliveryState() > 4 ||
+            batch.firstOffset() < current.startOffset());
+    }
+
+    /**
+     * After a downgrade of share.version, leaders read and write without an identity. The state must not keep one either,
+     * because it would fence all their writes.
+     */
+    private boolean isReadAfterDowngrade(ReadShareGroupStateRequestData.PartitionData partition, ShareGroupOffset current) {
+        return !transactionalAcksEnabled.getAsBoolean() &&
+            Uuid.ZERO_UUID.equals(partition.expectedWriterGeneration()) && Uuid.ZERO_UUID.equals(partition.newWriterGeneration()) &&
+            !(Uuid.ZERO_UUID.equals(current.stateIncarnationId()) && Uuid.ZERO_UUID.equals(current.writerGeneration()));
+    }
+
+    private static WriteShareGroupStateResponseData successfulWrite(SharePartitionKey key) {
+        return new WriteShareGroupStateResponseData().setResults(List.of(
+            WriteShareGroupStateResponse.toResponseWriteStateResult(key.topicId(),
+                List.of(WriteShareGroupStateResponse.toResponsePartitionResult(key.partition())))));
+    }
+
+    private static boolean isTerminal(PersisterStateBatch batch) {
+        return batch.deliveryState() == 2 || batch.deliveryState() == 4;
+    }
+
+    private static int terminalRecordCount(List<PersisterStateBatch> batches, long startOffset) {
+        return (int) Math.min(Integer.MAX_VALUE, batches.stream().filter(ShareCoordinatorShard::isTerminal)
+            .mapToLong(batch -> Math.max(0, batch.lastOffset() - Math.max(batch.firstOffset(), startOffset) + 1)).sum());
+    }
+
+    private static List<PersisterStateBatch> replaceRanges(List<PersisterStateBatch> current, List<PersisterStateBatch> replacements) {
+        List<PersisterStateBatch> batches = current;
+        for (PersisterStateBatch replacement : replacements) {
+            List<PersisterStateBatch> result = new ArrayList<>(batches.size() + 2);
+            for (PersisterStateBatch batch : batches) {
+                if (!ShareTransactionState.overlaps(batch, replacement)) {
+                    result.add(batch);
+                    continue;
+                }
+                if (batch.firstOffset() < replacement.firstOffset()) {
+                    result.add(new PersisterStateBatch(batch.firstOffset(), replacement.firstOffset() - 1,
+                        batch.deliveryState(), batch.deliveryCount()));
+                }
+                if (batch.lastOffset() > replacement.lastOffset()) {
+                    result.add(new PersisterStateBatch(replacement.lastOffset() + 1, batch.lastOffset(),
+                        batch.deliveryState(), batch.deliveryCount()));
+                }
+            }
+            result.add(replacement);
+            batches = result;
+        }
+        return new PersisterStateBatchCombiner(List.of(), batches, 0).combineStateBatches();
     }
 
     private static ApiMessage messageOrNull(ApiMessageAndVersion apiMessageAndVersion) {

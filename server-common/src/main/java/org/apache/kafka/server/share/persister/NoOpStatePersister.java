@@ -17,6 +17,11 @@
 
 package org.apache.kafka.server.share.persister;
 
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.message.ReadShareGroupStateResponseData;
+import org.apache.kafka.common.message.WriteShareGroupStateRequestData;
+import org.apache.kafka.server.share.SharePartitionKey;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -26,6 +31,7 @@ import java.util.stream.Collectors;
  * A no-op singleton implementation of {@link Persister} interface.
  */
 public class NoOpStatePersister implements Persister {
+    private final Uuid stateIncarnationId = Uuid.randomUuid();
 
     public NoOpStatePersister() {
     }
@@ -68,6 +74,34 @@ public class NoOpStatePersister implements Persister {
                 .collect(Collectors.toList())));
         }
         return CompletableFuture.completedFuture(new WriteShareGroupStateResult.Builder().setTopicsData(resultArgs).build());
+    }
+
+    @Override
+    public CompletableFuture<ReadShareGroupStateResponseData.PartitionResult> readFencedState(
+        SharePartitionKey key,
+        int leaderEpoch,
+        Uuid expectedWriterGeneration,
+        Uuid newWriterGeneration
+    ) {
+        return CompletableFuture.completedFuture(new ReadShareGroupStateResponseData.PartitionResult()
+            .setPartition(key.partition())
+            .setStateEpoch(PartitionFactory.DEFAULT_STATE_EPOCH)
+            .setStartOffset(PartitionFactory.UNINITIALIZED_START_OFFSET)
+            .setStateIncarnationId(stateIncarnationId)
+            .setWriterGeneration(newWriterGeneration));
+    }
+
+    @Override
+    public CompletableFuture<Void> writeFencedState(
+        SharePartitionKey key,
+        WriteShareGroupStateRequestData.PartitionData partition,
+        String transactionalId,
+        long producerId,
+        short producerEpoch
+    ) {
+        // A transactional acknowledgement needs durable state, which this persister does not have.
+        return transactionalId == null ? CompletableFuture.completedFuture(null) :
+            Persister.super.writeFencedState(key, partition, transactionalId, producerId, producerEpoch);
     }
 
     @Override
