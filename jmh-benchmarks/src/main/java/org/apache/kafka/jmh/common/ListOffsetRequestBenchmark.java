@@ -19,6 +19,7 @@ package org.apache.kafka.jmh.common;
 
 import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.message.ListOffsetsRequestData;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
@@ -38,6 +39,7 @@ import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.Warmup;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -71,8 +73,11 @@ public class ListOffsetRequestBenchmark {
             }
         }
 
-        this.offsetRequest = ListOffsetsRequest.Builder.forConsumer(IsolationLevel.READ_UNCOMMITTED)
-                .setTargetTimes(ListOffsetsRequest.toListOffsetsTopics(offsetData))
+        // The latest version identifies the topics by ID.
+        List<ListOffsetsRequestData.ListOffsetsTopic> topics = ListOffsetsRequest.toListOffsetsTopics(offsetData);
+        topics.forEach(topic -> topic.setTopicId(Uuid.randomUuid()));
+        this.offsetRequest = ListOffsetsRequest.Builder.forConsumer(IsolationLevel.READ_UNCOMMITTED, true)
+                .setTargetTimes(topics)
                 .build(ApiKeys.LIST_OFFSETS.latestVersion());
     }
 
