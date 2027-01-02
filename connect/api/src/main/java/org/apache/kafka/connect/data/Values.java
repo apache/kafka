@@ -465,8 +465,19 @@ public class Values {
         if (value instanceof BigDecimal) {
             return (BigDecimal) value;
         }
+        if (value instanceof Byte || value instanceof Short || value instanceof Integer
+                || value instanceof Long || value instanceof BigInteger) {
+            BigDecimal decimal = value instanceof BigInteger integer
+                    ? new BigDecimal(integer)
+                    : BigDecimal.valueOf(((Number) value).longValue());
+            int scale = Decimal.scale(toSchema);
+            try {
+                return decimal.setScale(scale);
+            } catch (ArithmeticException e) {
+                throw new DataException("Cannot represent " + value + " exactly at scale " + scale, e);
+            }
+        }
         if (value instanceof Number) {
-            // Not already a decimal, so treat it as a double ...
             double converted = ((Number) value).doubleValue();
             return BigDecimal.valueOf(converted);
         }

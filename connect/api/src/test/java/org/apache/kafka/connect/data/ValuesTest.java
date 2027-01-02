@@ -967,6 +967,29 @@ public class ValuesTest {
     }
 
     @Test
+    public void shouldPreserveIntegralValuesWhenConvertingToDecimal() {
+        for (long value : new long[] {Long.MIN_VALUE, -(1L << 53) - 1, 42, (1L << 53) + 1, Long.MAX_VALUE}) {
+            for (int scale : new int[] {0, 1, 2}) {
+                Schema schema = Decimal.schema(scale);
+                BigDecimal actual = Values.convertToDecimal(Schema.INT64_SCHEMA, value, scale);
+                assertEquals(BigDecimal.valueOf(value).setScale(scale), actual);
+                assertEquals(actual, Decimal.toLogical(schema, Decimal.fromLogical(schema, actual)));
+            }
+        }
+        BigInteger large = BigInteger.ONE.shiftLeft(100).add(BigInteger.ONE);
+        assertEquals(new BigDecimal(large), Values.convertToDecimal(null, large, 0));
+        for (Number number : List.of((byte) 30, (short) 30, 30)) {
+            assertEquals(new BigDecimal("30.00"), Values.convertToDecimal(null, number, 2));
+        }
+    }
+
+    @Test
+    public void shouldNotRoundIntegralValuesAtNegativeDecimalScales() {
+        assertEquals(new BigDecimal("3E+1"), Values.convertToDecimal(null, 30L, -1));
+        assertThrows(DataException.class, () -> Values.convertToDecimal(null, 31L, -1));
+    }
+
+    @Test
     public void shouldFailToConvertNullToDecimal() {
         assertThrows(DataException.class, () -> Values.convertToDecimal(null, null, 1));
     }
