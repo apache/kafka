@@ -17,7 +17,6 @@
 
 package org.apache.kafka.timeline;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -88,20 +87,32 @@ class BaseHashTable<T> {
         return elements;
     }
 
+    boolean matchesKey(T element, Object key) {
+        return element.equals(key);
+    }
+
+    Object elementKey(T element) {
+        return element;
+    }
+
     final T baseGet(Object key) {
-        int slot = findSlot(key, elements.length);
-        Object value = elements[slot];
+        return baseGet(elements, key);
+    }
+
+    final T baseGet(Object[] table, Object key) {
+        int slot = findSlot(key, table.length);
+        Object value = table[slot];
         if (value == null) {
             return null;
         } else if (value instanceof Object[]) {
             T[] array = (T[]) value;
             for (T object : array) {
-                if (object.equals(key)) {
+                if (matchesKey(object, key)) {
                     return object;
                 }
             }
             return null;
-        } else if (value.equals(key)) {
+        } else if (matchesKey((T) value, key)) {
             return (T) value;
         } else {
             return null;
@@ -152,7 +163,7 @@ class BaseHashTable<T> {
             return null;
         } else if (object instanceof Object[] curArray) {
             for (int i = 0; i < curArray.length; i++) {
-                if (curArray[i].equals(key)) {
+                if (matchesKey((T) curArray[i], key)) {
                     size--;
                     if (curArray.length <= 2) {
                         int j = i == 0 ? 1 : 0;
@@ -167,7 +178,7 @@ class BaseHashTable<T> {
                 }
             }
             return null;
-        } else if (object.equals(key)) {
+        } else if (matchesKey((T) object, key)) {
             size--;
             elements[slot] = null;
             return (T) object;
@@ -182,24 +193,32 @@ class BaseHashTable<T> {
     private void rehash(int newSize) {
         Object[] prevElements = elements;
         elements = new Object[newSize];
-        List<Object> ready = new ArrayList<>();
-        for (int slot = 0; slot < prevElements.length; slot++) {
-            unpackSlot(ready, prevElements, slot);
-            for (Object object : ready) {
-                int newSlot = findSlot(object, elements.length);
-                Object cur = elements[newSlot];
-                if (cur == null) {
-                    elements[newSlot] = object;
-                } else if (cur instanceof Object[] curArray) {
-                    Object[] newArray = new Object[curArray.length + 1];
-                    System.arraycopy(curArray, 0, newArray, 0, curArray.length);
-                    newArray[curArray.length] = object;
-                    elements[newSlot] = newArray;
-                } else {
-                    elements[newSlot] = new Object[]{cur, object};
-                }
+        for (Object slotObject : prevElements) {
+            if (slotObject == null) {
+                continue;
             }
-            ready.clear();
+            if (slotObject instanceof Object[] array) {
+                for (Object object : array) {
+                    insertRehashed(object);
+                }
+            } else {
+                insertRehashed(slotObject);
+            }
+        }
+    }
+
+    private void insertRehashed(Object object) {
+        int newSlot = findSlot(object, elements.length);
+        Object cur = elements[newSlot];
+        if (cur == null) {
+            elements[newSlot] = object;
+        } else if (cur instanceof Object[] curArray) {
+            Object[] newArray = new Object[curArray.length + 1];
+            System.arraycopy(curArray, 0, newArray, 0, curArray.length);
+            newArray[curArray.length] = object;
+            elements[newSlot] = newArray;
+        } else {
+            elements[newSlot] = new Object[]{cur, object};
         }
     }
 

@@ -112,4 +112,51 @@ public class TimelineHashMapTest {
         assertNull(map2.putIfAbsent(2, "abc"));
         assertEquals(map1, map2);
     }
+
+    @Test
+    public void testSnapshotLookupsAndRemovals() {
+        SnapshotRegistry registry = new SnapshotRegistry(new LogContext());
+        TimelineHashMap<Integer, String> map = new TimelineHashMap<>(registry, 0);
+        for (int i = 0; i < 200; i++) {
+            map.put(i, "v0_" + i);
+        }
+        registry.getOrCreateSnapshot(1);
+
+        // Overwrite even keys and remove multiples of 3 after snapshot 1
+        for (int i = 0; i < 200; i += 2) {
+            map.put(i, "v1_" + i);
+        }
+        for (int i = 0; i < 200; i += 3) {
+            map.remove(i);
+        }
+        registry.getOrCreateSnapshot(2);
+
+        // Verify snapshot 1 reads from both top tier and deltaTable
+        for (int i = 0; i < 200; i++) {
+            assertTrue(map.containsKey(i, 1));
+            assertEquals("v0_" + i, map.get(i, 1));
+        }
+        assertFalse(map.containsKey(999, 1));
+        assertNull(map.get(999, 1));
+        assertFalse(map.containsKey("not-an-integer", 1));
+        assertNull(map.get("not-an-integer"));
+
+        // Verify entrySet().contains and iterator().remove()
+        Map.Entry<Integer, String> firstEntry = map.entrySet().iterator().next();
+        assertTrue(map.entrySet().contains(firstEntry));
+        assertFalse(map.entrySet().contains(firstEntry.getKey()));
+        Iterator<Integer> keyIter = map.keySet().iterator();
+        Integer removedKey = keyIter.next();
+        keyIter.remove();
+        assertFalse(map.containsKey(removedKey));
+        assertTrue(map.containsKey(removedKey, 2));
+
+        // Merge snapshot 2 into 1 via deleteSnapshot and revert
+        registry.deleteSnapshot(1);
+        registry.revertToSnapshot(2);
+        assertTrue(map.containsKey(removedKey));
+        assertThrows(NullPointerException.class, () -> map.get(null));
+        assertThrows(NullPointerException.class, () -> map.containsKey(null));
+        assertThrows(NullPointerException.class, () -> map.remove(null));
+    }
 }

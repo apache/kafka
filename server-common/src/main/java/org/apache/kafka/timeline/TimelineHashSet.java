@@ -77,6 +77,16 @@ public class TimelineHashSet<T>
     }
 
     @Override
+    boolean matchesKey(TimelineHashSetEntry<T> element, Object key) {
+        return element.getValue().equals(key);
+    }
+
+    @Override
+    Object elementKey(TimelineHashSetEntry<T> element) {
+        return element.getValue();
+    }
+
+    @Override
     public int size() {
         return size(SnapshottableHashTable.LATEST_EPOCH);
     }
@@ -100,7 +110,7 @@ public class TimelineHashSet<T>
     }
 
     public boolean contains(Object object, long epoch) {
-        return snapshottableGet(new TimelineHashSetEntry<>(object), epoch) != null;
+        return snapshottableGet(object, epoch) != null;
     }
 
     final class ValueIterator implements Iterator<T> {
@@ -168,12 +178,16 @@ public class TimelineHashSet<T>
     @Override
     public boolean add(T newValue) {
         Objects.requireNonNull(newValue);
-        return snapshottableAddUnlessPresent(new TimelineHashSetEntry<>(newValue));
+        if (baseGet(newValue) != null) {
+            return false;
+        }
+        snapshottableAddOrReplace(new TimelineHashSetEntry<>(newValue));
+        return true;
     }
 
     @Override
     public boolean remove(Object value) {
-        return snapshottableRemove(new TimelineHashSetEntry<>(value)) != null;
+        return snapshottableRemove(value) != null;
     }
 
     @Override
