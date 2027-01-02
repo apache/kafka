@@ -2572,10 +2572,20 @@ public class AsyncKafkaConsumerTest {
     @ParameterizedTest
     @EnumSource(BoundedWaitState.class)
     public void testPollDoesNotBusyLoopWhenRetryBackoffIsZero(BoundedWaitState state) {
+        assertPollWait(state, 0, 1);
+    }
+
+    @ParameterizedTest
+    @EnumSource(BoundedWaitState.class)
+    public void testPollBoundsWaitByRetryBackoff(BoundedWaitState state) {
+        assertPollWait(state, 100, 100);
+    }
+
+    private void assertPollWait(BoundedWaitState state, long retryBackoffMs, long expectedWaitMs) {
         FetchBuffer fetchBuffer = mock(FetchBuffer.class);
         ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
         consumer = newConsumer(fetchBuffer, mock(ConsumerInterceptors.class),
-                mock(ConsumerRebalanceListenerInvoker.class), subscriptions, "group-id", false, 0L);
+                mock(ConsumerRebalanceListenerInvoker.class), subscriptions, "group-id", false, retryBackoffMs);
 
         TopicPartition tp = new TopicPartition("topic1", 0);
         switch (state) {
@@ -2609,8 +2619,7 @@ public class AsyncKafkaConsumerTest {
 
         consumer.poll(Duration.ofMillis(pollTimeoutMs));
 
-        assertEquals(1L, awaitTimerInitialMs.get(),
-                "Expected a positive minimum wait when retry.backoff.ms is 0, state=" + state);
+        assertEquals(expectedWaitMs, awaitTimerInitialMs.get());
         verify(fetchBuffer, times(1)).awaitWakeup(any(Timer.class));
     }
 

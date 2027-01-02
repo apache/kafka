@@ -18,12 +18,14 @@
   "type": "request",
   "listeners": ["broker"],
   "name": "DescribeTransactionsRequest",
-  // Version 1 is the same as version 0; bumped together with DescribeTransactionsResponse v1,
-  // which adds TransactionLastUpdateTimeMs (KIP-994).
-  "validVersions": "0-1",
+  // Version 1 is the same as version 0 (KIP-994).
+  // Version 2 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-2",
   "flexibleVersions": "0+",
   "headerVersions": {
-    "0+": "2"
+    "0-1": "2",
+    "2+": "3"
   },
   "fields": [
       { "name": "TransactionalIds", "entityType": "transactionalId", "type": "[]string", "versions": "0+",

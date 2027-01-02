@@ -16,14 +16,46 @@
  */
 package org.apache.kafka.server.share;
 
+import org.apache.kafka.common.TopicIdPartition;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class SharePartitionKeyTest {
+    @Test
+    public void testHashCode() {
+        Uuid topicId = Uuid.randomUuid();
+        for (SharePartitionKey key : new SharePartitionKey[] {
+            SharePartitionKey.getInstance("my-group", topicId, 3),
+            SharePartitionKey.getInstance("", topicId, 0),
+            SharePartitionKey.getInstance("a:b", topicId, Integer.MAX_VALUE),
+            SharePartitionKey.getInstance("my-group:" + topicId + ":7")
+        }) {
+            assertEquals(SharePartitionKey.getInstance(key.groupId(), key.topicIdPartition()).hashCode(), key.hashCode());
+        }
+    }
+
+    @Test
+    public void testHashCodeWithNamedTopicAndUnicodeGroupId() {
+        Uuid topicId = Uuid.randomUuid();
+        String groupId = "gr\u00fcppe-\u65e5\u672c";
+        SharePartitionKey key = new SharePartitionKey(groupId, new TopicIdPartition(topicId, 5, "orders"));
+        // An equal key built from distinct instances, as used for a lookup.
+        SharePartitionKey lookupKey = new SharePartitionKey(new StringBuilder(groupId).toString(), new TopicIdPartition(
+            new Uuid(topicId.getMostSignificantBits(), topicId.getLeastSignificantBits()), new TopicPartition("orders", 5)));
+        assertNotSame(key, lookupKey);
+        assertEquals(key, lookupKey);
+        assertEquals(key.hashCode(), lookupKey.hashCode());
+        assertEquals("value", Map.of(key, "value").get(lookupKey));
+    }
+
     @Test
     public void testGetInstanceFromSimpleKey() {
         Uuid topicId = Uuid.randomUuid();

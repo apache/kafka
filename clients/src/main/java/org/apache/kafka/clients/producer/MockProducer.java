@@ -439,7 +439,27 @@ public class MockProducer<K, V> implements Producer<K, V> {
     }
 
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(Duration timeout) {
+        if (telemetryDisabled) {
+            throw new IllegalStateException();
+        }
+        if (clientInstanceId == null) {
+            throw new UnsupportedOperationException("clientInstanceId not set");
+        }
+        if (injectTimeoutExceptionCounter != 0) {
+            // -1 is used as "infinite"
+            if (injectTimeoutExceptionCounter > 0) {
+                --injectTimeoutExceptionCounter;
+            }
+            throw new TimeoutException("TimeoutExceptions are successfully injected for test.");
+        }
+
+        return clientInstanceId;
+    }
+
+    @Override
+    public Uuid clientInstanceId() {
         if (telemetryDisabled) {
             throw new IllegalStateException();
         }

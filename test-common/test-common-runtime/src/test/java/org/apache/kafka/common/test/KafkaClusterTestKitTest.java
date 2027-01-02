@@ -18,12 +18,17 @@
 package org.apache.kafka.common.test;
 
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.Endpoint;
 import org.apache.kafka.common.acl.AclBinding;
 import org.apache.kafka.common.acl.AclBindingFilter;
+import org.apache.kafka.common.config.AbstractConfig;
 import org.apache.kafka.common.config.ConfigException;
+import org.apache.kafka.common.config.SaslConfigs;
+import org.apache.kafka.common.config.provider.EnvVarConfigProvider;
 import org.apache.kafka.common.network.ListenerName;
+import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.metadata.BrokerState;
 import org.apache.kafka.metadata.properties.MetaPropertiesEnsemble;
 import org.apache.kafka.network.SocketServerConfigs;
@@ -58,6 +63,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import static org.apache.kafka.common.security.JaasUtils.JAVA_LOGIN_CONFIG_PARAM;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -281,6 +287,53 @@ public class KafkaClusterTestKitTest {
             cluster.format();
             cluster.startup();
         }
+    }
+
+    public static class ListenerConfigProvider extends EnvVarConfigProvider {
+        public ListenerConfigProvider() {
+            super(Map.of("protocols", "BROKER:SASL_PLAINTEXT,QUORUM:SASL_PLAINTEXT", "extra", "EXTRA:SASL_PLAINTEXT"));
+        }
+    }
+
+    @Test
+    public void testListenerScopedJaasConfig() throws Exception {
+        String originalConfig = System.getProperty(JAVA_LOGIN_CONFIG_PARAM);
+        String user = JaasUtils.KAFKA_PLAIN_ADMIN;
+        String password = "custom-password";
+        String serverJaas = JaasUtils.plainLoginModule(user, password, false, Map.of(user, password)).toString();
+        var nodes = new TestKitNodes.Builder()
+            .setNumBrokerNodes(1)
+            .setNumControllerNodes(1)
+            .setBrokerListenerName(new ListenerName("BROKER"))
+            .setControllerListenerName(new ListenerName("QUORUM"))
+            .setBrokerSecurityProtocol(SecurityProtocol.SASL_PLAINTEXT)
+            .setControllerSecurityProtocol(SecurityProtocol.SASL_PLAINTEXT)
+            .setPerServerProperties(Map.of(0, Map.of(
+                AbstractConfig.CONFIG_PROVIDERS_CONFIG, "test",
+                AbstractConfig.CONFIG_PROVIDERS_CONFIG + ".test.class", ListenerConfigProvider.class.getName(),
+                SocketServerConfigs.LISTENER_SECURITY_PROTOCOL_MAP_CONFIG, "${test:protocols}",
+                "listener.name.broker.plain.sasl.jaas.config", serverJaas
+            )))
+            .build();
+        try (var cluster = new KafkaClusterTestKit.Builder(nodes).build()) {
+            cluster.format();
+            cluster.startup();
+            assertEquals(originalConfig, System.getProperty(JAVA_LOGIN_CONFIG_PARAM));
+
+            cluster.restartBroker(0, Map.of(
+                SocketServerConfigs.LISTENERS_CONFIG, "BROKER://localhost:0,EXTRA://localhost:0",
+                SocketServerConfigs.LISTENER_SECURITY_PROTOCOL_MAP_CONFIG, "${test:protocols},${test:extra}"
+            )).get(30, TimeUnit.SECONDS);
+
+            String clientJaas = JaasUtils.plainLoginModule(user, password, false, Map.of()).toString();
+            int extraPort = cluster.brokers().get(0).boundPort(new ListenerName("EXTRA"));
+            try (var brokerAdmin = cluster.admin(Map.of(SaslConfigs.SASL_JAAS_CONFIG, clientJaas));
+                 var extraAdmin = cluster.admin(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:" + extraPort))) {
+                assertEquals(nodes.clusterId(), brokerAdmin.describeCluster().clusterId().get());
+                assertEquals(nodes.clusterId(), extraAdmin.describeCluster().clusterId().get());
+            }
+        }
+        assertEquals(originalConfig, System.getProperty(JAVA_LOGIN_CONFIG_PARAM));
     }
 
     @Test

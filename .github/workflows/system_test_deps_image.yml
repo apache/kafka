@@ -1,0 +1,67 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Build System Test Dependencies Image
+
+on:
+  push:
+    branches:
+      - 'trunk'
+    paths:
+      - 'tests/docker/deps/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  build:
+    if: github.repository == 'apache/kafka'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v5
+      with:
+        # Check out the head of the branch, not the commit that started the run. GitHub does not
+        # guarantee the order of waiting runs, and someone can start an old run again.
+        ref: ${{ github.ref }}
+        persist-credentials: false
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+    - name: Login to GitHub Container Registry
+      uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - name: Build and push the image
+      env:
+        IMAGE: ghcr.io/apache/kafka/system-test-deps
+      # The tree hash tag is also a cache source, so that a new build of the same content keeps the digest of that tag.
+      # If provenance is on, the tag is an image index with only amd64, and docker build on arm64 hosts rejects it.
+      run: |
+        tree_hash="$(git rev-parse --short=12 HEAD:tests/docker/deps)"
+        tags=(--tag "$IMAGE:$tree_hash")
+        if [ "$GITHUB_REF" = "refs/heads/trunk" ]; then
+          tags+=(--tag "$IMAGE:latest")
+        fi
+        docker buildx build --push --provenance=false \
+          --cache-from "type=registry,ref=$IMAGE:$tree_hash" \
+          --cache-from "type=registry,ref=$IMAGE:latest" \
+          --cache-to type=inline \
+          "${tags[@]}" tests/docker/deps

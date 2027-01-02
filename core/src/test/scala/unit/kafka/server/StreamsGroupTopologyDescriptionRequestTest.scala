@@ -33,8 +33,8 @@ import scala.jdk.CollectionConverters._
 /**
  * Broker-level tests of the StreamsGroupTopologyDescriptionUpdate RPC with a topology
  * description plugin configured ([[org.apache.kafka.server.streams.InMemoryTopologyDescriptionPlugin]]).
- * See [[StreamsGroupTopologyDescriptionNoPluginRequestTest]] for the plugin-less
- * UNSUPPORTED_VERSION behavior.
+ * See [[org.apache.kafka.server.requests.StreamsGroupTopologyDescriptionNoPluginRequestTest]]
+ * for the plugin-less UNSUPPORTED_VERSION behavior.
  */
 @ClusterTestDefaults(
   types = Array(Type.KRAFT),
