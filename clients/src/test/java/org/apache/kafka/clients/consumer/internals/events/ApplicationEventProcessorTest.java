@@ -356,6 +356,15 @@ public class ApplicationEventProcessorTest {
     }
 
     @Test
+    public void testShareAcknowledgeSyncEventWithoutShareConsumeRequestManager() {
+        ShareAcknowledgeSyncEvent event = new ShareAcknowledgeSyncEvent(Map.of(), 12345);
+
+        setupProcessor(false);
+        processor.process(event);
+        assertFutureThrows(KafkaException.class, event.future());
+    }
+
+    @Test
     public void testTopicSubscriptionChangeEvent() {
         Set<String> topics = Set.of("topic1", "topic2");
         TopicSubscriptionChangeEvent event = new TopicSubscriptionChangeEvent(topics, 12345);
