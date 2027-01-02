@@ -176,7 +176,7 @@ class ConfigAdminManager(nodeId: Int,
         }
         new AlterConfigOp(new ConfigEntry(config.name(), config.value()), opType)
     }.toSeq
-    prepareIncrementalConfigs(alterConfigOps, configProps, KafkaConfig.configKeys)
+    prepareIncrementalConfigs(alterConfigOps, configProps, KafkaConfig.configKeys.asScala)
     try {
       validateBrokerConfigChange(configProps, configResource)
     } catch {

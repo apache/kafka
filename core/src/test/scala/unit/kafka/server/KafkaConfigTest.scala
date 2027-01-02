@@ -884,7 +884,7 @@ class KafkaConfigTest {
     // to ensure a basis is valid - bootstraps all needed validation
     KafkaConfig.fromProps(baseProperties)
 
-    KafkaConfig.configNames.foreach { name =>
+    KafkaConfig.configNames.asScala.foreach { name =>
       name match {
         case AbstractConfig.CONFIG_PROVIDERS_CONFIG => // ignore string
         case ServerConfigs.BROKER_ID_CONFIG => assertPropertyInvalid(baseProperties, name, "not_a_number")
@@ -1918,7 +1918,7 @@ class KafkaConfigTest {
     props.setProperty(KRaftConfigs.NODE_ID_CONFIG, "1")
     props.setProperty(QuorumConfig.QUORUM_VOTERS_CONFIG, "1@localhost:9093")
     val config = new KafkaConfig(props)
-    assertEquals(Set("CONTROLLER"), config.earlyStartListeners.map(_.value()))
+    assertEquals(Set("CONTROLLER"), config.earlyStartListeners.asScala.map(_.value()))
   }
 
   @Test
@@ -1933,7 +1933,7 @@ class KafkaConfigTest {
       "INTERNAL://127.0.0.1:9092,INTERNAL2://127.0.0.1:9093")
     val config = new KafkaConfig(props)
     assertEquals(Set(new ListenerName("INTERNAL"), new ListenerName("INTERNAL2")),
-      config.earlyStartListeners)
+      config.earlyStartListeners.asScala)
   }
 
   @Test

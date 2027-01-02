@@ -35,14 +35,14 @@ import org.apache.kafka.metadata.{ConfigRepository, MetadataCache}
 import org.apache.kafka.network.Request
 import org.apache.kafka.server.AuthHelper
 import org.apache.kafka.server.ConfigHelperUtils.createResponseConfig
-import org.apache.kafka.server.config.{DynamicBrokerConfig, ServerTopicConfigSynonyms}
+import org.apache.kafka.server.config.{AbstractKafkaConfig, DynamicBrokerConfig, ServerTopicConfigSynonyms}
 import org.apache.kafka.server.logger.LoggingController
 import org.apache.kafka.server.metrics.ClientMetricsConfigs
 import org.apache.kafka.storage.internals.log.LogConfig
 
 import scala.collection.{Map, mutable}
 import scala.jdk.CollectionConverters._
-import scala.jdk.OptionConverters.RichOptional
+import scala.jdk.OptionConverters.{RichOption, RichOptional}
 
 class ConfigHelper(metadataCache: MetadataCache, config: KafkaConfig, configRepository: ConfigRepository) extends Logging {
 
@@ -163,7 +163,7 @@ class ConfigHelper(metadataCache: MetadataCache, config: KafkaConfig, configRepo
   private def createGroupConfigEntry(groupConfig: GroupConfig, groupProps: Properties, includeSynonyms: Boolean, includeDocumentation: Boolean)
                                     (name: String, value: Any): DescribeConfigsResponseData.DescribeConfigsResourceResult = {
     val configEntryType = GroupConfig.configType(name).toScala
-    val isSensitive = KafkaConfig.maybeSensitive(configEntryType)
+    val isSensitive = AbstractKafkaConfig.maybeSensitive(configEntryType.toJava)
     val valueAsString = if (isSensitive) null else ConfigDef.convertToString(value, configEntryType.orNull)
     val allSynonyms = {
       val list = GroupConfig.brokerSynonym(name).toScala match {
@@ -219,7 +219,7 @@ class ConfigHelper(metadataCache: MetadataCache, config: KafkaConfig, configRepo
   def createTopicConfigEntry(logConfig: LogConfig, topicProps: Properties, includeSynonyms: Boolean, includeDocumentation: Boolean)
                             (name: String, value: Any): DescribeConfigsResponseData.DescribeConfigsResourceResult = {
     val configEntryType = LogConfig.configType(name).toScala
-    val isSensitive = KafkaConfig.maybeSensitive(configEntryType)
+    val isSensitive = AbstractKafkaConfig.maybeSensitive(configEntryType.toJava)
     val valueAsString = if (isSensitive)
       null
     else value match {
@@ -249,8 +249,8 @@ class ConfigHelper(metadataCache: MetadataCache, config: KafkaConfig, configRepo
   private def createBrokerConfigEntry(perBrokerConfig: Boolean, includeSynonyms: Boolean, includeDocumentation: Boolean)
                                      (name: String, value: Any): DescribeConfigsResponseData.DescribeConfigsResourceResult = {
     val allNames = brokerSynonyms(name)
-    val configEntryType = KafkaConfig.configType(name)
-    val isSensitive = KafkaConfig.maybeSensitive(configEntryType)
+    val configEntryType = AbstractKafkaConfig.configType(name).toScala
+    val isSensitive = AbstractKafkaConfig.maybeSensitive(configEntryType.toJava)
     val valueAsString = if (isSensitive)
       null
     else value match {
