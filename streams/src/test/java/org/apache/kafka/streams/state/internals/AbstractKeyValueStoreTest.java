@@ -480,6 +480,28 @@ public abstract class AbstractKeyValueStoreTest {
     }
 
     @Test
+    public void shouldBoundOpenEndedRangesAfterCommit() {
+        final KeyValue<Integer, String> zero = new KeyValue<>(0, "zero");
+        final KeyValue<Integer, String> one = new KeyValue<>(1, "one");
+        final KeyValue<Integer, String> two = new KeyValue<>(2, "two");
+        store.putAll(List.of(zero, one, two));
+        store.commit(Map.of());
+
+        try (final KeyValueIterator<Integer, String> iterator = store.range(null, 1)) {
+            assertEquals(List.of(zero, one), Utils.toList(iterator));
+        }
+        try (final KeyValueIterator<Integer, String> iterator = store.range(1, null)) {
+            assertEquals(List.of(one, two), Utils.toList(iterator));
+        }
+        try (final KeyValueIterator<Integer, String> iterator = store.reverseRange(null, 1)) {
+            assertEquals(List.of(one, zero), Utils.toList(iterator));
+        }
+        try (final KeyValueIterator<Integer, String> iterator = store.reverseRange(1, null)) {
+            assertEquals(List.of(two, one), Utils.toList(iterator));
+        }
+    }
+
+    @Test
     public void testSize() {
         assertEquals(0, store.approximateNumEntries(), "A newly created store should have no entries");
 
