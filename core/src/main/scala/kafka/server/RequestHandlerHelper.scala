@@ -159,6 +159,9 @@ class RequestHandlerHelper(
       } else {
         throttle(quotas.request, request, requestThrottleTimeMs)
       }
+    } else if (controllerThrottleTimeMs > requestThrottleTimeMs) {
+      // For forwarded requests, only record the metric.
+      quotas.controllerMutation.recordThrottleTime(request.session, request.header.clientId(), controllerThrottleTimeMs)
     }
 
     response.maybeSetThrottleTimeMs(maxThrottleTimeMs)

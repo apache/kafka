@@ -409,6 +409,16 @@ public class ClientQuotaManager {
     }
 
     /**
+     * Record the throttle time of a client.
+     * @param session request session
+     * @param clientId request client id
+     * @param throttleTimeMs Duration in milliseconds of the throttle time
+     */
+    public void recordThrottleTime(Session session, String clientId, int throttleTimeMs) {
+        getOrCreateQuotaSensors(session, clientId).throttleTimeSensor().record(throttleTimeMs);
+    }
+
+    /**
      * Returns the quota for the client with the specified (non-encoded) user principal and client-id.
      * Note: this method is expensive, it is meant to be used by tests only
      */

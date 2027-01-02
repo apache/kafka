@@ -172,6 +172,8 @@ class ControllerMutationQuotaTest extends BaseRequestTest {
       assertThrottleTime(5000, throttleTimeMs1)
       // Ordering is not guaranteed so we only check the errors
       assertEquals(Set(Errors.NONE, Errors.THROTTLING_QUOTA_EXCEEDED), errors1.values.toSet)
+      // The request is forwarded by the broker, and the controller records the throttle time
+      assertThrottleTimeMetricRecorded(principal.getName)
 
       // Retry the rejected topic. It should succeed after the throttling delay is passed and the
       // throttle time should be zero.
@@ -194,6 +196,8 @@ class ControllerMutationQuotaTest extends BaseRequestTest {
       val (throttleTimeMs, errors) = createTopics(TopicsWith30Partitions, PermissiveCreateTopicsRequestVersion)
       assertThrottleTime(20000, throttleTimeMs)
       assertEquals(Map(Topic1 -> Errors.NONE, Topic2 -> Errors.NONE), errors)
+      // The request is forwarded by the broker, and the controller records the throttle time
+      assertThrottleTimeMetricRecorded(principal.getName)
     }
   }
 
@@ -390,6 +394,17 @@ class ControllerMutationQuotaTest extends BaseRequestTest {
       "Tracking remaining tokens in the token bucket per user/client-id",
       java.util.Map.of(ClientQuotaManager.USER_TAG, user, ClientQuotaManager.CLIENT_ID_TAG, ""))
     Option(metrics.metric(metricName))
+  }
+
+  private def assertThrottleTimeMetricRecorded(user: String): Unit = {
+    val metrics = controllerServers.head.metrics
+    val metricName = metrics.metricName(
+      "throttle-time",
+      QuotaType.CONTROLLER_MUTATION.toString,
+      "Tracking average throttle-time per user/client-id",
+      java.util.Map.of(ClientQuotaManager.USER_TAG, user, ClientQuotaManager.CLIENT_ID_TAG, ""))
+    val value = Option(metrics.metric(metricName)).map(_.metricValue.asInstanceOf[Double])
+    assertTrue(value.exists(_ > 0), s"Expected a positive throttle-time but got $value")
   }
 
   private def waitQuotaMetric(user: String, expectedQuota: Double): Unit = {
