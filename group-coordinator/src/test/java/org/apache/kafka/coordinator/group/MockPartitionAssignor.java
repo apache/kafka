@@ -17,6 +17,7 @@
 package org.apache.kafka.coordinator.group;
 
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.coordinator.group.api.assignor.ConsumerGroupPartitionAssignor;
 import org.apache.kafka.coordinator.group.api.assignor.GroupAssignment;
 import org.apache.kafka.coordinator.group.api.assignor.GroupSpec;
@@ -30,10 +31,18 @@ import java.util.Set;
 
 public class MockPartitionAssignor implements ConsumerGroupPartitionAssignor, ShareGroupPartitionAssignor {
     private final String name;
+    private final MockTime mockTime;
+    private final long assignorTimeMs;
     private GroupAssignment prepareGroupAssignment = null;
 
-    MockPartitionAssignor(String name) {
+    MockPartitionAssignor(String name, MockTime mockTime, long assignorTimeMs) {
         this.name = name;
+        this.mockTime = mockTime;
+        this.assignorTimeMs = assignorTimeMs;
+    }
+
+    MockPartitionAssignor(String name) {
+        this(name, null, 0);
     }
 
     public void prepareGroupAssignment(GroupAssignment prepareGroupAssignment) {
@@ -47,6 +56,9 @@ public class MockPartitionAssignor implements ConsumerGroupPartitionAssignor, Sh
 
     @Override
     public GroupAssignment assign(GroupSpec groupSpec, SubscribedTopicDescriber subscribedTopicDescriber) throws PartitionAssignorException {
+        if (mockTime != null) {
+            mockTime.sleep(assignorTimeMs);
+        }
         return prepareGroupAssignment;
     }
 

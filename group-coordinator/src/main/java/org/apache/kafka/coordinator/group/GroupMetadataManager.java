@@ -254,8 +254,11 @@ import static org.apache.kafka.coordinator.group.classic.ClassicGroupState.EMPTY
 import static org.apache.kafka.coordinator.group.classic.ClassicGroupState.PREPARING_REBALANCE;
 import static org.apache.kafka.coordinator.group.classic.ClassicGroupState.STABLE;
 import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.CLASSIC_GROUP_COMPLETED_REBALANCES_SENSOR_NAME;
+import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.CONSUMER_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME;
 import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.CONSUMER_GROUP_REBALANCES_SENSOR_NAME;
+import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.SHARE_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME;
 import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.SHARE_GROUP_REBALANCES_SENSOR_NAME;
+import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.STREAMS_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME;
 import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.STREAMS_GROUP_REBALANCES_SENSOR_NAME;
 import static org.apache.kafka.coordinator.group.streams.StreamsCoordinatorRecordHelpers.convertToStreamsGroupTopologyRecord;
 import static org.apache.kafka.coordinator.group.streams.StreamsCoordinatorRecordHelpers.newStreamsGroupCurrentAssignmentRecord;
@@ -4601,6 +4604,7 @@ public class GroupMetadataManager {
                     .withGroupSpec(groupSpec)
                     .build();
             long assignorTimeMs = time.milliseconds() - assignorStartTimeMs;
+            metrics.record(CONSUMER_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME, groupSpecTimeMs + assignorTimeMs);
 
             if (log.isDebugEnabled()) {
                 log.debug("[GroupId {}] Computed a new target assignment for epoch {} with '{}' assignor in {}ms after building the group spec in {}ms: {}.",
@@ -4829,6 +4833,7 @@ public class GroupMetadataManager {
                     .withGroupSpec(groupSpec)
                     .build();
             long assignorTimeMs = time.milliseconds() - assignorStartTimeMs;
+            metrics.record(SHARE_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME, groupSpecTimeMs + assignorTimeMs);
 
             if (log.isDebugEnabled()) {
                 log.debug("[GroupId {}] Computed a new target assignment for epoch {} with '{}' assignor in {}ms after building the group spec in {}ms: {}.",
@@ -5104,6 +5109,7 @@ public class GroupMetadataManager {
                     .withGroupSpec(groupSpec)
                     .build();
             long assignorTimeMs = time.milliseconds() - assignorStartTimeMs;
+            metrics.record(STREAMS_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME, groupSpecTimeMs + assignorTimeMs);
 
             if (log.isDebugEnabled()) {
                 log.debug("[GroupId {}] Computed a new target assignment for epoch {} with '{}' assignor in {}ms after building the group spec in {}ms: {}.",

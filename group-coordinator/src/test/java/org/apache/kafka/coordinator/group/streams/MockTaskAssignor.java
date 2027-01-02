@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.coordinator.group.streams;
 
+import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.coordinator.group.api.streams.assignor.AssignmentConfigs;
 import org.apache.kafka.coordinator.group.api.streams.assignor.GroupAssignment;
 import org.apache.kafka.coordinator.group.api.streams.assignor.GroupSpec;
@@ -32,11 +33,19 @@ import java.util.stream.Collectors;
 public class MockTaskAssignor implements TaskAssignor {
 
     private final String name;
+    private final MockTime mockTime;
+    private final long assignorTimeMs;
     private GroupAssignment preparedGroupAssignment = null;
     private AssignmentConfigs assignmentConfigs = AssignmentConfigsImpl.DEFAULT;
 
-    public MockTaskAssignor(String name) {
+    public MockTaskAssignor(String name, MockTime mockTime, long assignorTimeMs) {
         this.name = name;
+        this.mockTime = mockTime;
+        this.assignorTimeMs = assignorTimeMs;
+    }
+
+    public MockTaskAssignor(String name) {
+        this(name, null, 0);
     }
 
     public void prepareGroupAssignment(GroupAssignment prepareGroupAssignment) {
@@ -72,6 +81,9 @@ public class MockTaskAssignor implements TaskAssignor {
     @Override
     public GroupAssignment assign(final GroupSpec groupSpec, final TopologyDescriber topologyDescriber)
         throws TaskAssignorException {
+        if (mockTime != null) {
+            mockTime.sleep(assignorTimeMs);
+        }
         assignmentConfigs = groupSpec.configs();
         return preparedGroupAssignment;
     }
