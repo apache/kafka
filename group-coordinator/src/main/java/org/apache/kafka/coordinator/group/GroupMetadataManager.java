@@ -170,7 +170,6 @@ import org.apache.kafka.coordinator.group.streams.TasksTuple;
 import org.apache.kafka.coordinator.group.streams.TasksTupleWithEpochs;
 import org.apache.kafka.coordinator.group.streams.assignor.AssignmentConfigsImpl;
 import org.apache.kafka.coordinator.group.streams.assignor.StickyTaskAssignor;
-import org.apache.kafka.coordinator.group.streams.topics.ConfiguredSubtopology;
 import org.apache.kafka.coordinator.group.streams.topics.ConfiguredTopology;
 import org.apache.kafka.coordinator.group.streams.topics.InternalTopicManager;
 import org.apache.kafka.coordinator.group.streams.topics.TopicConfigurationException;
@@ -201,7 +200,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
-import java.util.SortedMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
@@ -2001,29 +1999,23 @@ public class GroupMetadataManager {
     }
 
     /**
-     * Validates that the requested tasks exist in the configured topology and partitions are valid.
-     * If tasks is null, does nothing. If an invalid task is found, throws InvalidRequestException.
+     * Validates that the subtopologies of the tasks reported by a member exist in the topology.
+     * The partitions of the tasks are not validated: the number of tasks of a subtopology follows the partition
+     * counts of its source topics, so a member can own tasks that the coordinator assigned to it before a source
+     * topic was recreated with fewer partitions. It must be able to report them until it has revoked them.
      *
-     * @param subtopologySortedMap The configured topology.
-     * @param tasks                The list of requested tasks.
+     * @param topology The topology of the group.
+     * @param tasks    The tasks reported by the member, or null if the member did not report any.
+     * @throws InvalidRequestException if the subtopology of a task does not exist in the topology.
      */
-    private static void throwIfRequestContainsInvalidTasks(
-        SortedMap<String, ConfiguredSubtopology> subtopologySortedMap,
+    private static void throwIfRequestContainsUnknownSubtopologies(
+        StreamsTopology topology,
         List<StreamsGroupHeartbeatRequestData.TaskIds> tasks
     ) {
-        if (tasks == null || tasks.isEmpty()) return;
+        if (tasks == null) return;
         for (StreamsGroupHeartbeatRequestData.TaskIds task : tasks) {
-            String subtopologyId = task.subtopologyId();
-            ConfiguredSubtopology subtopology = subtopologySortedMap.get(subtopologyId);
-            if (subtopology == null) {
-                throw new InvalidRequestException("Subtopology " + subtopologyId + " does not exist in the topology.");
-            }
-            int numTasks = subtopology.numberOfTasks();
-            for (Integer partition : task.partitions()) {
-                if (partition < 0 || partition >= numTasks) {
-                    throw new InvalidRequestException("Task " + partition + " for subtopology " + subtopologyId +
-                        " is invalid. Number of tasks for this subtopology: " + numTasks);
-                }
+            if (!topology.subtopologies().containsKey(task.subtopologyId())) {
+                throw new InvalidRequestException("Subtopology " + task.subtopologyId() + " does not exist in the topology.");
             }
         }
     }
@@ -2288,6 +2280,12 @@ public class GroupMetadataManager {
         StreamsTopology updatedTopology = maybeUpdateTopology(groupId, memberId, topology, group, records);
         maybeSetTopologyStaleStatus(group, updatedMember, returnedStatus);
 
+        // This must run before the topology is configured below: the configured topology is updated in the group
+        // directly, and the coordinator runtime does not roll it back if the request is rejected.
+        throwIfRequestContainsUnknownSubtopologies(updatedTopology, ownedActiveTasks);
+        throwIfRequestContainsUnknownSubtopologies(updatedTopology, ownedStandbyTasks);
+        throwIfRequestContainsUnknownSubtopologies(updatedTopology, ownedWarmupTasks);
+
         // 3. Determine any internal topics if needed.
         ConfiguredTopology updatedConfiguredTopology;
         boolean reconfigureTopology = group.topology().isEmpty();
@@ -2328,10 +2326,6 @@ public class GroupMetadataManager {
         int validatedTopologyEpoch = -1;
         if (updatedConfiguredTopology.isReady()) {
             validatedTopologyEpoch = updatedTopology.topologyEpoch();
-            SortedMap<String, ConfiguredSubtopology> subtopologySortedMap = updatedConfiguredTopology.subtopologies().get();
-            throwIfRequestContainsInvalidTasks(subtopologySortedMap, ownedActiveTasks);
-            throwIfRequestContainsInvalidTasks(subtopologySortedMap, ownedStandbyTasks);
-            throwIfRequestContainsInvalidTasks(subtopologySortedMap, ownedWarmupTasks);
         }
 
         // Store the latest task changelog offsets/end-offsets reported by the member. These are transient telemetry
@@ -2460,9 +2454,9 @@ public class GroupMetadataManager {
                 // Re-key it rather than dropping it: the replacement copies the old member's assignment state,
                 // so the decisions of this epoch still hold, and deriving a new one here would re-plan
                 // mid-epoch and could revise the slice of a member that already reconciled and is therefore not
-                // reconciled again within this epoch. This must run after maybeUpdateTopology and
-                // throwIfRequestContainsInvalidTasks, the last checks that can reject the request, because
-                // the cache is mutated directly and is not rolled back if the request is rejected.
+                // reconciled again within this epoch. This must run after the topology, the owned tasks and the
+                // task offsets of the request are validated, because the cache is mutated directly and is not
+                // rolled back if the request is rejected.
                 group.relabelRefinedAssignment(replaceStaticOldMember.memberId(), updatedMember.memberId());
             }
             refinedGroupAssignment = refinedAssignmentForEpoch(
