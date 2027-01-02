@@ -84,8 +84,6 @@ import scala.reflect.ClassTag
 import scala.util.hashing.MurmurHash3
 
 class ControllerApisTest {
-  val logger = LoggerFactory.getLogger(classOf[ControllerApisTest])
-
   object MockControllerMutationQuota {
     val errorMessage = "quota exceeded in test"
     var throttleTimeMs = 1000
@@ -637,13 +635,14 @@ class ControllerApisTest {
   @ParameterizedTest
   @ValueSource(booleans = Array(false, true))
   def testInvalidIncrementalAlterConfigsResources(denyAllAuthorizer: Boolean): Unit = {
+    val logger = LoggerFactory.getLogger(classOf[ControllerApisTest])
     val requestData = new IncrementalAlterConfigsRequestData().setResources(
       new AlterConfigsResourceCollection(util.Arrays.asList(
         new AlterConfigsResource().
           setResourceName("1").
           setResourceType(ConfigResource.Type.BROKER_LOGGER.id()).
           setConfigs(new AlterableConfigCollection(util.Arrays.asList(new AlterableConfig().
-            setName("kafka.server.ControllerApisTest").
+            setName(logger.getName).
             setValue("DEBUG").
             setConfigOperation(AlterConfigOp.OpType.SET.id())))),
         new AlterConfigsResource().

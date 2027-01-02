@@ -940,12 +940,25 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
      * {@inheritDoc}
      */
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(final Duration timeout) {
+        if (timeout.isNegative()) {
+            throw new IllegalArgumentException("The timeout cannot be negative.");
+        }
+
+        return clientInstanceId();
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public Uuid clientInstanceId() {
         if (clientTelemetryReporter.isEmpty()) {
             throw new IllegalStateException("Telemetry is not enabled. Set config `" + ConsumerConfig.ENABLE_METRICS_PUSH_CONFIG + "` to `true`.");
         }
 
-        return ClientTelemetryUtils.fetchClientInstanceId(clientTelemetryReporter.get(), timeout);
+        return ClientTelemetryUtils.fetchClientInstanceId(clientTelemetryReporter.get());
     }
 
     /**

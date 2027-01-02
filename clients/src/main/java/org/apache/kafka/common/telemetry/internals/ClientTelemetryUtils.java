@@ -35,7 +35,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -262,12 +261,7 @@ public class ClientTelemetryUtils {
         }
     }
 
-    public static Uuid fetchClientInstanceId(ClientTelemetryReporter clientTelemetryReporter, Duration timeout) {
-        if (timeout.isNegative()) {
-            throw new IllegalArgumentException("The timeout cannot be negative.");
-        }
-
-        Optional<Uuid> optionalUuid = clientTelemetryReporter.telemetrySender().clientInstanceId(timeout);
-        return optionalUuid.orElse(null);
+    public static Uuid fetchClientInstanceId(ClientTelemetryReporter clientTelemetryReporter) {
+        return clientTelemetryReporter.clientInstanceId();
     }
 }

@@ -2924,6 +2924,47 @@ class KafkaApisTest extends Logging {
     assertEquals(ApiKeys.SHARE_FETCH, capturedRequest.header.apiKey)
   }
 
+  // Scenario: a produce request has a partition with null records (nullable in the schema).
+  // Expected: the partition gets INVALID_RECORD in a response and nothing is appended.
+  @Test
+  def testProduceWithNullRecordsReturnsInvalidRecord(): Unit = {
+    val topic = "topic"
+    val topicId = Uuid.fromString("d2Gg8tgzJa2JYK2eTHUapg")
+    addTopicToMetadataCache(topic, numPartitions = 2, numBrokers = 3, topicId = topicId)
+
+    for (version <- ApiKeys.PRODUCE.oldestVersion to ApiKeys.PRODUCE.latestVersion) {
+      reset(replicaManager, clientQuotaManager, clientRequestQuotaManager, requestChannel, txnCoordinator)
+
+      val produceData = new ProduceRequestData.TopicProduceData()
+        .setPartitionData(util.List.of(new ProduceRequestData.PartitionProduceData().setIndex(0).setRecords(null)))
+      if (version >= 13) {
+        produceData.setTopicId(topicId)
+      } else {
+        produceData.setName(topic)
+      }
+      // the builder refuses null records, so construct the request directly to mimic one received from the wire
+      val produceRequest = new ProduceRequest(new ProduceRequestData()
+        .setTopicData(new ProduceRequestData.TopicProduceDataCollection(
+          util.List.of(produceData).iterator))
+        .setAcks(1.toShort)
+        .setTimeoutMs(5000), version.toShort)
+      val request = buildRequest(produceRequest)
+
+      when(clientRequestQuotaManager.maybeRecordAndGetThrottleTimeMs(any[Request](),
+        any[Long])).thenReturn(0)
+      when(clientQuotaManager.maybeRecordAndGetThrottleTimeMs(
+        any[Session](), anyString, anyDouble, anyLong)).thenReturn(0)
+      kafkaApis = createKafkaApis()
+      kafkaApis.handleProduceRequest(request, RequestLocal.withThreadConfinedCaching)
+
+      val response = verifyNoThrottling[ProduceResponse](request)
+      val partitionResponse = response.data.responses.asScala.head.partitionResponses.asScala.head
+      assertEquals(Errors.INVALID_RECORD, Errors.forCode(partitionResponse.errorCode))
+      verify(replicaManager, never).handleProduceAppend(
+        anyLong, anyShort, anyBoolean, any(), any(), any(), any(), any(), any())
+    }
+  }
+
   @Test
   def testProduceResponseContainsNewLeaderOnNotLeaderOrFollower(): Unit = {
     val topic = "topic"
@@ -7246,8 +7287,9 @@ class KafkaApisTest extends Logging {
     assertArrayEquals(expectedAcquiredRecords(10, 19, 1).toArray(), topicResponse.partitions.get(0).acquiredRecords.toArray())
   }
 
-  @Test
-  def testHandleShareFetchRequestSuccessWithRenewAcknowledgements(): Unit = {
+  @ParameterizedTest
+  @ApiKeyVersionsSource(apiKey = ApiKeys.SHARE_FETCH, fromVersion = 2)
+  def testHandleShareFetchRequestSuccessWithRenewAcknowledgements(version: Short): Unit = {
     val topicName = "foo"
     val topicId = Uuid.randomUuid()
     val partitionIndex = 0
@@ -7300,7 +7342,7 @@ class KafkaApisTest extends Logging {
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(0)).iterator))).iterator))
 
-    var shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
+    var shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(version)
     var request = buildRequest(shareFetchRequest)
 
     when(sharePartitionManager.newContext(any(), any(), any(), any(), any(), any(), any())).thenReturn(
@@ -7351,7 +7393,7 @@ class KafkaApisTest extends Logging {
                 .setAcknowledgeTypes(util.List.of(AcknowledgeType.RENEW.id))))
             .setPartitionIndex(0)).iterator))).iterator))
 
-    shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
+    shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(version)
     request = buildRequest(shareFetchRequest)
     kafkaApis.handleShareFetchRequest(request)
     response = verifyNoThrottling[ShareFetchResponse](request)
@@ -7374,8 +7416,18 @@ class KafkaApisTest extends Logging {
   }
 
   @ParameterizedTest
-  @CsvSource(value=Array("true,false", "false,true"))
-  def testHandleShareAcknowledgeRequestWithRenewAcknowledgements(isRenewAck: Boolean, shouldFail: Boolean): Unit = {
+  @ApiKeyVersionsSource(apiKey = ApiKeys.SHARE_ACKNOWLEDGE, fromVersion = 2)
+  def testHandleShareAcknowledgeRequestSuccessWithRenewAcknowledgements(version: Short): Unit = {
+    testHandleShareAcknowledgeRequestWithRenewAcknowledgements(version, isRenewAck = true, shouldFail = false)
+  }
+
+  @ParameterizedTest
+  @ApiKeyVersionsSource(apiKey = ApiKeys.SHARE_ACKNOWLEDGE, fromVersion = 2)
+  def testHandleShareAcknowledgeRequestRenewWithoutIsRenewAck(version: Short): Unit = {
+    testHandleShareAcknowledgeRequestWithRenewAcknowledgements(version, isRenewAck = false, shouldFail = true)
+  }
+
+  private def testHandleShareAcknowledgeRequestWithRenewAcknowledgements(version: Short, isRenewAck: Boolean, shouldFail: Boolean): Unit = {
     val topicName = "foo"
     val topicId = Uuid.randomUuid()
     val partitionIndex = 0
@@ -7419,7 +7471,7 @@ class KafkaApisTest extends Logging {
         ).iterator))).iterator))
 
     val shareAcknowledgeRequest = new ShareAcknowledgeRequest.Builder(shareAcknowledgeRequestData)
-      .build(ApiKeys.SHARE_ACKNOWLEDGE.latestVersion)
+      .build(version)
     val request = buildRequest(shareAcknowledgeRequest)
     kafkaApis = createKafkaApis()
     kafkaApis.handleShareAcknowledgeRequest(request)
@@ -15192,7 +15244,7 @@ class KafkaApisTest extends Logging {
     val foo = response.data().responses().find("foo")
     val zoo = response.data().responses().find("zoo")
     assertEquals(topicName1, foo.topicName())
-    assertEquals(topicId1, foo.topicId())
+    assertEquals(Uuid.ZERO_UUID, foo.topicId())
     assertEquals(topicName2, bar.topicName())
     assertEquals(topicId2, bar.topicId())
     assertEquals(topicName3, zoo.topicName())

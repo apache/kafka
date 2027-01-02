@@ -1019,8 +1019,7 @@ public class KafkaStreams implements AutoCloseable {
 
         streamsMetadataState = new StreamsMetadataState(
             this.topologyMetadata,
-            parseHostInfo(applicationConfigs.getString(StreamsConfig.APPLICATION_SERVER_CONFIG)),
-            logContext
+            parseHostInfo(applicationConfigs.getString(StreamsConfig.APPLICATION_SERVER_CONFIG))
         );
         streamsUncaughtExceptionHandler = throwable -> handleStreamsUncaughtException(throwable, t -> SHUTDOWN_CLIENT);
         delegatingStateRestoreListener = new DelegatingStateRestoreListener();
@@ -2036,6 +2035,7 @@ public class KafkaStreams implements AutoCloseable {
      * @throws TimeoutException Indicates that a request timed out.
      * @throws StreamsException For any other error that might occur.
      */
+    @SuppressWarnings("removal")
     public synchronized ClientInstanceIds clientInstanceIds(final Duration timeout) {
         if (timeout.isNegative()) {
             throw new IllegalArgumentException("The timeout cannot be negative.");

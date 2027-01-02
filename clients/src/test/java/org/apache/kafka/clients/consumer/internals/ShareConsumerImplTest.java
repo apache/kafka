@@ -56,6 +56,7 @@ import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.serialization.StringDeserializer;
+import org.apache.kafka.common.telemetry.internals.ClientTelemetryReporter;
 import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
@@ -69,7 +70,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
+import org.mockito.internal.stubbing.answers.CallsRealMethods;
 
 import java.time.Duration;
 import java.util.Collections;
@@ -103,15 +106,18 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @SuppressWarnings({"ClassFanOutComplexity", "unchecked"})
 public class ShareConsumerImplTest {
@@ -917,6 +923,66 @@ public class ShareConsumerImplTest {
 
         // Verify that the background queue was processed
         assertTrue(backgroundEventQueue.isEmpty(), "Background queue should be empty after close");
+    }
+
+    @Test
+    public void testClientInstanceId() {
+        final Properties props = requiredConsumerPropertiesAndGroupId("group-id");
+
+        ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
+        clientTelemetryReporter.configure(any());
+
+        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
+            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
+
+            Uuid expectedUuid = Uuid.randomUuid();
+            when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
+
+            consumer = newConsumer(props);
+            assertEquals(expectedUuid, consumer.clientInstanceId());
+        }
+    }
+
+    @Test
+    @SuppressWarnings("removal")
+    public void testClientInstanceIdDeprecated() {
+        final Properties props = requiredConsumerPropertiesAndGroupId("group-id");
+
+        ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
+        clientTelemetryReporter.configure(any());
+
+        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
+            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
+
+            Uuid expectedUuid = Uuid.randomUuid();
+            when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
+
+            consumer = newConsumer(props);
+            assertEquals(expectedUuid, consumer.clientInstanceId(Duration.ofMillis(0)));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("removal")
+    public void testClientInstanceIdInvalidTimeout() {
+        consumer = newConsumer();
+
+        Exception exception = assertThrows(IllegalArgumentException.class, () -> consumer.clientInstanceId(Duration.ofMillis(-1)));
+        assertEquals("The timeout cannot be negative.", exception.getMessage());
+    }
+
+    @Test
+    @SuppressWarnings("removal")
+    public void testClientInstanceIdTelemetryDisabled() {
+        final Properties props = requiredConsumerPropertiesAndGroupId("group-id");
+        props.put(ConsumerConfig.ENABLE_METRICS_PUSH_CONFIG, "false");
+        consumer = newConsumer(props);
+
+        String expectedMessage = "Telemetry is not enabled. Set config `" + ConsumerConfig.ENABLE_METRICS_PUSH_CONFIG + "` to `true`.";
+        Exception exception = assertThrows(IllegalStateException.class, () -> consumer.clientInstanceId());
+        assertEquals(expectedMessage, exception.getMessage());
+        exception = assertThrows(IllegalStateException.class, () -> consumer.clientInstanceId(Duration.ofMillis(0)));
+        assertEquals(expectedMessage, exception.getMessage());
     }
 
     private Properties requiredConsumerPropertiesAndGroupId(final String groupId) {
