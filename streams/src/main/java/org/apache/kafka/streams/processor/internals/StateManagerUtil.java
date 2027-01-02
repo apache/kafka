@@ -39,7 +39,9 @@ import org.apache.kafka.streams.state.internals.WrappedStateStore;
 
 import org.slf4j.Logger;
 
+import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -58,6 +60,7 @@ import static org.apache.kafka.streams.state.internals.WrappedStateStore.isVersi
  */
 final class StateManagerUtil {
     static final String CHECKPOINT_FILE_NAME = ".checkpoint";
+    static final String WIPE_PENDING_FILE_NAME = "wipe-pending";
     static final long OFFSET_DELTA_THRESHOLD_FOR_CHECKPOINT = 10_000L;
 
     private StateManagerUtil() {}
@@ -159,6 +162,16 @@ final class StateManagerUtil {
         }
         log.debug("Acquired state directory lock");
 
+        final File taskDir = stateDirectory.getOrCreateDirectoryForTask(id);
+        if (new File(taskDir, WIPE_PENDING_FILE_NAME).exists()) {
+            log.warn("{}Wiping state stores for task {} since they were closed unclean and not wiped completely", logPrefix, id);
+            try {
+                wipeTaskDirectory(taskDir);
+            } catch (final IOException e) {
+                throw new ProcessorStateException(String.format("%sFailed to wipe state stores for task %s", logPrefix, id), e);
+            }
+        }
+
         final boolean storeDirsEmpty = stateDirectory.directoryForTaskIsEmpty(id);
 
         stateMgr.registerStateStores(topology.stateStores(), processorContext);
@@ -169,6 +182,26 @@ final class StateManagerUtil {
         // See https://issues.apache.org/jira/browse/KAFKA-8574
         stateMgr.initializeStoreOffsets(storeDirsEmpty);
         log.debug("Initialized state stores");
+    }
+
+    private static void markWipePending(final Logger log, final String logPrefix, final TaskId id, final File taskDir) {
+        if (taskDir.exists()) {
+            try {
+                Files.write(taskDir.toPath().resolve(WIPE_PENDING_FILE_NAME), new byte[0]);
+            } catch (final IOException e) {
+                log.warn("{}Failed to mark the state stores of task {} to be wiped", logPrefix, id, e);
+            }
+        }
+    }
+
+    private static void wipeTaskDirectory(final File taskDir) throws IOException {
+        final File[] files = taskDir.listFiles((dir, name) -> !name.equals(WIPE_PENDING_FILE_NAME));
+        if (files != null) {
+            for (final File file : files) {
+                Utils.delete(file);
+            }
+        }
+        Utils.delete(taskDir);
     }
 
     /**
@@ -195,6 +228,9 @@ final class StateManagerUtil {
         try {
             if (stateDirectory.lock(id)) {
                 try {
+                    if (wipeStateStore) {
+                        markWipePending(log, logPrefix, id, stateMgr.baseDir());
+                    }
                     stateMgr.close();
                 } catch (final ProcessorStateException e) {
                     firstException.compareAndSet(null, e);
@@ -206,7 +242,7 @@ final class StateManagerUtil {
                             // we can just delete the whole dir of the task, including the state store images and the checkpoint files,
                             // and then we write an empty checkpoint file indicating that the previous close is graceful and we just
                             // need to re-bootstrap the restoration from the beginning
-                            Utils.delete(stateMgr.baseDir());
+                            wipeTaskDirectory(stateMgr.baseDir());
                         }
                     } finally {
                         stateDirectory.unlock(id);
