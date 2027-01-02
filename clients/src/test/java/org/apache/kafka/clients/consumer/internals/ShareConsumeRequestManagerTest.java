@@ -2038,6 +2038,153 @@ public class ShareConsumeRequestManagerTest {
         assertEquals(Set.of(topicName), e.unauthorizedTopics());
     }
 
+    @Test
+    public void testNoFetchAfterErrorReturnedToApplicationUntilNextPoll() {
+        buildRequestManager();
+        assignFromSubscribed(Set.of(tp0));
+
+        assertEquals(1, sendFetches());
+        client.prepareResponse(fullShareFetchResponse(tip0, records, emptyAcquiredRecords, Errors.TOPIC_AUTHORIZATION_FAILED));
+        networkClientDelegate.poll(time.timer(0));
+
+        // The error acquires no record, but the application receives it on the next poll, so nothing is fetched
+        // until then, however many times the request manager is polled.
+        assertEquals(0, shareConsumeRequestManager.sendAcknowledgements());
+        assertEquals(0, shareConsumeRequestManager.sendAcknowledgements());
+
+        assertThrows(TopicAuthorizationException.class, this::collectFetch);
+        assertEquals(1, sendFetches());
+    }
+
+    @Test
+    public void testFetchAgainAfterErrorNotReturnedToApplication() {
+        buildRequestManager();
+        assignFromSubscribed(Set.of(tp0));
+
+        assertEquals(1, sendFetches());
+        client.prepareResponse(fullShareFetchResponse(tip0, records, emptyAcquiredRecords, Errors.UNKNOWN_SERVER_ERROR));
+        networkClientDelegate.poll(time.timer(0));
+
+        // The application does not receive the error, so the partition is fetched again without waiting for the
+        // next poll.
+        assertEquals(1, shareConsumeRequestManager.sendAcknowledgements());
+    }
+
+    @Test
+    public void testAcknowledgementsSentWhileFetchIsPausedByBufferedError() {
+        buildRequestManager();
+        assignFromSubscribed(Set.of(tp0));
+        sendFetchAndVerifyResponse(records, acquiredRecords, Errors.NONE);
+        ShareFetch<byte[], byte[]> fetch = collectFetch();
+        assertEquals(3, fetch.numRecords());
+
+        // The next ShareFetch returns an error which is buffered until the application polls it.
+        assertEquals(1, sendFetches());
+        client.prepareResponse(fullShareFetchResponse(tip0, records, emptyAcquiredRecords, Errors.TOPIC_AUTHORIZATION_FAILED));
+        networkClientDelegate.poll(time.timer(0));
+
+        // Fetching stays paused, so the renew acknowledgements are sent in a ShareAcknowledge instead of waiting for
+        // the next ShareFetch.
+        fetch.acknowledgeAll(AcknowledgeType.RENEW);
+        shareConsumeRequestManager.fetch(fetch.takeAcknowledgedRecords());
+        NetworkClientDelegate.PollResult pollResult = shareConsumeRequestManager.poll(time.milliseconds());
+        assertEquals(1, pollResult.unsentRequests.size());
+        ShareAcknowledgeRequest.Builder builder = (ShareAcknowledgeRequest.Builder) pollResult.unsentRequests.get(0).requestBuilder();
+        assertTrue(builder.data().isRenewAck());
+
+        assertThrows(TopicAuthorizationException.class, this::collectFetch);
+    }
+
+    @Test
+    public void testImplicitAcknowledgementsSentWhileFetchIsPausedByBufferedError() {
+        buildRequestManager();
+        assignFromSubscribed(Set.of(tp0));
+        sendFetchAndVerifyResponse(records, acquiredRecords, Errors.NONE);
+        ShareFetch<byte[], byte[]> fetch = collectFetch();
+        assertEquals(3, fetch.numRecords());
+
+        // The next ShareFetch returns an error which is buffered until the application polls it.
+        assertEquals(1, sendFetches());
+        client.prepareResponse(fullShareFetchResponse(tip0, records, emptyAcquiredRecords, Errors.TOPIC_AUTHORIZATION_FAILED));
+        networkClientDelegate.poll(time.timer(0));
+
+        // In implicit mode, the next poll accepts every delivered record. Fetching stays paused, so the
+        // acknowledgements are sent in a ShareAcknowledge.
+        fetch.acknowledgeAll(AcknowledgeType.ACCEPT);
+        shareConsumeRequestManager.fetch(fetch.takeAcknowledgedRecords());
+        NetworkClientDelegate.PollResult pollResult = shareConsumeRequestManager.poll(time.milliseconds());
+        assertEquals(1, pollResult.unsentRequests.size());
+        ShareAcknowledgeRequest.Builder builder = (ShareAcknowledgeRequest.Builder) pollResult.unsentRequests.get(0).requestBuilder();
+        assertFalse(builder.data().isRenewAck());
+        assertEquals(Map.of(1L, AcknowledgeType.ACCEPT.id, 2L, AcknowledgeType.ACCEPT.id, 3L, AcknowledgeType.ACCEPT.id),
+            acknowledgeTypesSent(builder, tip0));
+
+        assertThrows(TopicAuthorizationException.class, this::collectFetch);
+    }
+
+    @Test
+    public void testWaitingAcknowledgementsSentWhileFetchIsPausedByBufferedError() {
+        buildRequestManager();
+        assignFromSubscribed(Set.of(tp0));
+        sendFetchAndVerifyResponse(records, acquiredRecords, Errors.NONE);
+        ShareFetch<byte[], byte[]> fetch = collectFetch();
+        assertEquals(3, fetch.numRecords());
+
+        // The next ShareFetch is in flight when the application acknowledges the records, so the acknowledgements
+        // wait to be sent in the ShareFetch after it.
+        assertEquals(1, sendFetches());
+        fetch.acknowledgeAll(AcknowledgeType.ACCEPT);
+        shareConsumeRequestManager.fetch(fetch.takeAcknowledgedRecords());
+
+        // The ShareFetch in flight returns an error which is buffered until the application polls it.
+        client.prepareResponse(fullShareFetchResponse(tip0, records, emptyAcquiredRecords, Errors.TOPIC_AUTHORIZATION_FAILED));
+        networkClientDelegate.poll(time.timer(0));
+
+        // Fetching stays paused, so the waiting acknowledgements are sent in a ShareAcknowledge, even though this poll
+        // has no new acknowledgements.
+        shareConsumeRequestManager.fetch(Map.of());
+        NetworkClientDelegate.PollResult pollResult = shareConsumeRequestManager.poll(time.milliseconds());
+        assertEquals(1, pollResult.unsentRequests.size());
+        ShareAcknowledgeRequest.Builder builder = (ShareAcknowledgeRequest.Builder) pollResult.unsentRequests.get(0).requestBuilder();
+        assertEquals(Map.of(1L, AcknowledgeType.ACCEPT.id, 2L, AcknowledgeType.ACCEPT.id, 3L, AcknowledgeType.ACCEPT.id),
+            acknowledgeTypesSent(builder, tip0));
+        networkClientDelegate.addAll(pollResult.unsentRequests);
+        client.prepareResponse(fullShareAcknowledgeResponse(tip0, Errors.NONE));
+        networkClientDelegate.poll(time.timer(0));
+
+        // No acknowledgements are left waiting, so nothing more is sent.
+        shareConsumeRequestManager.fetch(Map.of());
+        assertEquals(0, shareConsumeRequestManager.sendAcknowledgements());
+
+        assertThrows(TopicAuthorizationException.class, this::collectFetch);
+    }
+
+    @Test
+    public void testNewerAcknowledgementReplacesWaitingOneWhileFetchIsPausedByBufferedError() {
+        buildRequestManager();
+        assignFromSubscribed(Set.of(tp0));
+        sendFetchAndVerifyResponse(records, acquiredRecords, Errors.NONE);
+        ShareFetch<byte[], byte[]> fetch = collectFetch();
+        assertEquals(3, fetch.numRecords());
+
+        // The records are renewed while the next ShareFetch is in flight, so the renew acknowledgements wait.
+        assertEquals(1, sendFetches());
+        shareConsumeRequestManager.fetch(Map.of(tip0, new NodeAcknowledgements(0,
+            getAcknowledgements(1, AcknowledgeType.RENEW, AcknowledgeType.RENEW, AcknowledgeType.RENEW))));
+        client.prepareResponse(fullShareFetchResponse(tip0, records, emptyAcquiredRecords, Errors.TOPIC_AUTHORIZATION_FAILED));
+        networkClientDelegate.poll(time.timer(0));
+
+        // The application then accepts two of the records. The newer acknowledgements replace the waiting ones.
+        shareConsumeRequestManager.fetch(Map.of(tip0, new NodeAcknowledgements(0,
+            getAcknowledgements(1, AcknowledgeType.ACCEPT, AcknowledgeType.ACCEPT))));
+        NetworkClientDelegate.PollResult pollResult = shareConsumeRequestManager.poll(time.milliseconds());
+        assertEquals(1, pollResult.unsentRequests.size());
+        ShareAcknowledgeRequest.Builder builder = (ShareAcknowledgeRequest.Builder) pollResult.unsentRequests.get(0).requestBuilder();
+        assertTrue(builder.data().isRenewAck());
+        assertEquals(Map.of(1L, AcknowledgeType.ACCEPT.id, 2L, AcknowledgeType.ACCEPT.id, 3L, AcknowledgeType.RENEW.id),
+            acknowledgeTypesSent(builder, tip0));
+    }
+
     @ParameterizedTest
     @MethodSource("handleShareFetchResponseErrorSupplier")
     public void testHandleShareFetchResponseError(Errors error,
@@ -4214,6 +4361,17 @@ public class ShareConsumeRequestManagerTest {
         assertTrue(fetch.isEmpty(), reason);
     }
 
+    private static Map<Long, Byte> acknowledgeTypesSent(ShareAcknowledgeRequest.Builder builder, TopicIdPartition tip) {
+        Map<Long, Byte> acknowledgeTypes = new HashMap<>();
+        builder.data().topics().find(tip.topicId()).partitions().find(tip.partition()).acknowledgementBatches().forEach(batch -> {
+            List<Byte> batchTypes = batch.acknowledgeTypes();
+            for (long offset = batch.firstOffset(); offset <= batch.lastOffset(); offset++) {
+                acknowledgeTypes.put(offset, batchTypes.size() == 1 ? batchTypes.get(0) : batchTypes.get((int) (offset - batch.firstOffset())));
+            }
+        });
+        return acknowledgeTypes;
+    }
+
     private Acknowledgements getAcknowledgements(int startIndex, AcknowledgeType... acknowledgeTypes) {
         Acknowledgements acknowledgements = Acknowledgements.empty();
         int index = startIndex;
@@ -4341,7 +4499,7 @@ public class ShareConsumeRequestManagerTest {
                                                   ShareFetchCollector<K, V> fetchCollector,
                                                   String memberId) {
             super(time, logContext, groupId, metadata, subscriptions, shareFetchConfig, shareFetchBuffer,
-                acknowledgementEventHandler, metricsManager, retryBackoffMs, 1000);
+                acknowledgementEventHandler, metricsManager, retryBackoffMs, 1000, defaultApiTimeoutMs);
             this.shareFetchCollector = fetchCollector;
             if (memberId != null) {
                 onMemberEpochUpdated(Optional.empty(), memberId);

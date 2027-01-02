@@ -107,6 +107,7 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
     private final Map<Integer, Tuple<AcknowledgeRequestState>> acknowledgeRequestStates;
     private final long retryBackoffMs;
     private final long retryBackoffMaxMs;
+    private final long defaultApiTimeoutMs;
     private boolean closing = false;
     private final CompletableFuture<Void> closeFuture;
     private boolean isAcknowledgementCommitCallbackRegistered = false;
@@ -123,7 +124,8 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
                                final ShareAcknowledgementEventHandler acknowledgeEventHandler,
                                final ShareFetchMetricsManager metricsManager,
                                final long retryBackoffMs,
-                               final long retryBackoffMaxMs) {
+                               final long retryBackoffMaxMs,
+                               final long defaultApiTimeoutMs) {
         this.time = time;
         this.log = logContext.logger(ShareConsumeRequestManager.class);
         this.logContext = logContext;
@@ -136,6 +138,7 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
         this.metricsManager = metricsManager;
         this.retryBackoffMs = retryBackoffMs;
         this.retryBackoffMaxMs = retryBackoffMaxMs;
+        this.defaultApiTimeoutMs = defaultApiTimeoutMs;
         this.sessionHandlers = new HashMap<>();
         this.nodesWithPendingRequests = new HashSet<>();
         this.acknowledgeRequestStates = new HashMap<>();
@@ -490,12 +493,47 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
 
     public void fetch(Map<TopicIdPartition, NodeAcknowledgements> acknowledgementsMap) {
         if (!fetchMoreRecords) {
+            // The application requests more records when it finds the buffer empty, but the response to an earlier
+            // request can be buffered before that request is processed here. If that response contains an error which
+            // the application has not yet received, fetching does not resume until the application has polled it.
+            if (hasBufferedErrorReturnedToApplication()) {
+                log.debug("Not fetching more data until the buffered error has been returned to the application");
+                // Fetching stays paused, so the acknowledgements cannot wait for the next ShareFetch.
+                // Send them, including any which are already waiting, in a ShareAcknowledge instead.
+                sendAcknowledgementsWhileFetchIsPaused(acknowledgementsMap);
+                return;
+            }
             log.debug("Fetch more data");
             fetchMoreRecords = true;
         }
 
         // Store the acknowledgements and send them in the next ShareFetch.
         processAcknowledgementsMap(acknowledgementsMap);
+    }
+
+    private void sendAcknowledgementsWhileFetchIsPaused(Map<TopicIdPartition, NodeAcknowledgements> acknowledgementsMap) {
+        if (acknowledgementsMap.isEmpty() && fetchAcknowledgementsToSend.isEmpty()) {
+            return;
+        }
+        // Queue the new acknowledgements behind the waiting ones, so that a newer acknowledgement of an offset
+        // replaces an older one. Then send all of them, still grouped by the node which delivered the records.
+        processAcknowledgementsMap(acknowledgementsMap);
+        Map<Integer, Map<TopicIdPartition, Acknowledgements>> acknowledgementsToSend = new HashMap<>();
+        fetchAcknowledgementsToSend.forEach((nodeId, nodeAcks) -> {
+            if (!nodeAcks.isEmpty()) {
+                acknowledgementsToSend.put(nodeId, nodeAcks);
+            }
+        });
+        fetchAcknowledgementsToSend.clear();
+        commitAsyncByNode(acknowledgementsToSend, time.milliseconds() + defaultApiTimeoutMs);
+    }
+
+    /**
+     * Returns whether the buffer contains a fetch whose error will be returned to the application as an exception.
+     */
+    private boolean hasBufferedErrorReturnedToApplication() {
+        return shareFetchBuffer.anyMatch(completedFetch ->
+            ShareFetchCollector.isErrorReturnedToApplication(Errors.forCode(completedFetch.partitionData.errorCode())));
     }
 
     private void processAcknowledgementsMap(Map<TopicIdPartition, NodeAcknowledgements> acknowledgementsMap) {
@@ -793,8 +831,6 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
     public void commitAsync(
             final Map<TopicIdPartition, NodeAcknowledgements> acknowledgementsMap,
             final long deadlineMs) {
-        final ResultHandler resultHandler = new ResultHandler(Optional.empty());
-
         Map<Integer, Map<TopicIdPartition, Acknowledgements>> acknowledgementsMapAllNodes = new HashMap<>();
         acknowledgementsMap.forEach((tip, nodeAcks) -> {
             Map<TopicIdPartition, Acknowledgements> acksMap = acknowledgementsMapAllNodes.computeIfAbsent(nodeAcks.nodeId(), k -> new HashMap<>());
@@ -803,6 +839,13 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
                 prevAcks.merge(nodeAcks.acknowledgements());
             }
         });
+        commitAsyncByNode(acknowledgementsMapAllNodes, deadlineMs);
+    }
+
+    private void commitAsyncByNode(
+            final Map<Integer, Map<TopicIdPartition, Acknowledgements>> acknowledgementsMapAllNodes,
+            final long deadlineMs) {
+        final ResultHandler resultHandler = new ResultHandler(Optional.empty());
 
         sessionHandlers.forEach((nodeId, sessionHandler) -> {
             Map<TopicIdPartition, Acknowledgements> nodeAcknowledgements = acknowledgementsMapAllNodes.remove(nodeId);
@@ -1052,7 +1095,7 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
                         requestVersion)
                 );
 
-                if (!partitionData.acquiredRecords().isEmpty()) {
+                if (!partitionData.acquiredRecords().isEmpty() || ShareFetchCollector.isErrorReturnedToApplication(partitionError)) {
                     fetchMoreRecords = false;
                 }
             }

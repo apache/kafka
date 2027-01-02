@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 
 /**
  * {@code ShareFetchBuffer} buffers up {@link ShareCompletedFetch the results} from the broker responses
@@ -105,6 +106,18 @@ public class ShareFetchBuffer implements AutoCloseable {
                 pendingAcknowledgementFetches.add(this.nextInLineFetch);
             }
             this.nextInLineFetch = nextInLineFetch;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Returns whether any completed fetch in the buffer matches the predicate.
+     */
+    boolean anyMatch(Predicate<ShareCompletedFetch> predicate) {
+        lock.lock();
+        try {
+            return completedFetches.stream().anyMatch(predicate);
         } finally {
             lock.unlock();
         }
