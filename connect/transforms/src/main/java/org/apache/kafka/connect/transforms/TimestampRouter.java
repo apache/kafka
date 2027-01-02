@@ -24,6 +24,7 @@ import org.apache.kafka.connect.transforms.util.SimpleConfig;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
 import java.util.regex.Matcher;
@@ -35,6 +36,8 @@ public class TimestampRouter<R extends ConnectRecord<R>> implements Transformati
 
     private static final Pattern TIMESTAMP = Pattern.compile("${timestamp}", Pattern.LITERAL);
 
+    private static final String DEFAULT_TIMESTAMP_FORMAT = "yyyyMMdd";
+
     public static final String OVERVIEW_DOC =
             "Update the record's topic field as a function of the original topic value and the record timestamp."
                     + "<p/>"
@@ -44,7 +47,7 @@ public class TimestampRouter<R extends ConnectRecord<R>> implements Transformati
     public static final ConfigDef CONFIG_DEF = new ConfigDef()
             .define(ConfigName.TOPIC_FORMAT, ConfigDef.Type.STRING, "${topic}-${timestamp}", ConfigDef.Importance.HIGH,
                     "Format string which can contain <code>${topic}</code> and <code>${timestamp}</code> as placeholders for the topic and timestamp, respectively.")
-            .define(ConfigName.TIMESTAMP_FORMAT, ConfigDef.Type.STRING, "yyyyMMdd", ConfigDef.Importance.HIGH,
+            .define(ConfigName.TIMESTAMP_FORMAT, ConfigDef.Type.STRING, DEFAULT_TIMESTAMP_FORMAT, ConfigDef.Importance.HIGH,
                     "Format string for the timestamp that is compatible with <code>java.text.SimpleDateFormat</code>.");
 
     private interface ConfigName {
@@ -68,7 +71,10 @@ public class TimestampRouter<R extends ConnectRecord<R>> implements Transformati
 
         final String timestampFormatStr = config.getString(ConfigName.TIMESTAMP_FORMAT);
         timestampFormat = ThreadLocal.withInitial(() -> {
-            final SimpleDateFormat fmt = new SimpleDateFormat(timestampFormatStr);
+            // Keep default topic names stable across workers without changing localized custom patterns.
+            final SimpleDateFormat fmt = DEFAULT_TIMESTAMP_FORMAT.equals(timestampFormatStr)
+                    ? new SimpleDateFormat(timestampFormatStr, Locale.ROOT)
+                    : new SimpleDateFormat(timestampFormatStr);
             fmt.setTimeZone(TimeZone.getTimeZone("UTC"));
             return fmt;
         });
