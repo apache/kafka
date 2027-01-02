@@ -412,7 +412,7 @@ public class LogLoaderTest {
                 try {
                     doAnswer(in -> {
                         segmentsWithReads.add(wrapper);
-                        return segment.read(in.getArgument(0, Long.class), in.getArgument(1, Integer.class), in.getArgument(2, Optional.class), in.getArgument(3, Boolean.class));
+                        return segment.read(in.getArgument(0, Long.class), in.getArgument(1, Integer.class), in.getArgument(2), in.getArgument(3, Boolean.class));
                     }).when(wrapper).read(anyLong(), anyInt(), any(), anyBoolean());
                     doAnswer(in -> {
                         recoveredSegments.add(wrapper);

@@ -60,10 +60,11 @@ public class RemoteLogReaderTest {
     public void setUp() throws Exception {
         ServerTestUtils.clearYammerMetrics();
         brokerTopicStats = new BrokerTopicStats(true);
-        when(timer.time(any(Callable.class))).thenAnswer(ans -> ans.getArgument(0, Callable.class).call());
+        when(timer.time(any())).thenAnswer(ans -> ans.getArgument(0, Callable.class).call());
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testRemoteLogReaderWithoutError() throws RemoteStorageException, IOException {
         FetchDataInfo fetchDataInfo = new FetchDataInfo(logOffsetMetadata, records);
         when(records.sizeInBytes()).thenReturn(100);
@@ -99,6 +100,7 @@ public class RemoteLogReaderTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testRemoteLogReaderWithError() throws RemoteStorageException, IOException {
         when(mockRLM.read(any(RemoteStorageFetchInfo.class))).thenThrow(new RuntimeException("error"));
 
