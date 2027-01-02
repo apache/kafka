@@ -17,27 +17,22 @@
 package org.apache.kafka.clients.consumer;
 
 import org.apache.kafka.clients.producer.Producer;
+import org.apache.kafka.clients.security.GssapiKdc;
 import org.apache.kafka.common.config.SaslConfigs;
-import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
-import org.apache.kafka.common.security.authenticator.LoginManager;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.AfterClusterStop;
 import org.apache.kafka.common.test.api.BeforeClusterStart;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTestDefaults;
-import org.apache.kafka.common.test.api.TestKitDefaults;
 import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.metadata.authorizer.StandardAuthorizer;
 import org.apache.kafka.security.JaasTestUtils;
-import org.apache.kafka.security.minikdc.MiniKdc;
-import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Timeout;
 
-import java.io.File;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -48,7 +43,6 @@ import static org.apache.kafka.clients.ClientsTestUtils.BaseConsumerTestcase.BRO
 import static org.apache.kafka.clients.ClientsTestUtils.BaseConsumerTestcase.TOPIC;
 import static org.apache.kafka.clients.ClientsTestUtils.BaseConsumerTestcase.TP;
 import static org.apache.kafka.clients.ClientsTestUtils.consumeAndVerifyRecords;
-import static org.apache.kafka.clients.ClientsTestUtils.kdcThreads;
 import static org.apache.kafka.clients.ClientsTestUtils.sendAndAwaitAsyncCommit;
 import static org.apache.kafka.clients.ClientsTestUtils.sendRecords;
 import static org.apache.kafka.clients.consumer.ConsumerConfig.GROUP_PROTOCOL_CONFIG;
@@ -57,9 +51,6 @@ import static org.apache.kafka.common.config.internals.BrokerSecurityConfigs.SAS
 import static org.apache.kafka.common.config.internals.BrokerSecurityConfigs.SASL_MECHANISM_INTER_BROKER_PROTOCOL_CONFIG;
 import static org.apache.kafka.coordinator.group.GroupCoordinatorConfig.GROUP_MIN_SESSION_TIMEOUT_MS_CONFIG;
 import static org.apache.kafka.coordinator.group.GroupCoordinatorConfig.OFFSETS_TOPIC_PARTITIONS_CONFIG;
-import static org.apache.kafka.security.JaasTestUtils.KAFKA_CLIENT_PRINCIPAL_UNQUALIFIED_NAME;
-import static org.apache.kafka.security.JaasTestUtils.KAFKA_CLIENT_PRINCIPAL_UNQUALIFIED_NAME_2;
-import static org.apache.kafka.security.JaasTestUtils.KAFKA_SERVER_PRINCIPAL_UNQUALIFIED_NAME;
 
 @Timeout(600)
 @ClusterTestDefaults(
@@ -78,8 +69,7 @@ public class SaslMultiMechanismConsumerTest {
 
     private final ClusterInstance cluster;
     public static final String MECHANISMS = "GSSAPI,PLAIN";
-    private MiniKdc kdc;
-    private Optional<File> clientKeytabFile;
+    private final GssapiKdc kdc = new GssapiKdc();
 
     public SaslMultiMechanismConsumerTest(ClusterInstance cluster) {
         this.cluster = cluster;
@@ -87,32 +77,7 @@ public class SaslMultiMechanismConsumerTest {
 
     @BeforeClusterStart
     Map<String, String> startKdc() throws Exception {
-        // Important if tests leak consumers, producers or brokers
-        LoginManager.closeAll();
-        Optional<File> serverKeytabFile = Optional.of(TestUtils.tempFile());
-        clientKeytabFile = Optional.of(TestUtils.tempFile());
-        // init MiniKdc
-        kdc = new MiniKdc(MiniKdc.createConfig(), TestUtils.tempDirectory());
-        kdc.start();
-        kdc.createPrincipal(
-            serverKeytabFile.get(),
-            List.of(KAFKA_SERVER_PRINCIPAL_UNQUALIFIED_NAME + "/localhost")
-        );
-        kdc.createPrincipal(
-            clientKeytabFile.get(),
-            List.of(KAFKA_CLIENT_PRINCIPAL_UNQUALIFIED_NAME, KAFKA_CLIENT_PRINCIPAL_UNQUALIFIED_NAME_2)
-        );
-        // The cluster configures sasl.jaas.config only for PLAIN, so the GSSAPI login module, which needs
-        // the keytab created above, is passed to the brokers as a server property
-        String prefix = ListenerName.normalised(TestKitDefaults.DEFAULT_BROKER_LISTENER_NAME).saslMechanismConfigPrefix("GSSAPI");
-        return Map.of(
-            prefix + SaslConfigs.SASL_JAAS_CONFIG,
-            JaasTestUtils.kafkaServerSection(
-                JaasTestUtils.KAFKA_SERVER_CONTEXT_NAME,
-                List.of("GSSAPI"),
-                serverKeytabFile
-            ).getModules().get(0).toString()
-        );
+        return kdc.start();
     }
 
     @BeforeEach
@@ -122,15 +87,7 @@ public class SaslMultiMechanismConsumerTest {
 
     @AfterClusterStop
     void stopKdc() throws InterruptedException {
-        if (kdc != null)
-            kdc.stop();
-        // Important if tests leak consumers, producers or brokers
-        LoginManager.closeAll();
-        // The cluster test fails if a thread started by the test is still alive, so wait for the threads of the KDC
-        // to end.
-        // TODO: remove this wait once KAFKA-21902 adds a grace period to the thread leak detection
-        TestUtils.waitForCondition(() -> kdcThreads().isEmpty(),
-            () -> "The threads of the KDC should end, but these are alive: " + kdcThreads());
+        kdc.stop();
     }
 
     @ClusterTest(
@@ -154,11 +111,11 @@ public class SaslMultiMechanismConsumerTest {
     private void testMultipleBrokerMechanisms(Map<String, Object> consumerConfig) throws InterruptedException {
         Map<String, Object> gssapiConfig = new HashMap<>(consumerConfig);
         gssapiConfig.put(SaslConfigs.SASL_MECHANISM, "GSSAPI");
-        gssapiConfig.put(SaslConfigs.SASL_JAAS_CONFIG, JaasTestUtils.clientLoginModule("GSSAPI", clientKeytabFile));
+        gssapiConfig.put(SaslConfigs.SASL_JAAS_CONFIG, kdc.clientLoginModule());
 
         Map<String, Object> gssapiProducerConfig = Map.of(
             SaslConfigs.SASL_MECHANISM, "GSSAPI",
-            SaslConfigs.SASL_JAAS_CONFIG, JaasTestUtils.clientLoginModule("GSSAPI", clientKeytabFile)
+            SaslConfigs.SASL_JAAS_CONFIG, kdc.clientLoginModule()
         );
 
         try (Producer<byte[], byte[]> plainSaslProducer = cluster.producer();

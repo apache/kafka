@@ -50,7 +50,6 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 import static org.apache.kafka.clients.ClientsTestUtils.TestClusterResourceListenerDeserializer.UPDATE_CONSUMER_COUNT;
 import static org.apache.kafka.clients.ClientsTestUtils.TestClusterResourceListenerSerializer.UPDATE_PRODUCER_COUNT;
@@ -72,7 +71,6 @@ public class ClientsTestUtils {
     private static final String TRANSACTION_STATUS_HEADER_KEY = "transactionStatus";
     private static final byte[] COMMITTED_VALUE = "committed".getBytes(StandardCharsets.UTF_8);
     private static final byte[] ABORTED_VALUE = "aborted".getBytes(StandardCharsets.UTF_8);
-    private static final Pattern UUID_PATTERN = Pattern.compile("\\p{XDigit}{8}(-\\p{XDigit}{4}){3}-\\p{XDigit}{12}");
 
     private ClientsTestUtils() {}
 
@@ -387,21 +385,6 @@ public class ClientsTestUtils {
         assertTrue(records.isEmpty(),
             "Consumer poll returned records instead of throwing " + expectedException.getSimpleName() + ": " + records);
         return assertInstanceOf(expectedException, thrown.get());
-    }
-
-    /**
-     * Returns the names of the live threads of the cache which MiniKdc uses. Stopping the KDC shuts the cache down
-     * but does not wait for these threads to end.
-     */
-    public static List<String> kdcThreads() {
-        // The cache manager is named after a random UUID. Its timer thread has the same name, and its other threads
-        // are named "Statistics Thread-<name>-<n>" and "<cache>.data".
-        return Thread.getAllStackTraces().keySet().stream()
-            .map(Thread::getName)
-            .filter(name -> UUID_PATTERN.matcher(name).matches()
-                || name.startsWith("Statistics Thread-")
-                || name.endsWith(".data"))
-            .toList();
     }
 
     public static Header transactionStatusHeader(boolean willBeCommitted) {
