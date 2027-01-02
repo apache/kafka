@@ -159,6 +159,23 @@ public class JsonConverterTest {
         assertEquals(new SchemaAndValue(SchemaBuilder.array(Schema.INT32_SCHEMA).build(), List.of(1, 2, 3)), converter.toConnectData(TOPIC, arrayJson));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"42", "true", "\"[1, 2]\"", "{\"a\": 1, \"b\": 2}"})
+    public void arrayToConnectRejectsNonArrayPayload(String payload) {
+        String json = """
+                {"schema":{"type":"array","items":{"type":"int32"}},"payload":%s}
+                """.formatted(payload);
+        assertThrows(DataException.class, () -> converter.toConnectData(TOPIC, json.getBytes()));
+    }
+
+    @Test
+    public void arrayToConnectRejectsNonArrayElementInNestedArray() {
+        String json = """
+                {"schema":{"type":"array","items":{"type":"array","items":{"type":"int32"}}},"payload":[[1],2]}
+                """;
+        assertThrows(DataException.class, () -> converter.toConnectData(TOPIC, json.getBytes()));
+    }
+
     @Test
     public void mapToConnectStringKeys() {
         byte[] mapJson = "{ \"schema\": { \"type\": \"map\", \"keys\": { \"type\" : \"string\" }, \"values\": { \"type\" : \"int32\" } }, \"payload\": { \"key1\": 12, \"key2\": 15} }".getBytes();
