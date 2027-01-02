@@ -159,7 +159,9 @@ public abstract class Cast<R extends ConnectRecord<R>> implements Transformation
         final HashMap<String, Object> updatedValue = new HashMap<>(value);
         for (Map.Entry<String, Schema.Type> fieldSpec : casts.entrySet()) {
             String field = fieldSpec.getKey();
-            updatedValue.put(field, castValueToType(null, value.get(field), fieldSpec.getValue()));
+            if (value.containsKey(field)) {
+                updatedValue.put(field, castValueToType(null, value.get(field), fieldSpec.getValue()));
+            }
         }
         return newRecord(record, null, updatedValue);
     }

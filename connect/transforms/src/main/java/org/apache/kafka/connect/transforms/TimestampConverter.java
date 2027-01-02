@@ -435,7 +435,9 @@ public abstract class TimestampConverter<R extends ConnectRecord<R>> implements 
         } else {
             final Map<String, Object> value = requireMap(rawValue, PURPOSE);
             final HashMap<String, Object> updatedValue = new HashMap<>(value);
-            updatedValue.put(config.field, convertTimestamp(value.get(config.field)));
+            if (value.containsKey(config.field)) {
+                updatedValue.put(config.field, convertTimestamp(value.get(config.field)));
+            }
             return newRecord(record, null, updatedValue);
         }
     }

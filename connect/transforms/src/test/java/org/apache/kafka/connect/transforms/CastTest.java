@@ -639,6 +639,21 @@ public class CastTest {
     }
 
     @Test
+    public void castFieldsSchemalessFieldNotInRecord() {
+        xformValue.configure(Map.of(Cast.SPEC_CONFIG, "present:int32,null:int32,absent:int32"));
+        Map<String, Object> recordValue = new HashMap<>();
+        recordValue.put("present", "42");
+        recordValue.put("null", null);
+        SourceRecord transformed = xformValue.apply(new SourceRecord(null, null, "topic", 0,
+                null, recordValue));
+
+        Map<String, Object> expected = new HashMap<>();
+        expected.put("present", 42);
+        expected.put("null", null);
+        assertEquals(expected, transformed.value());
+    }
+
+    @Test
     public void testCastVersionRetrievedFromAppInfoParser() {
         assertEquals(AppInfoParser.getVersion(), xformKey.version());
         assertEquals(AppInfoParser.getVersion(), xformValue.version());

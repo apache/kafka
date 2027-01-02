@@ -320,6 +320,17 @@ public class TimestampConverterTest {
         testSchemalessNullFieldConversion("Time");
     }
 
+    @Test
+    public void testSchemalessFieldNotInRecord() {
+        xformValue.configure(Map.of(
+                TimestampConverter.TARGET_TYPE_CONFIG, "unix",
+                TimestampConverter.FIELD_CONFIG, "ts"));
+        SourceRecord transformed = xformValue.apply(createRecordSchemaless(Map.of("other", 1)));
+
+        assertNull(transformed.valueSchema());
+        assertEquals(Map.of("other", 1), transformed.value());
+    }
+
     private void testSchemalessNullValueConversion(String targetType) {
         Map<String, String> config = new HashMap<>();
         config.put(TimestampConverter.TARGET_TYPE_CONFIG, targetType);
