@@ -1318,6 +1318,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
                     requestLeaderId,
                     requestEpoch
                 );
+                state.setHasLeaderResigned();
                 state.overrideFetchTimeout(currentTimeMs, electionBackoffMs);
             }
         }
