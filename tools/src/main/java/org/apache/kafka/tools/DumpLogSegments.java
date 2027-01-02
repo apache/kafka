@@ -101,6 +101,7 @@ import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
+import java.util.stream.StreamSupport;
 
 import joptsimple.OptionSpec;
 
@@ -281,12 +282,12 @@ public class DumpLogSegments {
 
                 OffsetPosition offsetPosition = index.lookup(entry.offset());
                 FileRecords partialFileRecords = fileRecords.slice(offsetPosition.position(), Integer.MAX_VALUE);
-                List<FileLogInputStream.FileChannelRecordBatch> batches = new ArrayList<>();
-                partialFileRecords.batches().forEach(batches::add);
 
                 long maxTimestamp = RecordBatch.NO_TIMESTAMP;
                 // We first find the message by offset then check if the timestamp is correct.
-                Optional<FileLogInputStream.FileChannelRecordBatch> matchingBatch = batches.stream()
+                // The batches are read lazily, so that only the ones up to the matching batch are read from the file.
+                Optional<FileLogInputStream.FileChannelRecordBatch> matchingBatch = StreamSupport
+                    .stream(partialFileRecords.batches().spliterator(), false)
                     .filter(batch -> batch.lastOffset() >= entry.offset())
                     .findFirst();
 
