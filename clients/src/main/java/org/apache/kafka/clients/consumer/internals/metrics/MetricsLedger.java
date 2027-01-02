@@ -30,10 +30,12 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * {@code MetricsLedger} records the {@link MetricName}s and {@link Sensor}s that are created
- * using the internal {@link Metrics} instance in a ledger. Then, in {@link #close()}, the
- * ledger is reviewed and each of the {@link MetricName}s and {@link Sensor}s are removed from
- * the underlying {@link Metrics} instance.
+ * {@code MetricsLedger} records the {@link Sensor}s created, and the metrics added directly (via
+ * {@link #addMetric(MetricName, Measurable)} or {@link #addMetricIfAbsent(MetricName, MetricConfig, MetricValueProvider)}),
+ * using the internal {@link Metrics} instance. Then, in {@link #close()}, each of those {@link Sensor}s and
+ * metrics is removed from the underlying {@link Metrics} instance. The metrics of a {@link Sensor} are removed
+ * along with it. {@link #metricName(String, String, String)} and {@link #metricInstance(MetricNameTemplate, Map)}
+ * only create names and record nothing, so a name must be registered through one of the above to be cleaned up.
  *
  * <p/>
  *
@@ -43,6 +45,7 @@ import java.util.Set;
 public class MetricsLedger implements AutoCloseable {
 
     private final Metrics metrics;
+    // Only metrics added directly are tracked here, not those owned by a sensor; removing a sensor removes its metrics.
     private final Set<MetricName> metricNames;
     private final Set<Sensor> sensors;
 
@@ -53,15 +56,11 @@ public class MetricsLedger implements AutoCloseable {
     }
 
     public MetricName metricName(String name, String metricGroupName, String description) {
-        MetricName metricName = metrics.metricName(name, metricGroupName, description);
-        metricNames.add(metricName);
-        return metricName;
+        return metrics.metricName(name, metricGroupName, description);
     }
 
     public MetricName metricInstance(MetricNameTemplate template, Map<String, String> tags) {
-        MetricName metricName = metrics.metricInstance(template, tags);
-        metricNames.add(metricName);
-        return metricName;
+        return metrics.metricInstance(template, tags);
     }
 
     public void addMetricIfAbsent(MetricName metricName, MetricConfig config, MetricValueProvider<?> metricValueProvider) {
