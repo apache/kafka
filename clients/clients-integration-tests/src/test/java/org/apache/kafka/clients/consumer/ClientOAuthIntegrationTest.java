@@ -119,24 +119,12 @@ public class ClientOAuthIntegrationTest {
     }
 
     @AfterClusterStop
-    void stopOAuthServer() throws InterruptedException {
+    void stopOAuthServer() {
         if (mockOAuthServer != null) {
             mockOAuthServer.shutdown();
         }
         System.clearProperty(BrokerSecurityConfigs.ALLOWED_SASL_OAUTHBEARER_FILES_CONFIG);
         System.clearProperty(BrokerSecurityConfigs.ALLOWED_SASL_OAUTHBEARER_URLS_CONFIG);
-        // The cluster test fails if a thread started by the test is still alive, so wait for the threads of the mock
-        // server to end.
-        // TODO: remove this wait once KAFKA-21902 adds a grace period to the thread leak detection
-        TestUtils.waitForCondition(() -> oauthThreads().isEmpty(),
-            () -> "The threads of the OAuth server should end, but these are alive: " + oauthThreads());
-    }
-
-    private static List<String> oauthThreads() {
-        return Thread.getAllStackTraces().keySet().stream()
-            .map(Thread::getName)
-            .filter(name -> name.startsWith("MockWebServer"))
-            .toList();
     }
 
     private static List<ClusterConfig> clusterConfigs() {

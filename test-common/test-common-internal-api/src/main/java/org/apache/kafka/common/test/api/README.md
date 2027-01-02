@@ -145,8 +145,8 @@ after the cluster has started but before the test method is run.
 `@BeforeClusterStart` method returns a `Map<String, String>` of server properties, which are added
 to every node and override the server properties given by the cluster config, but not the per-server
 properties. `@AfterClusterStop` methods also run when the setup fails, for example when the cluster
-fails to start. A service must be stopped in an `@AfterClusterStop` method, and its threads must end
-before the method returns, or the thread leak check reports them. The methods of the enclosing class
+fails to start. A service must be stopped in an `@AfterClusterStop` method. The thread leak check
+then allows a short grace period for remaining threads to terminate. The methods of the enclosing class
 of a `@Nested` test class are not called.
 
 ```java
@@ -161,7 +161,6 @@ class SampleTest {
 
     @AfterClusterStop
     void stopService() throws Exception {
-        // close() must return after the threads of the service have ended
         if (service != null) service.close();
     }
 
