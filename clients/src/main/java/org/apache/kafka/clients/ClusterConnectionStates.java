@@ -45,6 +45,7 @@ final class ClusterConnectionStates {
     private final Logger log;
     private final HostResolver hostResolver;
     private final Set<String> connectingNodes;
+    private final Set<String> nodesAwaitingApiVersions;
     private final ExponentialBackoff reconnectBackoff;
     private final ExponentialBackoff connectionSetupTimeout;
 
@@ -64,6 +65,7 @@ final class ClusterConnectionStates {
                 CONNECTION_SETUP_TIMEOUT_JITTER);
         this.nodeState = new HashMap<>();
         this.connectingNodes = new HashSet<>();
+        this.nodesAwaitingApiVersions = new HashSet<>();
         this.hostResolver = hostResolver;
     }
 
@@ -146,14 +148,16 @@ final class ClusterConnectionStates {
      */
     public void connecting(String id, long now, String host) {
         NodeConnectionState connectionState = nodeState.get(id);
-        if (connectionState != null && connectionState.host().equals(host)) {
-            connectionState.lastConnectAttemptMs = now;
-            connectionState.state = ConnectionState.CONNECTING;
-            // Move to next resolved address, or if addresses are exhausted, mark node to be re-resolved
-            connectionState.moveToNextAddress();
-            connectingNodes.add(id);
-            return;
-        } else if (connectionState != null) {
+        if (connectionState != null) {
+            clearPendingApiVersions(id, connectionState);
+            if (connectionState.host().equals(host)) {
+                connectionState.lastConnectAttemptMs = now;
+                connectionState.state = ConnectionState.CONNECTING;
+                // Move to next resolved address, or if addresses are exhausted, mark node to be re-resolved
+                connectionState.moveToNextAddress();
+                connectingNodes.add(id);
+                return;
+            }
             log.info("Hostname for node {} changed from {} to {}.", id, connectionState.host(), host);
         }
 
@@ -180,6 +184,7 @@ final class ClusterConnectionStates {
      */
     public void disconnected(String id, long now) {
         NodeConnectionState nodeState = nodeState(id);
+        clearPendingApiVersions(id, nodeState);
         nodeState.lastConnectAttemptMs = now;
         updateReconnectBackoff(nodeState);
         if (nodeState.state == ConnectionState.CONNECTING) {
@@ -240,14 +245,51 @@ final class ClusterConnectionStates {
     }
 
     /**
-     * Enter the checking_api_versions state for the given node.
-     * @param id the connection identifier
+     * Queue the initial ApiVersions request after the socket connects. The connection state stays unchanged so
+     * that the node remains CONNECTING and the connection setup timeout still applies while the channel becomes ready.
      */
-    public void checkingApiVersions(String id) {
+    void awaitingApiVersions(String id, short maxVersion) {
+        setPendingApiVersions(id, maxVersion);
+    }
+
+    /**
+     * Queue an ApiVersions retry with the fallback version while the node remains in CHECKING_API_VERSIONS.
+     */
+    void retryApiVersions(String id, short fallbackVersion) {
+        setPendingApiVersions(id, fallbackVersion);
+    }
+
+    private void setPendingApiVersions(String id, short version) {
+        nodeState(id).pendingApiVersionsVersion = version;
+        nodesAwaitingApiVersions.add(id);
+    }
+
+    private void clearPendingApiVersions(String id, NodeConnectionState nodeState) {
+        nodeState.pendingApiVersionsVersion = null;
+        nodesAwaitingApiVersions.remove(id);
+    }
+
+    List<String> nodesAwaitingApiVersions() {
+        return nodesAwaitingApiVersions.isEmpty() ? List.of() : List.copyOf(nodesAwaitingApiVersions);
+    }
+
+    /**
+     * Enter the CHECKING_API_VERSIONS state and consume the pending request version for the given node.
+     * @param id the connection identifier
+     * @return the version to use for the pending ApiVersions request
+     * @throws IllegalStateException if no ApiVersions request is pending
+     */
+    public short checkingApiVersions(String id) {
         NodeConnectionState nodeState = nodeState(id);
+        Short version = nodeState.pendingApiVersionsVersion;
+        if (version == null)
+            throw new IllegalStateException("No ApiVersions request pending for connection " + id);
+
+        clearPendingApiVersions(id, nodeState);
         nodeState.state = ConnectionState.CHECKING_API_VERSIONS;
         resetConnectionSetupTimeout(nodeState);
         connectingNodes.remove(id);
+        return version;
     }
 
     /**
@@ -256,6 +298,7 @@ final class ClusterConnectionStates {
      */
     public void ready(String id) {
         NodeConnectionState nodeState = nodeState(id);
+        clearPendingApiVersions(id, nodeState);
         nodeState.state = ConnectionState.READY;
         nodeState.authenticationException = null;
         resetReconnectBackoff(nodeState);
@@ -398,7 +441,9 @@ final class ClusterConnectionStates {
      * @param id the connection to remove
      */
     public void remove(String id) {
-        nodeState.remove(id);
+        NodeConnectionState state = nodeState.remove(id);
+        if (state != null)
+            clearPendingApiVersions(id, state);
         connectingNodes.remove(id);
     }
 
@@ -480,6 +525,7 @@ final class ClusterConnectionStates {
         private final Logger log;
 
         ConnectionState state;
+        Short pendingApiVersionsVersion;
         AuthenticationException authenticationException;
         long lastConnectAttemptMs;
         long failedAttempts;
