@@ -545,13 +545,14 @@ public class LogCleaner {
         private boolean cleanFilthiestLog() throws LogCleaningException {
             PreCleanStats preCleanStats = new PreCleanStats();
             Optional<LogToClean> ltc = cleanerManager.grabFilthiestCompactedLog(time, preCleanStats);
+            // Update the stats even if there is nothing to clean. Otherwise the metrics keep the delay of the last cleaned log.
+            this.lastPreCleanStats = preCleanStats;
             boolean cleaned;
 
             if (ltc.isEmpty()) {
                 cleaned = false;
             } else {
                 // there's a log, clean it
-                this.lastPreCleanStats = preCleanStats;
                 LogToClean cleanable = ltc.get();
                 try {
                     cleanLog(cleanable);
