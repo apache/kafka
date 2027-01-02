@@ -895,11 +895,15 @@ kafkaPublicApiChecker {
   configure(checkstyleMain) {
     group = 'Verification'
     description = 'Run checkstyle on all main Java sources'
+    // Gradle 10 no longer makes Checkstyle depend on the compiled classes, which used to order it after
+    // processMessages. The generated sources are in the checked source set (and suppressed in suppressions.xml).
+    dependsOn tasks.matching { it.name == 'processMessages' }
   }
 
   configure(checkstyleTest) {
     group = 'Verification'
     description = 'Run checkstyle on all test Java sources'
+    dependsOn tasks.matching { it.name == 'processTestMessages' }
   }
 
   test.dependsOn('checkstyleMain', 'checkstyleTest')
