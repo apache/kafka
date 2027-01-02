@@ -159,6 +159,11 @@ public class FileLogInputStream implements LogInputStream<FileLogInputStream.Fil
         }
 
         @Override
+        public CloseableIterator<Record> skipKeyValueIterator(BufferSupplier bufferSupplier) {
+            return loadFullBatch().skipKeyValueIterator(bufferSupplier);
+        }
+
+        @Override
         public boolean isValid() {
             return loadFullBatch().isValid();
         }
