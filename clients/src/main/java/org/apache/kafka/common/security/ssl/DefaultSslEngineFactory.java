@@ -279,6 +279,13 @@ public class DefaultSslEngineFactory implements SslEngineFactory {
 
     // Visibility to override for testing
     protected SecurityStore createKeystore(String type, String path, Password password, Password keyPassword, Password privateKey, Password certificateChain) {
+        // Treat empty values as absent so that a store inherited from a template configuration can be
+        // overridden/cleared (config values can only be set to an empty string, never to null). See KAFKA-13607.
+        path = nullIfEmpty(path);
+        password = nullIfEmpty(password);
+        keyPassword = nullIfEmpty(keyPassword);
+        privateKey = nullIfEmpty(privateKey);
+        certificateChain = nullIfEmpty(certificateChain);
         if (privateKey != null) {
             if (!PEM_TYPE.equals(type))
                 throw new InvalidConfigurationException("SSL private key can be specified only for PEM, but key store type is " + type + ".");
@@ -299,15 +306,21 @@ public class DefaultSslEngineFactory implements SslEngineFactory {
                 return new FileBasedPemStore(path, keyPassword, true);
         } else if (path == null && password != null) {
             throw new InvalidConfigurationException("SSL key store is not specified, but key store password is specified.");
-        } else if (path != null && password == null) {
-            throw new InvalidConfigurationException("SSL key store is specified, but key store password is not specified.");
-        } else if (path != null && password != null) {
+        } else if (path != null) {
+            // A file-based key store does not require a store password: FileBasedStore loads it with integrity
+            // checking disabled when no password is given. Allowing a null password here (rather than rejecting
+            // it) keeps passwordless file key stores working, including one whose password was cleared to an
+            // empty value and normalized to null above. See KAFKA-13607.
             return new FileBasedStore(type, path, password, keyPassword, true);
         } else
             return null; // path == null, clients may use this path with brokers that don't require client auth
     }
 
     private static SecurityStore createTruststore(String type, String path, Password password, Password trustStoreCerts) {
+        // Treat empty values as absent (see KAFKA-13607).
+        path = nullIfEmpty(path);
+        password = nullIfEmpty(password);
+        trustStoreCerts = nullIfEmpty(trustStoreCerts);
         if (trustStoreCerts != null) {
             if (!PEM_TYPE.equals(type))
                 throw new InvalidConfigurationException("SSL trust store certs can be specified only for PEM, but trust store type is " + type + ".");
@@ -328,6 +341,16 @@ public class DefaultSslEngineFactory implements SslEngineFactory {
             return new FileBasedStore(type, path, password, null, false);
         } else
             return null;
+    }
+
+    // An empty configuration value is treated the same as an absent one, so that values inherited from a
+    // template configuration can be cleared by setting them to an empty string.
+    private static String nullIfEmpty(String value) {
+        return (value == null || value.isEmpty()) ? null : value;
+    }
+
+    private static Password nullIfEmpty(Password value) {
+        return (value == null || value.value().isEmpty()) ? null : value;
     }
 
     interface SecurityStore {
